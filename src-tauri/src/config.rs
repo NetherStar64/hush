@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{HushError, Result};
+use crate::secrets::{KeyringSecretStore, SecretStore, PASSWORD_KEY, TOKEN_KEY};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -42,7 +43,9 @@ pub enum ArtistImageMode {
     Auto,
 }
 
-/// Persisted application settings. Stored as JSON in the app config directory.
+/// Persisted application settings. Non-sensitive fields are stored as JSON in
+/// the app config directory; credentials (`password` and `token`) are stored
+/// exclusively in the OS keyring and omitted from `settings.json`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -183,22 +186,66 @@ impl Settings {
     }
 }
 
-/// Thread-safe settings store with atomic on-disk persistence.
+/// Thread-safe settings store with atomic on-disk persistence and OS keyring
+/// storage for sensitive credentials.
 pub struct ConfigStore {
     path: PathBuf,
     inner: Mutex<Settings>,
+    secrets: Arc<dyn SecretStore>,
 }
 
 impl ConfigStore {
     pub fn load(config_dir: PathBuf) -> Self {
+        Self::load_with_secrets(config_dir, Arc::new(KeyringSecretStore::default()))
+    }
+
+    pub fn load_with_secrets(config_dir: PathBuf, secrets: Arc<dyn SecretStore>) -> Self {
         let path = config_dir.join("settings.json");
-        let settings = std::fs::read_to_string(&path)
+        let mut settings = std::fs::read_to_string(&path)
             .ok()
             .and_then(|raw| serde_json::from_str::<Settings>(&raw).ok())
             .unwrap_or_default();
+
+        let legacy_password = !settings.password.is_empty();
+        let legacy_token = !settings.token.is_empty();
+        let mut migrated_ok = true;
+
+        if legacy_password {
+            if let Err(err) = secrets.set(PASSWORD_KEY, &settings.password) {
+                eprintln!("[hush] could not migrate password to keyring: {err}");
+                migrated_ok = false;
+            }
+        } else {
+            match secrets.get(PASSWORD_KEY) {
+                Ok(Some(secret)) => settings.password = secret,
+                Ok(None) => {}
+                Err(err) => eprintln!("[hush] could not load password from keyring: {err}"),
+            }
+        }
+
+        if legacy_token {
+            if let Err(err) = secrets.set(TOKEN_KEY, &settings.token) {
+                eprintln!("[hush] could not migrate token to keyring: {err}");
+                migrated_ok = false;
+            }
+        } else {
+            match secrets.get(TOKEN_KEY) {
+                Ok(Some(secret)) => settings.token = secret,
+                Ok(None) => {}
+                Err(err) => eprintln!("[hush] could not load token from keyring: {err}"),
+            }
+        }
+
+        if (legacy_password || legacy_token) && migrated_ok {
+            if let Err(err) = write_settings_file(&path, &settings) {
+                eprintln!("[hush] could not strip migrated credentials from settings.json: {err}");
+            }
+        }
+
         Self {
             path,
             inner: Mutex::new(settings),
+            secrets,
         }
     }
 
@@ -210,16 +257,31 @@ impl ConfigStore {
     }
 
     pub fn set(&self, settings: Settings) -> Result<Settings> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| HushError::Config("Settings lock poisoned.".into()))?;
+
+        let password_changed = settings.password != guard.password;
+        let token_changed = settings.token != guard.token;
+
+        // Persist new credentials first so a keyring failure never deletes the
+        // previous credential.
+        if password_changed && !settings.password.is_empty() {
+            self.secrets.set(PASSWORD_KEY, &settings.password)?;
         }
-        let json = serde_json::to_string_pretty(&settings)?;
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, &json)?;
-        std::fs::rename(&tmp, &self.path)?;
-        if let Ok(mut guard) = self.inner.lock() {
-            *guard = settings.clone();
+        if token_changed && !settings.token.is_empty() {
+            self.secrets.set(TOKEN_KEY, &settings.token)?;
         }
+        if password_changed && settings.password.is_empty() {
+            self.secrets.delete(PASSWORD_KEY)?;
+        }
+        if token_changed && settings.token.is_empty() {
+            self.secrets.delete(TOKEN_KEY)?;
+        }
+
+        write_settings_file(&self.path, &settings)?;
+        *guard = settings.clone();
         Ok(settings)
     }
 
@@ -228,6 +290,182 @@ impl ConfigStore {
     }
 }
 
+fn write_settings_file(path: &Path, settings: &Settings) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut value = serde_json::to_value(settings)?;
+    if let Some(map) = value.as_object_mut() {
+        map.remove("password");
+        map.remove("token");
+    }
+    let json = serde_json::to_string_pretty(&value)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, &json)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 pub fn ensure_config_dir(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).map_err(HushError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct MemorySecretStore {
+        entries: Mutex<HashMap<String, String>>,
+        fail_writes: bool,
+    }
+
+    impl SecretStore for MemorySecretStore {
+        fn get(&self, key: &str) -> Result<Option<String>> {
+            Ok(self.entries.lock().unwrap().get(key).cloned())
+        }
+
+        fn set(&self, key: &str, value: &str) -> Result<()> {
+            if self.fail_writes {
+                return Err(HushError::Config("keyring unavailable".into()));
+            }
+            self.entries
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), value.to_string());
+            Ok(())
+        }
+
+        fn delete(&self, key: &str) -> Result<()> {
+            if self.fail_writes {
+                return Err(HushError::Config("keyring unavailable".into()));
+            }
+            self.entries.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hush-config-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn credentials_are_stored_in_secret_store_and_omitted_from_json() {
+        let dir = temp_dir("omitted");
+        let secrets = Arc::new(MemorySecretStore::default());
+        let store = ConfigStore::load_with_secrets(dir.clone(), secrets.clone());
+
+        let mut settings = Settings::default();
+        settings.server_url = "https://music.example.com".into();
+        settings.username = "alice".into();
+        settings.password = "super-secret-password".into();
+        settings.token = "super-secret-token".into();
+        settings.salt = "abc123".into();
+
+        store.set(settings).unwrap();
+
+        let raw = std::fs::read_to_string(store.path()).unwrap();
+        assert!(!raw.contains("super-secret-password"));
+        assert!(!raw.contains("super-secret-token"));
+        assert!(!raw.contains("\"password\""));
+        assert!(!raw.contains("\"token\""));
+        assert_eq!(
+            secrets.get(PASSWORD_KEY).unwrap().as_deref(),
+            Some("super-secret-password")
+        );
+        assert_eq!(
+            secrets.get(TOKEN_KEY).unwrap().as_deref(),
+            Some("super-secret-token")
+        );
+
+        let reloaded = ConfigStore::load_with_secrets(dir.clone(), secrets);
+        let loaded = reloaded.get();
+        assert_eq!(loaded.password, "super-secret-password");
+        assert_eq!(loaded.token, "super-secret-token");
+        assert_eq!(loaded.username, "alice");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_legacy_plaintext_credentials_on_load() {
+        let dir = temp_dir("migrate");
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "serverUrl": "https://music.example.com",
+                "username": "bob",
+                "password": "legacy-plaintext-password",
+                "token": "legacy-plaintext-token",
+                "salt": "salt123"
+            }"#,
+        )
+        .unwrap();
+
+        let secrets = Arc::new(MemorySecretStore::default());
+        let store = ConfigStore::load_with_secrets(dir.clone(), secrets.clone());
+        let loaded = store.get();
+
+        assert_eq!(loaded.password, "legacy-plaintext-password");
+        assert_eq!(loaded.token, "legacy-plaintext-token");
+        assert_eq!(
+            secrets.get(PASSWORD_KEY).unwrap().as_deref(),
+            Some("legacy-plaintext-password")
+        );
+        assert_eq!(
+            secrets.get(TOKEN_KEY).unwrap().as_deref(),
+            Some("legacy-plaintext-token")
+        );
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("legacy-plaintext-password"));
+        assert!(!raw.contains("legacy-plaintext-token"));
+        assert!(!raw.contains("\"password\""));
+        assert!(!raw.contains("\"token\""));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clearing_credentials_removes_them_from_secret_store() {
+        let dir = temp_dir("clear");
+        let secrets = Arc::new(MemorySecretStore::default());
+        let store = ConfigStore::load_with_secrets(dir.clone(), secrets.clone());
+
+        let mut settings = Settings::default();
+        settings.password = "temp-password".into();
+        store.set(settings.clone()).unwrap();
+        assert!(secrets.get(PASSWORD_KEY).unwrap().is_some());
+
+        settings.password.clear();
+        store.set(settings).unwrap();
+        assert!(secrets.get(PASSWORD_KEY).unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keyring_failure_does_not_write_plaintext_to_disk() {
+        let dir = temp_dir("fail");
+        let secrets = Arc::new(MemorySecretStore {
+            entries: Mutex::new(HashMap::new()),
+            fail_writes: true,
+        });
+        let store = ConfigStore::load_with_secrets(dir.clone(), secrets);
+
+        let mut settings = Settings::default();
+        settings.password = "never-on-disk".into();
+        assert!(store.set(settings).is_err());
+        assert!(!store.path().exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

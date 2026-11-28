@@ -30,6 +30,7 @@ discord-rich-presence = "1.1"
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
 hush-session-protocol = { path = "../hush-sync/protocol" }
+keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 
 # MPRIS is a Linux/D-Bus API. Keeping the crate target-scoped avoids pulling
 # D-Bus into Windows and macOS builds.
