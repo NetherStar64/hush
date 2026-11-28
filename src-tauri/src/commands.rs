@@ -593,8 +593,13 @@ pub fn updater_supported() -> bool {
 // Window / app control
 // ---------------------------------------------------------------------------
 
+/// Open or close the floating mini player window.
+///
+/// Must be `async`: on Windows, calling `WebviewWindowBuilder::build()` from a
+/// synchronous Tauri command deadlocks the WebView2 UI thread and leaves a
+/// frozen blank white window.
 #[tauri::command]
-pub fn toggle_mini_player(app: AppHandle, open: bool) -> Result<()> {
+pub async fn toggle_mini_player(app: AppHandle, open: bool) -> Result<()> {
     if open {
         if let Some(window) = app.get_webview_window("mini") {
             let _ = window.show();
@@ -610,6 +615,7 @@ pub fn toggle_mini_player(app: AppHandle, open: bool) -> Result<()> {
             .resizable(false)
             .always_on_top(true)
             .skip_taskbar(true)
+            .background_color(tauri::window::Color(10, 15, 30, 255))
             .visible(true)
             .initialization_script("window.__HUSH_MINI__ = true;")
             .build()
