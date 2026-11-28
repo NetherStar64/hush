@@ -35,7 +35,7 @@ export const useLibrary = create<LibraryStore>((set, get) => ({
 
     void api.setStar(kind, id, next).catch((err: unknown) => {
       set((state) => ({ stars: { ...state.stars, [key]: !next } }));
-      usePlayer.getState().onError(String(err));
+      usePlayer.getState().reportError(String(err));
     });
   },
 }));

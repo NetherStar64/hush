@@ -265,7 +265,7 @@ export function LyricsView() {
       setDeleteTarget(null);
       setVersion((value) => value + 1);
     } catch (err) {
-      usePlayer.getState().onError(String(err));
+      usePlayer.getState().reportError(String(err));
     } finally {
       setBusy(false);
     }

@@ -102,6 +102,12 @@ function cancelScheduledSessionSave(): void {
   }
 }
 
+function findSongIndex(list: Song[], target: Song): number {
+  const byRef = list.indexOf(target);
+  if (byRef >= 0) return byRef;
+  return list.findIndex((song) => song.id === target.id);
+}
+
 function heartbeatSessionSave(get: () => PlayerStore): void {
   if (Date.now() - sessionLastSavedAt >= SESSION_SAVE_HEARTBEAT_MS) {
     persistSession(get);
@@ -175,6 +181,7 @@ interface PlayerStore {
   onTrack: (track: TrackInfo | null) => void;
   onEnded: () => void;
   onError: (message: string) => void;
+  reportError: (message: string) => void;
   setGain: (applied: number | null) => void;
   setWaveform: (trackId: string, peaks: number[], complete: boolean) => void;
   ensureWaveform: (trackId: string, duration: number) => void;
@@ -487,6 +494,8 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
     onError: (message) => set({ error: message, status: "stopped" }),
 
+    reportError: (message) => set({ error: message }),
+
     setGain: (applied) => set({ gainApplied: applied }),
 
     setWaveform: (trackId, peaks, complete) => {
@@ -663,13 +672,13 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       const current = state.queue[state.currentIndex] ?? null;
 
       if (shuffle) {
-        const rest = state.queue.filter((song) => song !== current);
+        const rest = state.queue.filter((_, i) => i !== state.currentIndex);
         shuffleArray(rest);
         const queue = current ? [current, ...rest] : rest;
         set({ shuffle: true, queue, currentIndex: 0 });
       } else {
         const base = [...state.baseQueue];
-        let index = current ? base.indexOf(current) : 0;
+        let index = current ? findSongIndex(base, current) : 0;
         if (index < 0) {
           if (current) {
             base.push(current);
@@ -752,8 +761,9 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       nextQueue.splice(currentIndex + 1, 0, song);
       const nextBase = [...baseQueue];
       const current = queue[currentIndex];
-      const baseIndex = current ? nextBase.indexOf(current) : nextBase.length - 1;
-      nextBase.splice(baseIndex + 1, 0, song);
+      const baseIndex = current ? findSongIndex(nextBase, current) : nextBase.length - 1;
+      const insertAt = baseIndex >= 0 ? baseIndex + 1 : nextBase.length;
+      nextBase.splice(insertAt, 0, song);
       set({ queue: nextQueue, baseQueue: nextBase });
       scheduleSessionSave(get);
       get().preloadNext();
@@ -774,7 +784,9 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       if (index < 0 || index >= queue.length) return;
       const removed = queue[index];
       const nextQueue = queue.filter((_, i) => i !== index);
-      const nextBase = baseQueue.filter((song) => song !== removed);
+      const nextBase = [...baseQueue];
+      const baseIndex = findSongIndex(nextBase, removed);
+      if (baseIndex >= 0) nextBase.splice(baseIndex, 1);
 
       let nextIndex = currentIndex;
       if (index < currentIndex) nextIndex = currentIndex - 1;

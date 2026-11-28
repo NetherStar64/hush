@@ -53,7 +53,7 @@ export function PlaylistsView() {
         state.reload();
       }
     } catch (err) {
-      usePlayer.getState().onError(String(err));
+      usePlayer.getState().reportError(String(err));
     } finally {
       setBusy(false);
     }

@@ -68,7 +68,7 @@ export function NowPlaying() {
 
   const update = (patch: Partial<Settings>) => {
     void patchSettings(patch).catch((err: unknown) =>
-      usePlayer.getState().onError(String(err)),
+      usePlayer.getState().reportError(String(err)),
     );
   };
 

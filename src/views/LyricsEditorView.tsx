@@ -478,7 +478,7 @@ export function LyricsEditorView() {
       toast("Lyrics saved.");
       return true;
     } catch (err) {
-      usePlayer.getState().onError(String(err));
+      usePlayer.getState().reportError(String(err));
       return false;
     } finally {
       setSaving(false);
@@ -516,7 +516,7 @@ export function LyricsEditorView() {
           : "Imported a file with no lyric lines.",
       );
     } catch (err) {
-      usePlayer.getState().onError(String(err));
+      usePlayer.getState().reportError(String(err));
     }
   }, [pushUndo, toast]);
 
@@ -540,7 +540,7 @@ export function LyricsEditorView() {
       await api.exportLyricsFile(trackId, target);
       toast("Exported .lrc file.");
     } catch (err) {
-      usePlayer.getState().onError(String(err));
+      usePlayer.getState().reportError(String(err));
     }
   }, [dirty, source, saveLyrics, song, trackId, toast]);
 
@@ -552,7 +552,7 @@ export function LyricsEditorView() {
       toast("Local lyrics deleted.");
       setReloadKey((value) => value + 1);
     } catch (err) {
-      usePlayer.getState().onError(String(err));
+      usePlayer.getState().reportError(String(err));
     }
   }, [trackId, toast]);
 

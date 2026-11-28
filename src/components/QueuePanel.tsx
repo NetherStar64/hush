@@ -62,7 +62,7 @@ export function QueuePanel() {
       toast(`Saved “${name}”`);
       setSaveOpen(false);
     } catch (err) {
-      usePlayer.getState().onError(String(err));
+      usePlayer.getState().reportError(String(err));
     } finally {
       setSaving(false);
     }

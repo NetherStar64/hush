@@ -52,7 +52,7 @@ export function SongContextMenu() {
   }, [song?.id]);
 
   useEffect(() => {
-    if (!song) return;
+    if (!song || promptOpen) return;
     const onPointerDown = (event: MouseEvent) => {
       if (ref.current && !ref.current.contains(event.target as Node)) close();
     };
@@ -67,7 +67,7 @@ export function SongContextMenu() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", close);
     };
-  }, [song, close]);
+  }, [song, promptOpen, close]);
 
   const openPlaylists = () => {
     setView("playlists");
@@ -89,7 +89,7 @@ export function SongContextMenu() {
       useToast.getState().show(`Added to ${target.name || "playlist"}`);
       close();
     } catch (err) {
-      usePlayer.getState().onError(String(err));
+      usePlayer.getState().reportError(String(err));
     } finally {
       setBusy(false);
     }
@@ -104,7 +104,7 @@ export function SongContextMenu() {
       setPromptOpen(false);
       close();
     } catch (err) {
-      usePlayer.getState().onError(String(err));
+      usePlayer.getState().reportError(String(err));
     } finally {
       setBusy(false);
     }
@@ -121,7 +121,7 @@ export function SongContextMenu() {
       playlist.onChanged?.();
       close();
     } catch (err) {
-      usePlayer.getState().onError(String(err));
+      usePlayer.getState().reportError(String(err));
     } finally {
       setBusy(false);
     }
