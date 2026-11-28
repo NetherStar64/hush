@@ -118,7 +118,7 @@ export function ServerSection({
         <span className={ui.hint}>
           {authMode === "token"
             ? "Generate an API token in Navidrome, then paste the token and its salt."
-            : "Your password is stored locally on this machine."}
+            : "Your password is stored securely in your system keychain."}
         </span>
       </div>
 

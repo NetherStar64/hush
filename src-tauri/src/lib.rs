@@ -9,6 +9,7 @@ pub mod lyrics;
 pub mod mpris;
 pub mod playback;
 pub mod player;
+pub mod secrets;
 pub mod server;
 pub mod session;
 pub mod session_state;
