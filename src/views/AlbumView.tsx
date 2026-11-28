@@ -1,6 +1,6 @@
 import { Heart, Play, Shuffle } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 
 import { AlbumCard } from "../components/library/AlbumCard";
 import { AsyncContent } from "../components/ui/AsyncContent";
@@ -21,21 +21,26 @@ import ui from "../styles/ui.module.css";
 
 function AlbumBody({ detail }: { detail: AlbumDetail }) {
   const { album, songs } = detail;
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const trackParam = searchParams.get("track");
   const scrolledRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!trackParam) return;
-    if (scrolledRef.current === trackParam) return;
+    const scrollKey = `${location.key}:${trackParam}`;
+    if (scrolledRef.current === scrollKey) return;
+
+    let cancelled = false;
+    let timerId: number | null = null;
+    const selector = `[data-song-id="${CSS.escape(trackParam)}"]`;
 
     const scrollToTrack = (attempt: number) => {
-      const row = document.querySelector(
-        `[data-song-id="${trackParam}"]`,
-      ) as HTMLElement | null;
+      if (cancelled) return;
+      const row = document.querySelector(selector) as HTMLElement | null;
 
       if (row) {
-        scrolledRef.current = trackParam;
+        scrolledRef.current = scrollKey;
         // Use instant scroll: smooth scrolling over hundreds of rows in a
         // content-visibility list often stops short of the target.
         row.scrollIntoView({ block: "center", behavior: "auto" });
@@ -43,16 +48,24 @@ function AlbumBody({ detail }: { detail: AlbumDetail }) {
       }
 
       if (attempt < 10) {
-        setTimeout(() => scrollToTrack(attempt + 1), 50);
+        timerId = window.setTimeout(() => scrollToTrack(attempt + 1), 50);
       }
     };
 
     // Defer past AppShell's pathname-change scroll-to-top effect and any
     // entrance animations, then try to scroll the row into view.
-    requestAnimationFrame(() => {
-      setTimeout(() => scrollToTrack(0), 0);
+    const rafId = window.requestAnimationFrame(() => {
+      if (!cancelled) {
+        timerId = window.setTimeout(() => scrollToTrack(0), 0);
+      }
     });
-  }, [trackParam, detail]);
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      if (timerId != null) window.clearTimeout(timerId);
+    };
+  }, [trackParam, location.key, detail]);
 
   const playSongs = usePlayer((state) => state.playSongs);
   const playShuffled = usePlayer((state) => state.playShuffled);
