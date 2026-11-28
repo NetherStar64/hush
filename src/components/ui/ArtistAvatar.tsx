@@ -6,6 +6,10 @@ import styles from "../../styles/library.module.css";
 
 const resolvedCache = new Map<string, string | null>();
 
+export function clearArtistAvatarCache(): void {
+  resolvedCache.clear();
+}
+
 interface ArtistAvatarProps {
   artistId: string;
   name: string;

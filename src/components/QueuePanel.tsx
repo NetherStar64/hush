@@ -185,6 +185,7 @@ export function QueuePanel() {
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
+                    event.stopPropagation();
                     playIndex(index);
                   }
                 }}

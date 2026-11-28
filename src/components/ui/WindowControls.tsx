@@ -30,7 +30,11 @@ export function WindowControls({ className }: { className?: string }) {
     appWindow
       .onResized(sync)
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
       })
       .catch(() => {});
 

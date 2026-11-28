@@ -80,6 +80,9 @@ function handleUiCommand(action: string, value?: string) {
         player.setRepeat(value as RepeatMode);
       }
       break;
+    case "miniClosed":
+      usePlayer.setState({ miniOpen: false });
+      break;
     default:
       break;
   }
@@ -207,7 +210,14 @@ function useAppBootstrap() {
         !event.metaKey &&
         !event.altKey
       ) {
-        if (tag === "BUTTON" || tag === "A") return;
+        if (
+          event.defaultPrevented ||
+          tag === "BUTTON" ||
+          tag === "A" ||
+          target?.getAttribute("role") === "button"
+        ) {
+          return;
+        }
         event.preventDefault();
         player.toggle();
         return;

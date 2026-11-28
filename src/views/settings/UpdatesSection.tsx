@@ -61,13 +61,14 @@ export function UpdatesSection({
           </div>
         </div>
         <div className={styles.actions}>
-          {updaterSupported && updaterStatus === "available" ? (
+          {updaterSupported &&
+          (updaterStatus === "available" || updaterStatus === "ready") ? (
             <button
               type="button"
               className={`${ui.button} ${ui.primary}`}
               onClick={onOpenPrompt}
             >
-              View update
+              {updaterStatus === "ready" ? "Install update" : "View update"}
             </button>
           ) : null}
           {updaterSupported ? (

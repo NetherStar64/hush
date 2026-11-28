@@ -129,18 +129,18 @@ impl ArtistImageStore {
 
         match self.lookup(&key) {
             Lookup::Hit(info) => {
-                self.release(&key).await;
+                self.release(&key, &gate).await;
                 return Some(info);
             }
             Lookup::Negative => {
-                self.release(&key).await;
+                self.release(&key, &gate).await;
                 return None;
             }
             Lookup::Miss => {}
         }
 
         let result = self.fetch_and_store(&key, name).await;
-        self.release(&key).await;
+        self.release(&key, &gate).await;
         result
     }
 
@@ -217,8 +217,13 @@ impl ArtistImageStore {
         }
     }
 
-    async fn release(&self, key: &str) {
-        self.inflight.lock().await.remove(key);
+    async fn release(&self, key: &str, gate: &Arc<Mutex<()>>) {
+        let mut map = self.inflight.lock().await;
+        if map.get(key).is_some_and(|entry| Arc::ptr_eq(entry, gate))
+            && Arc::strong_count(gate) == 2
+        {
+            map.remove(key);
+        }
     }
 
     async fn fetch_and_store(&self, key: &str, name: &str) -> Option<ArtistImageInfo> {
@@ -244,7 +249,10 @@ impl ArtistImageStore {
     async fn store_image(&self, key: &str, source: &str, url: &str) -> Option<ArtistImageInfo> {
         let (bytes, ext) = download_image(&self.http, url).await?;
         let file = format!("{}.{}", fnv_hex(key), ext);
-        std::fs::write(self.dir.join(&file), bytes).ok()?;
+        let target = self.dir.join(&file);
+        let tmp = self.dir.join(format!("{file}.tmp"));
+        std::fs::write(&tmp, bytes).ok()?;
+        std::fs::rename(&tmp, &target).ok()?;
         self.record(key, Some(file.clone()), Some(source));
         Some(ArtistImageInfo {
             source: source.to_string(),

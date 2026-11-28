@@ -91,13 +91,17 @@ pub struct ParsedLrc {
 
 pub struct LyricsStore {
     dir: PathBuf,
+    io_lock: std::sync::Mutex<()>,
 }
 
 impl LyricsStore {
     pub fn load(base: PathBuf) -> Self {
         let dir = base.join("lyrics");
         let _ = std::fs::create_dir_all(&dir);
-        Self { dir }
+        Self {
+            dir,
+            io_lock: std::sync::Mutex::new(()),
+        }
     }
 
     fn path_for(&self, track_id: &str) -> PathBuf {
@@ -133,6 +137,10 @@ impl LyricsStore {
     }
 
     pub fn save(&self, track_id: &str, lines: &[LrcLine], meta: &LrcMeta) -> Result<LocalLyrics> {
+        let _guard = self
+            .io_lock
+            .lock()
+            .map_err(|_| HushError::Other("Lyrics store lock poisoned.".into()))?;
         std::fs::create_dir_all(&self.dir)?;
         let text = serialize(lines, meta);
         let path = self.path_for(track_id);
@@ -144,6 +152,10 @@ impl LyricsStore {
     }
 
     pub fn delete(&self, track_id: &str) -> Result<()> {
+        let _guard = self
+            .io_lock
+            .lock()
+            .map_err(|_| HushError::Other("Lyrics store lock poisoned.".into()))?;
         match std::fs::remove_file(self.path_for(track_id)) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -262,7 +274,7 @@ pub fn parse(text: &str) -> ParsedLrc {
             }
         } else {
             for ms in times {
-                let adjusted = (ms as i64 + offset_ms).max(0) as u64;
+                let adjusted = ms.saturating_add_signed(offset_ms);
                 lines.push(LrcLine {
                     start_ms: Some(adjusted),
                     text: line_text.clone(),
@@ -388,7 +400,10 @@ fn parse_timestamp(value: &str) -> Option<u64> {
         None => 0,
     };
 
-    Some(minutes * 60_000 + seconds * 1_000 + millis)
+    minutes
+        .checked_mul(60_000)?
+        .checked_add(seconds.checked_mul(1_000)?)?
+        .checked_add(millis)
 }
 
 fn format_timestamp(ms: u64) -> String {

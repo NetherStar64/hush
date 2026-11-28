@@ -106,7 +106,14 @@ fn run(rx: Receiver<DiscordCommand>) {
                 state.presence = None;
                 sync(&mut state);
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => sync(&mut state),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Only retry connecting on timeout; when already connected,
+                // resending `build_activity` with a stale `elapsed` shifts the
+                // Discord progress bar backwards every 2 seconds.
+                if state.client.is_none() && state.config.enabled && state.presence.is_some() {
+                    sync(&mut state);
+                }
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }

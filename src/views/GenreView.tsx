@@ -60,7 +60,7 @@ function GenreBody({
             <button
               type="button"
               className={`${ui.button} ${ui.ghost}`}
-              onClick={() => playShuffled(songs, 0)}
+              onClick={() => playShuffled(songs)}
               disabled={!songs.length}
             >
               <Shuffle size={15} />
