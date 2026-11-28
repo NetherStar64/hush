@@ -618,6 +618,7 @@ impl Engine {
                 .property("max-size-time", 3_000_000_000u64)
                 .property("max-size-buffers", 0u32)
                 .property("max-size-bytes", 0u32)
+                .property_from_str("leaky", "downstream")
                 .build()
                 .map_err(|err| element_error("queue", err))?;
             let spec_convert = gst::ElementFactory::make("audioconvert")
@@ -1664,7 +1665,7 @@ fn aggregate_spectrum(magnitudes: &[f64], boost_db: f64) -> [f32; SPECTRUM_OUTPU
     let mut boundaries = [0usize; SPECTRUM_OUTPUT_BANDS + 1];
     boundaries[0] = 0;
 
-    for i in 1..SPECTRUM_OUTPUT_BANDS {
+    for i in 1..=SPECTRUM_OUTPUT_BANDS {
         let fraction = BUCKET_EDGES_HZ[i] / NYQUIST_HZ;
         let index = (fraction * band_count as f64).round() as usize;
         // Guarantee at least one band per bucket, even for small test inputs.
@@ -1673,7 +1674,6 @@ fn aggregate_spectrum(magnitudes: &[f64], boost_db: f64) -> [f32; SPECTRUM_OUTPU
             band_count - (SPECTRUM_OUTPUT_BANDS - i),
         );
     }
-    boundaries[SPECTRUM_OUTPUT_BANDS] = band_count;
 
     let last = (SPECTRUM_OUTPUT_BANDS - 1) as f64;
 
