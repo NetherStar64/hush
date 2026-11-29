@@ -7,6 +7,7 @@ import { PlayerBar } from "./components/PlayerBar";
 import { QueuePanel } from "./components/QueuePanel";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
+import { CommandPalette } from "./components/ui/CommandPalette";
 import { SongContextMenu } from "./components/ui/SongContextMenu";
 import { ToastHost } from "./components/ui/ToastHost";
 import { UpdateDialog } from "./components/ui/UpdateDialog";
@@ -327,6 +328,7 @@ function AppShell() {
       <NowPlaying />
       <QueuePanel />
       <SongContextMenu />
+      <CommandPalette />
       <ToastHost />
       <UpdateDialog />
       <WindowResizeHandles />
