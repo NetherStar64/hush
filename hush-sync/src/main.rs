@@ -388,7 +388,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry) {
             }
             ClientMessage::React { emoji } => {
                 let trimmed = emoji.trim();
-                if trimmed.is_empty() || trimmed.chars().count() > 8 {
+                if trimmed.is_empty() || trimmed.chars().count() > 16 || trimmed.len() > 64 {
                     continue;
                 }
                 let rooms = registry.lock().await;

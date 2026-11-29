@@ -3,11 +3,17 @@ import { create } from "zustand";
 import { api } from "../lib/ipc";
 import type { SessionSnapshot, Song } from "../lib/types";
 import { usePlayer } from "./player";
+import { useToast } from "./toast";
 
 export interface JamReaction {
   id: number;
   fromName: string;
   emoji: string;
+  x: number;
+  drift: number;
+  tilt: number;
+  scale: number;
+  durationMs: number;
 }
 
 let reactionSeq = 0;
@@ -52,6 +58,25 @@ export const useSession = create<SessionStore>((set) => ({
       if (state.snapshot?.role !== "guest" && snapshot.role === "guest") {
         usePlayer.getState().clearQueue();
       }
+      // Notify members when DJ/host control actually changes on the relay.
+      if (
+        state.snapshot?.role !== "none" &&
+        snapshot.role !== "none" &&
+        state.snapshot?.hostId &&
+        snapshot.hostId &&
+        state.snapshot.hostId !== snapshot.hostId
+      ) {
+        const newHost = snapshot.members.find((m) => m.id === snapshot.hostId);
+        if (newHost) {
+          useToast
+            .getState()
+            .show(
+              snapshot.role === "host"
+                ? "You are now the DJ!"
+                : `${newHost.name} is now the DJ`,
+            );
+        }
+      }
       return {
         snapshot,
         reactions: snapshot.role === "none" ? [] : state.reactions,
@@ -67,14 +92,25 @@ export const useSession = create<SessionStore>((set) => ({
 
   addReaction: (fromName, emoji) => {
     const id = ++reactionSeq;
+    const durationMs = 2800 + Math.round(Math.random() * 900);
+    const reaction: JamReaction = {
+      id,
+      fromName,
+      emoji,
+      x: 12 + Math.random() * 76,
+      drift: Math.round((Math.random() - 0.5) * 96),
+      tilt: Math.round((Math.random() - 0.5) * 26),
+      scale: Number((0.92 + Math.random() * 0.35).toFixed(2)),
+      durationMs,
+    };
     set((state) => ({
-      reactions: [...state.reactions.slice(-7), { id, fromName, emoji }],
+      reactions: [...state.reactions.slice(-27), reaction],
     }));
     window.setTimeout(() => {
       set((state) => ({
         reactions: state.reactions.filter((item) => item.id !== id),
       }));
-    }, 4500);
+    }, durationMs + 150);
   },
 
   create: async () => {

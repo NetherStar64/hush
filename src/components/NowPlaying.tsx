@@ -32,6 +32,7 @@ import { useSettings } from "../store/settings";
 import fullscreen from "../styles/fullscreen.module.css";
 import { Artwork } from "./ui/Artwork";
 import { ExplicitBadge } from "./ui/ExplicitBadge";
+import { JamReactButton } from "./ui/JamReactions";
 import { LyricsPanel } from "./ui/LyricsPanel";
 import { VolumeControl } from "./ui/VolumeControl";
 import { WaveformSeek } from "./ui/WaveformSeek";
@@ -202,6 +203,7 @@ export function NowPlaying() {
           {ambient ? "Ambient Lyrics" : "Now Playing"}
         </div>
         <div className={fullscreen.topActions}>
+          <JamReactButton className={fullscreen.ctrlBtn} placement="down" />
           <button
             type="button"
             className={`${fullscreen.ctrlBtn} ${ambient ? fullscreen.ctrlActive : ""}`}

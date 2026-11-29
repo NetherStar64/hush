@@ -1,0 +1,234 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.particle {
+  position: absolute;
+  bottom: 96px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  will-change: transform, opacity;
+  animation: jamFloat var(--jam-dur, 3200ms) cubic-bezier(0.2, 0.75, 0.3, 1) forwards;
+}
+
+.emoji {
+  font-size: 40px;
+  line-height: 1;
+  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.55));
+  animation: jamPop 360ms cubic-bezier(0.18, 1.45, 0.35, 1) forwards;
+}
+
+.author {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(18, 18, 22, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
+  color: rgba(242, 242, 239, 0.92);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+
+@keyframes jamPop {
+  0% {
+    transform: scale(0.25) rotate(0deg);
+  }
+  65% {
+    transform: scale(calc(var(--jam-scale, 1) * 1.18)) rotate(var(--jam-tilt, 0deg));
+  }
+  100% {
+    transform: scale(var(--jam-scale, 1)) rotate(var(--jam-tilt, 0deg));
+  }
+}
+
+@keyframes jamFloat {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0);
+  }
+  10% {
+    opacity: 1;
+  }
+  45% {
+    transform: translate3d(var(--jam-drift, 20px), -34vh, 0);
+  }
+  80% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(calc(var(--jam-drift, 20px) * -0.5), -74vh, 0);
+  }
+}
+
+/* --- Quick-react button & popover --- */
+
+.wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.popover {
+  position: absolute;
+  right: 0;
+  z-index: 920;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(14px);
+}
+
+.popoverUp {
+  bottom: calc(100% + 10px);
+}
+
+.popoverDown {
+  top: calc(100% + 10px);
+}
+
+.quickRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.emojiBtn {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 19px;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform 140ms cubic-bezier(0.2, 1.4, 0.4, 1), background 140ms ease, color 140ms ease;
+}
+
+.emojiBtn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+  transform: scale(1.22) translateY(-2px);
+}
+
+.emojiBtn:active {
+  transform: scale(0.92);
+}
+
+.moreBtn {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 14px;
+}
+
+.moreBtnActive {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+/* --- Expanded searchable + custom emoji picker --- */
+
+.picker {
+  width: 296px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.pickerInline {
+  width: 100%;
+  max-width: 360px;
+  padding: 10px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.searchRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.searchInput {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-family: inherit;
+}
+
+.searchInput::placeholder {
+  color: var(--text-faint);
+}
+
+.sendCustomBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 11px;
+  font-weight: 650;
+  font-family: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 2px;
+  max-height: 184px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.gridLabel {
+  grid-column: 1 / -1;
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+  padding: 4px 4px 2px;
+}
+
+.pickerHint {
+  font-size: 11px;
+  color: var(--text-faint);
+  text-align: center;
+  padding: 2px 0;
+}

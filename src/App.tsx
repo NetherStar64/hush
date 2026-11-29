@@ -8,6 +8,7 @@ import { QueuePanel } from "./components/QueuePanel";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { CommandPalette } from "./components/ui/CommandPalette";
+import { JamReactionsOverlay } from "./components/ui/JamReactions";
 import { SongContextMenu } from "./components/ui/SongContextMenu";
 import { ToastHost } from "./components/ui/ToastHost";
 import { UpdateDialog } from "./components/ui/UpdateDialog";
@@ -357,6 +358,7 @@ function AppShell() {
       <QueuePanel />
       <SongContextMenu />
       <CommandPalette />
+      <JamReactionsOverlay />
       <ToastHost />
       <UpdateDialog />
       <WindowResizeHandles />

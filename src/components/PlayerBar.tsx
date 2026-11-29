@@ -25,6 +25,7 @@ import { usePlayer } from "../store/player";
 import styles from "../styles/player.module.css";
 import ui from "../styles/ui.module.css";
 import { Artwork } from "./ui/Artwork";
+import { JamReactButton } from "./ui/JamReactions";
 import { VolumeControl } from "./ui/VolumeControl";
 import { WaveformSeek } from "./ui/WaveformSeek";
 
@@ -233,6 +234,7 @@ export function PlayerBar() {
       </div>
 
       <div className={styles.right}>
+        <JamReactButton className={styles.ctrlBtn} placement="up" />
         <div className={styles.popoverWrap} ref={sleepRef}>
           <button
             type="button"
