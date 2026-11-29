@@ -37,7 +37,10 @@ import type {
   UiCommand,
   WaveformData,
   WaveformEvent,
+  SessionQueueAddEvent,
+  SessionReactionEvent,
   SessionSnapshot,
+  SessionTrack,
 } from "./types";
 
 export const api = {
@@ -170,6 +173,13 @@ export const api = {
   sessionJoin: (code: string) => invoke<void>("session_join", { code }),
   sessionLeave: () => invoke<void>("session_leave"),
   getSessionState: () => invoke<SessionSnapshot>("session_get_state"),
+  sessionQueueAdd: (track: SessionTrack, playNext = false) =>
+    invoke<void>("session_queue_add", { track, playNext }),
+  sessionSetGuestQueue: (enabled: boolean) =>
+    invoke<void>("session_set_guest_queue", { enabled }),
+  sessionTransferHost: (to: string) =>
+    invoke<void>("session_transfer_host", { to }),
+  sessionReact: (emoji: string) => invoke<void>("session_react", { emoji }),
 };
 
 export interface PlayerEventHandlers {
@@ -182,6 +192,8 @@ export interface PlayerEventHandlers {
   waveform?: (event: WaveformEvent) => void;
   spectrum?: (event: SpectrumEvent) => void;
   session?: (snapshot: SessionSnapshot) => void;
+  sessionQueueAdd?: (event: SessionQueueAddEvent) => void;
+  sessionReaction?: (event: SessionReactionEvent) => void;
   command?: (command: UiCommand) => void;
   advanced?: (event: AdvancedEvent) => void;
 }
@@ -260,6 +272,20 @@ export function subscribePlayerEvents(handlers: PlayerEventHandlers): () => void
     track(
       listen<SessionSnapshot>("hush://session/state", (event) =>
         handlers.session?.(event.payload),
+      ),
+    );
+  }
+  if (handlers.sessionQueueAdd) {
+    track(
+      listen<SessionQueueAddEvent>("hush://session/queue-add", (event) =>
+        handlers.sessionQueueAdd?.(event.payload),
+      ),
+    );
+  }
+  if (handlers.sessionReaction) {
+    track(
+      listen<SessionReactionEvent>("hush://session/reaction", (event) =>
+        handlers.sessionReaction?.(event.payload),
       ),
     );
   }

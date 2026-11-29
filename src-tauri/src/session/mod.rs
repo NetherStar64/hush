@@ -38,6 +38,7 @@ pub struct SessionSnapshot {
     pub drift_ms: Option<f64>,
     pub now_playing: Option<hush_session_protocol::SessionTrack>,
     pub playing: bool,
+    pub guest_queue_enabled: bool,
     pub error: Option<String>,
 }
 
@@ -45,6 +46,13 @@ pub enum SessionCommand {
     Create,
     Join { code: String },
     Leave,
+    QueueAdd {
+        track: hush_session_protocol::SessionTrack,
+        play_next: bool,
+    },
+    SetGuestQueue { enabled: bool },
+    TransferHost { to: String },
+    React { emoji: String },
 }
 
 #[derive(Clone)]
@@ -100,6 +108,26 @@ impl SessionHandle {
 
     pub fn leave(&self) {
         let _ = self.commands.send(SessionCommand::Leave);
+    }
+
+    pub fn queue_add(&self, track: hush_session_protocol::SessionTrack, play_next: bool) {
+        let _ = self
+            .commands
+            .send(SessionCommand::QueueAdd { track, play_next });
+    }
+
+    pub fn set_guest_queue(&self, enabled: bool) {
+        let _ = self
+            .commands
+            .send(SessionCommand::SetGuestQueue { enabled });
+    }
+
+    pub fn transfer_host(&self, to: String) {
+        let _ = self.commands.send(SessionCommand::TransferHost { to });
+    }
+
+    pub fn react(&self, emoji: String) {
+        let _ = self.commands.send(SessionCommand::React { emoji });
     }
 
     pub fn snapshot(&self) -> SessionSnapshot {

@@ -311,7 +311,23 @@ export interface SessionSnapshot {
   driftMs?: number | null;
   nowPlaying?: SessionTrack | null;
   playing: boolean;
+  guestQueueEnabled?: boolean;
   error?: string | null;
+}
+
+export interface SessionQueueAddEvent {
+  fromId: string;
+  fromName: string;
+  track: SessionTrack;
+  playNext: boolean;
+  applyToLocalQueue: boolean;
+  isSelf: boolean;
+}
+
+export interface SessionReactionEvent {
+  fromId: string;
+  fromName: string;
+  emoji: string;
 }
 
 export interface UiCommand {

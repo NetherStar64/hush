@@ -39,6 +39,10 @@ pub struct SessionState {
     pub host_clock: f64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ClientMessage {
@@ -54,6 +58,14 @@ pub enum ClientMessage {
         t1: f64,
         t2: f64,
     },
+    QueueAdd {
+        track: SessionTrack,
+        #[serde(default)]
+        play_next: bool,
+    },
+    SetGuestQueue { enabled: bool },
+    TransferHost { to: String },
+    React { emoji: String },
     Heartbeat,
 }
 
@@ -66,6 +78,8 @@ pub enum ServerMessage {
         code: String,
         host_id: String,
         members: Vec<Member>,
+        #[serde(default = "default_true")]
+        guest_queue_enabled: bool,
     },
     MemberJoined { member: Member },
     MemberLeft { id: String },
@@ -73,5 +87,17 @@ pub enum ServerMessage {
     State { state: SessionState },
     SyncReq { from: String, nonce: u64, t0: f64 },
     SyncResp { nonce: u64, t1: f64, t2: f64 },
+    QueueAdded {
+        from_id: String,
+        from_name: String,
+        track: SessionTrack,
+        play_next: bool,
+    },
+    GuestQueueChanged { enabled: bool },
+    Reaction {
+        from_id: String,
+        from_name: String,
+        emoji: String,
+    },
     Error { message: String },
 }

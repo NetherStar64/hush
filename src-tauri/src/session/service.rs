@@ -85,6 +85,7 @@ struct Controller {
     host_id: Option<String>,
     members: Vec<Member>,
     connected: bool,
+    guest_queue_enabled: bool,
     sync: SyncStatus,
     drift_ms: Option<f64>,
     error: Option<String>,
@@ -133,6 +134,7 @@ pub async fn run(
         host_id: None,
         members: Vec::new(),
         connected: false,
+        guest_queue_enabled: true,
         sync: SyncStatus::Idle,
         drift_ms: None,
         error: None,
@@ -161,6 +163,18 @@ pub async fn run(
                     Some(SessionCommand::Create) => controller.create(),
                     Some(SessionCommand::Join { code }) => controller.join(code),
                     Some(SessionCommand::Leave) => controller.leave(),
+                    Some(SessionCommand::QueueAdd { track, play_next }) => {
+                        controller.queue_add(track, play_next);
+                    }
+                    Some(SessionCommand::SetGuestQueue { enabled }) => {
+                        controller.set_guest_queue(enabled);
+                    }
+                    Some(SessionCommand::TransferHost { to }) => {
+                        controller.transfer_host(to);
+                    }
+                    Some(SessionCommand::React { emoji }) => {
+                        controller.react(emoji);
+                    }
                     None => break,
                 }
             }
@@ -247,6 +261,7 @@ impl Controller {
         self.host_id = None;
         self.members.clear();
         self.connected = false;
+        self.guest_queue_enabled = true;
         self.sync = SyncStatus::Idle;
         self.drift_ms = None;
         self.error = None;
@@ -255,6 +270,34 @@ impl Controller {
         self.last_host_state = None;
         self.loading_track = None;
         self.publish();
+    }
+
+    fn queue_add(&mut self, track: SessionTrack, play_next: bool) {
+        if self.role == SessionRole::None || !self.connected {
+            return;
+        }
+        self.send(ClientMessage::QueueAdd { track, play_next });
+    }
+
+    fn set_guest_queue(&mut self, enabled: bool) {
+        if self.role != SessionRole::Host || !self.connected {
+            return;
+        }
+        self.send(ClientMessage::SetGuestQueue { enabled });
+    }
+
+    fn transfer_host(&mut self, to: String) {
+        if self.role != SessionRole::Host || !self.connected {
+            return;
+        }
+        self.send(ClientMessage::TransferHost { to });
+    }
+
+    fn react(&mut self, emoji: String) {
+        if self.role == SessionRole::None || !self.connected {
+            return;
+        }
+        self.send(ClientMessage::React { emoji });
     }
 
     fn start_connection(&mut self, url: String, initial: Vec<ClientMessage>) {
@@ -329,10 +372,12 @@ impl Controller {
                 code,
                 host_id,
                 members,
+                guest_queue_enabled,
             } => {
                 self.code = Some(code);
                 self.host_id = Some(host_id);
                 self.members = members;
+                self.guest_queue_enabled = guest_queue_enabled;
                 self.connected = true;
                 if self.pending_role == Some(SessionRole::Host) {
                     self.role = SessionRole::Host;
@@ -430,6 +475,39 @@ impl Controller {
                     Some(existing) => existing * 0.7 + offset * 0.3,
                     None => offset,
                 });
+            }
+            ServerMessage::QueueAdded {
+                from_id,
+                from_name,
+                track,
+                play_next,
+            } => {
+                let is_self = self.my_id.as_deref() == Some(from_id.as_str());
+                let payload = QueueAddEventPayload {
+                    from_id,
+                    from_name,
+                    track,
+                    play_next,
+                    apply_to_local_queue: self.role == SessionRole::Host,
+                    is_self,
+                };
+                let _ = self.app.emit("hush://session/queue-add", payload);
+            }
+            ServerMessage::GuestQueueChanged { enabled } => {
+                self.guest_queue_enabled = enabled;
+                self.publish();
+            }
+            ServerMessage::Reaction {
+                from_id,
+                from_name,
+                emoji,
+            } => {
+                let payload = ReactionEventPayload {
+                    from_id,
+                    from_name,
+                    emoji,
+                };
+                let _ = self.app.emit("hush://session/reaction", payload);
             }
             ServerMessage::Error { message } => {
                 if self.role == SessionRole::None && self.pending_role.is_some() {
@@ -724,6 +802,7 @@ impl Controller {
             drift_ms: self.drift_ms,
             now_playing,
             playing,
+            guest_queue_enabled: self.guest_queue_enabled,
             error: self.error.clone(),
         }
     }
@@ -743,6 +822,25 @@ fn non_empty(value: String) -> Option<String> {
     } else {
         Some(value)
     }
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QueueAddEventPayload {
+    from_id: String,
+    from_name: String,
+    track: SessionTrack,
+    play_next: bool,
+    apply_to_local_queue: bool,
+    is_self: bool,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReactionEventPayload {
+    from_id: String,
+    from_name: String,
+    emoji: String,
 }
 
 #[derive(Deserialize)]

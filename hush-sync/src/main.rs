@@ -22,6 +22,7 @@ struct Room {
     order: Vec<String>,
     members: HashMap<String, MemberEntry>,
     last_state: Option<SessionState>,
+    guest_queue_enabled: bool,
 }
 
 impl Room {
@@ -184,6 +185,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry) {
                     order: vec![id.clone()],
                     members: HashMap::new(),
                     last_state: None,
+                    guest_queue_enabled: true,
                 };
                 room.members.insert(
                     id.clone(),
@@ -193,6 +195,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry) {
                     },
                 );
                 let members = room.member_list();
+                let guest_queue_enabled = room.guest_queue_enabled;
                 rooms.insert(code.clone(), room);
                 drop(rooms);
 
@@ -202,6 +205,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry) {
                     code: code.clone(),
                     host_id: id.clone(),
                     members,
+                    guest_queue_enabled,
                 });
                 eprintln!("[hush-sync] room {code} created by {name}");
             }
@@ -238,6 +242,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry) {
                 let members = room.member_list();
                 let host_id = room.host_id.clone();
                 let last_state = room.last_state.clone();
+                let guest_queue_enabled = room.guest_queue_enabled;
                 room.broadcast(
                     Some(&id),
                     &ServerMessage::MemberJoined {
@@ -255,6 +260,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry) {
                     code: code.clone(),
                     host_id,
                     members,
+                    guest_queue_enabled,
                 });
                 if let Some(state) = last_state {
                     let _ = tx.send(ServerMessage::State { state });
@@ -316,6 +322,90 @@ async fn handle_connection(stream: TcpStream, registry: Registry) {
                     continue;
                 }
                 room.send_to(&to, &ServerMessage::SyncResp { nonce, t1, t2 });
+            }
+            ClientMessage::QueueAdd { track, play_next } => {
+                let rooms = registry.lock().await;
+                let Some(code) = joined.as_ref() else {
+                    continue;
+                };
+                let Some(room) = rooms.get(code) else {
+                    continue;
+                };
+                if !room.guest_queue_enabled && room.host_id != id {
+                    let _ = tx.send(ServerMessage::Error {
+                        message: "the host has disabled guest queueing".into(),
+                    });
+                    continue;
+                }
+                room.broadcast(
+                    None,
+                    &ServerMessage::QueueAdded {
+                        from_id: id.clone(),
+                        from_name: name.clone(),
+                        track,
+                        play_next,
+                    },
+                );
+            }
+            ClientMessage::SetGuestQueue { enabled } => {
+                let mut rooms = registry.lock().await;
+                let Some(code) = joined.as_ref() else {
+                    continue;
+                };
+                let Some(room) = rooms.get_mut(code) else {
+                    continue;
+                };
+                if room.host_id != id {
+                    let _ = tx.send(ServerMessage::Error {
+                        message: "only the host can change Jam settings".into(),
+                    });
+                    continue;
+                }
+                room.guest_queue_enabled = enabled;
+                room.broadcast(None, &ServerMessage::GuestQueueChanged { enabled });
+            }
+            ClientMessage::TransferHost { to } => {
+                let mut rooms = registry.lock().await;
+                let Some(code) = joined.as_ref() else {
+                    continue;
+                };
+                let Some(room) = rooms.get_mut(code) else {
+                    continue;
+                };
+                if room.host_id != id {
+                    let _ = tx.send(ServerMessage::Error {
+                        message: "only the host can hand off DJ control".into(),
+                    });
+                    continue;
+                }
+                if to == id || !room.members.contains_key(&to) {
+                    continue;
+                }
+                room.host_id = to.clone();
+                room.last_state = None;
+                room.broadcast(None, &ServerMessage::HostChanged { host_id: to.clone() });
+                eprintln!("[hush-sync] room {code}: host handed off to {to}");
+            }
+            ClientMessage::React { emoji } => {
+                let trimmed = emoji.trim();
+                if trimmed.is_empty() || trimmed.chars().count() > 8 {
+                    continue;
+                }
+                let rooms = registry.lock().await;
+                let Some(code) = joined.as_ref() else {
+                    continue;
+                };
+                let Some(room) = rooms.get(code) else {
+                    continue;
+                };
+                room.broadcast(
+                    None,
+                    &ServerMessage::Reaction {
+                        from_id: id.clone(),
+                        from_name: name.clone(),
+                        emoji: trimmed.to_string(),
+                    },
+                );
             }
             ClientMessage::Leave => break,
             ClientMessage::Heartbeat => {}

@@ -18,6 +18,7 @@ import type { Playlist } from "../../lib/types";
 import { useContextMenu } from "../../store/contextMenu";
 import { useLibrary } from "../../store/library";
 import { usePlayer } from "../../store/player";
+import { useSession } from "../../store/session";
 import { useToast } from "../../store/toast";
 import ui from "../../styles/ui.module.css";
 import { PromptDialog } from "./Dialog";
@@ -31,6 +32,12 @@ export function SongContextMenu() {
   const playSongs = usePlayer((state) => state.playSongs);
   const playNext = usePlayer((state) => state.playNext);
   const addToQueue = usePlayer((state) => state.addToQueue);
+  const session = useSession((state) => state.snapshot);
+  const sessionQueueAdd = useSession((state) => state.queueAdd);
+  const isJamGuest =
+    session?.role === "guest" &&
+    session.connected &&
+    session.guestQueueEnabled !== false;
   const navigate = useNavigate();
   const ref = useRef<HTMLDivElement>(null);
   const starred = useLibrary((state) =>
@@ -170,23 +177,51 @@ export function SongContextMenu() {
               type="button"
               className={ui.menuItem}
               onClick={() => {
-                playNext(song);
-                close();
+                if (isJamGuest) {
+                  const target = song;
+                  close();
+                  void sessionQueueAdd(target, true)
+                    .then(() =>
+                      useToast
+                        .getState()
+                        .show(`Queued next in Jam: ${target.title}`),
+                    )
+                    .catch((err: unknown) =>
+                      usePlayer.getState().reportError(String(err)),
+                    );
+                } else {
+                  playNext(song);
+                  close();
+                }
               }}
             >
               <SkipForward size={15} />
-              Play next
+              {isJamGuest ? "Play next in Jam" : "Play next"}
             </button>
             <button
               type="button"
               className={ui.menuItem}
               onClick={() => {
-                addToQueue(song);
-                close();
+                if (isJamGuest) {
+                  const target = song;
+                  close();
+                  void sessionQueueAdd(target, false)
+                    .then(() =>
+                      useToast
+                        .getState()
+                        .show(`Added to Jam queue: ${target.title}`),
+                    )
+                    .catch((err: unknown) =>
+                      usePlayer.getState().reportError(String(err)),
+                    );
+                } else {
+                  addToQueue(song);
+                  close();
+                }
               }}
             >
               <Plus size={15} />
-              Add to queue
+              {isJamGuest ? "Add to Jam queue" : "Add to queue"}
             </button>
             <button
               type="button"
