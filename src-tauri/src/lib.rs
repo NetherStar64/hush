@@ -293,32 +293,59 @@ fn configure_bundled_gstreamer() {
     // GStreamer installation.
     #[cfg(target_os = "linux")]
     if let Some(appdir) = std::env::var_os("APPDIR").map(std::path::PathBuf::from) {
-        let plugins = appdir.join("usr/lib/gstreamer-1.0");
-        if plugins.is_dir() {
-            std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", &plugins);
-            std::env::set_var("GST_PLUGIN_PATH_1_0", &plugins);
+        let plugins = [
+            appdir.join("usr/lib/gstreamer-1.0"),
+            appdir.join("usr/lib/x86_64-linux-gnu/gstreamer-1.0"),
+            appdir.join("usr/lib/aarch64-linux-gnu/gstreamer-1.0"),
+        ]
+        .into_iter()
+        .find(|path| path.is_dir());
+        if let Some(ref plugins) = plugins {
+            std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", plugins);
+            std::env::set_var("GST_PLUGIN_PATH_1_0", plugins);
         }
 
         // Different distros put the scanner either next to the plugins or in
         // the multiarch helper directory.
         let scanner = [
-            plugins.join("gst-plugin-scanner"),
-            appdir.join("usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"),
+            plugins.as_ref().map(|p| p.join("gst-plugin-scanner")),
+            Some(appdir.join("usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner")),
+            Some(appdir.join("usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner")),
+            Some(appdir.join("usr/lib/aarch64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner")),
         ]
         .into_iter()
+        .flatten()
         .find(|path| path.is_file());
         if let Some(scanner) = scanner {
             std::env::set_var("GST_PLUGIN_SCANNER_1_0", &scanner);
         }
 
         let ptp = [
-            plugins.join("gst-ptp-helper"),
-            appdir.join("usr/lib/gstreamer1.0/gstreamer-1.0/gst-ptp-helper"),
+            plugins.as_ref().map(|p| p.join("gst-ptp-helper")),
+            Some(appdir.join("usr/lib/gstreamer1.0/gstreamer-1.0/gst-ptp-helper")),
+            Some(appdir.join("usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-ptp-helper")),
+            Some(appdir.join("usr/lib/aarch64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-ptp-helper")),
         ]
         .into_iter()
+        .flatten()
         .find(|path| path.is_file());
         if let Some(ptp) = ptp {
             std::env::set_var("GST_PTP_HELPER_1_0", &ptp);
+        }
+
+        // Point GIO at bundled TLS modules (glib-networking) if present so
+        // souphttpsrc can stream HTTPS URLs inside the AppImage.
+        if std::env::var_os("GIO_EXTRA_MODULES").is_none() {
+            let gio_modules = [
+                appdir.join("usr/lib/gio/modules"),
+                appdir.join("usr/lib/x86_64-linux-gnu/gio/modules"),
+                appdir.join("usr/lib/aarch64-linux-gnu/gio/modules"),
+            ]
+            .into_iter()
+            .find(|path| path.is_dir());
+            if let Some(gio_modules) = gio_modules {
+                std::env::set_var("GIO_EXTRA_MODULES", &gio_modules);
+            }
         }
 
         let cache = std::env::var_os("XDG_CACHE_HOME")
