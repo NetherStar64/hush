@@ -299,6 +299,34 @@ fn configure_bundled_gstreamer() {
     // scanner doesn't collide with caches from other apps or versions.
     #[cfg(target_os = "linux")]
     {
+        // linuxdeploy's GStreamer hook (apprun-hooks/linuxdeploy-plugin-gstreamer.sh)
+        // is sourced by AppRun before we start.  It sets GST_PLUGIN_SYSTEM_PATH_1_0
+        // and friends to ${APPDIR}/usr/lib/gstreamer-1.0 — a directory that no
+        // longer exists inside the AppImage now that we use system GStreamer.
+        // If those vars point inside an AppDir, clear them so GStreamer falls
+        // back to its compiled-in default paths (/usr/lib/gstreamer-1.0 etc.).
+        let appdir = std::env::var_os("APPDIR");
+        for var in &[
+            "GST_PLUGIN_SYSTEM_PATH_1_0",
+            "GST_PLUGIN_SYSTEM_PATH",
+            "GST_PLUGIN_PATH_1_0",
+            "GST_PLUGIN_PATH",
+            "GST_PLUGIN_SCANNER_1_0",
+            "GST_PLUGIN_SCANNER",
+            "GST_PTP_HELPER_1_0",
+            "GST_PTP_HELPER",
+        ] {
+            if let Some(val) = std::env::var_os(var) {
+                let inside_appdir = appdir
+                    .as_ref()
+                    .map(|d| val.to_string_lossy().starts_with(&d.to_string_lossy()[..]))
+                    .unwrap_or(false);
+                if inside_appdir {
+                    std::env::remove_var(var);
+                }
+            }
+        }
+
         let cache = std::env::var_os("XDG_CACHE_HOME")
             .map(std::path::PathBuf::from)
             .or_else(|| {
@@ -307,7 +335,19 @@ fn configure_bundled_gstreamer() {
             .unwrap_or_else(std::env::temp_dir)
             .join("hush");
         if std::fs::create_dir_all(&cache).is_ok() {
-            std::env::set_var("GST_REGISTRY", cache.join("gstreamer-registry.bin"));
+            let registry = cache.join("gstreamer-registry.bin");
+            // If the registry was built by an old AppImage that bundled its
+            // own GStreamer, it will reference plugin paths that no longer
+            // exist. Delete it so GStreamer rescans system plugins.
+            if registry.exists() {
+                if let Ok(bytes) = std::fs::read(&registry) {
+                    let content = String::from_utf8_lossy(&bytes);
+                    if content.contains("/tmp/.mount_") || content.contains("AppDir") {
+                        let _ = std::fs::remove_file(&registry);
+                    }
+                }
+            }
+            std::env::set_var("GST_REGISTRY", registry);
         }
     }
 }
