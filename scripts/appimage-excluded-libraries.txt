@@ -1,0 +1,74 @@
+# Libraries that must not be bundled in the Linux AppImage.
+#
+# hush uses the host's GStreamer, GLib/GIO and their shared dependency stack.
+# The AppImage is built on an older Ubuntu base; keeping these libraries would
+# shadow the host's newer copies and break host GStreamer plugins (for example
+# `undefined symbol: g_once_init_leave_pointer`, or a host libgio loading the
+# build host's older libmount/libsystemd).
+#
+# One glob per line. `scripts/build-appimage.sh` passes the list to linuxdeploy
+# (semicolon-separated) and `scripts/strip-appimage-gstreamer.sh` removes any
+# leftovers from the AppImage.
+
+# GStreamer
+libgst*.so*
+liborc-*.so*
+
+# GLib / GObject / GIO
+libglib-2.0.so*
+libgmodule-2.0.so*
+libgobject-2.0.so*
+libgio-2.0.so*
+libgthread-2.0.so*
+libgirepository-1.0.so*
+
+# Dependencies of the GLib/GIO stack
+libmount.so*
+libblkid.so*
+libselinux.so*
+libpcre2-8.so*
+libffi.so*
+libz.so*
+libzstd.so*
+liblzma.so*
+libbz2.so*
+libelf.so*
+libdw.so*
+libunwind.so*
+libsystemd.so*
+
+# Dependencies of libsoup / glib-networking / TLS
+libsoup-3.0.so*
+libbrotli*.so*
+libnghttp2.so*
+libsqlite3.so*
+libpsl.so*
+libidn2.so*
+libkrb5*.so*
+libk5crypto.so*
+libkeyutils.so*
+libgssapi_krb5.so*
+libcom_err.so*
+libunistring.so*
+libgcrypt.so*
+libgnutls.so*
+libnettle.so*
+libhogweed.so*
+libp11-kit.so*
+libtasn1.so*
+
+# Dependencies of GStreamer's curl/libav/webrtc/image plugins
+libcurl.so*
+libssh2.so*
+libtiff.so*
+libjpeg.so*
+libdeflate.so*
+libopenjp2.so*
+libgupnp*.so*
+libgssdp*.so*
+libnice.so*
+libsrtp*.so*
+
+# libxml2 is intentionally kept: WebKit/GTK use the bundled copy, and the host
+# GStreamer libav plugin can fall back to it. Removing it breaks libgstlibav
+# (`libxml2.so.2: cannot open shared object file`).

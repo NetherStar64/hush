@@ -135,6 +135,9 @@ hush-tauri/
 │   └── src/main.rs              # rooms, presence, host migration, message fan-out
 ├── scripts/
 │   ├── set-version.mjs          # sync version from a release tag
+│   ├── build-appimage.sh        # Linux build wrapper; keeps GStreamer out of the AppImage
+│   ├── strip-appimage-gstreamer.sh  # strip/repack/re-sign the AppImage
+│   ├── appimage-excluded-libraries.txt  # host multimedia libraries not bundled
 │   └── stage-gstreamer.ps1      # stage the Windows GStreamer runtime
 ├── .github/workflows/release.yml
 └── src-tauri/
@@ -261,6 +264,14 @@ The app defaults to `ws://127.0.0.1:8787`; change it in **Settings → Listen to
 ```bash
 npm run tauri build
 ```
+
+For Linux release builds, use the wrapper instead of calling Tauri directly:
+
+```bash
+npm run tauri:build:linux
+```
+
+It runs `tauri build` and then strips GStreamer, GLib/GObject/GIO, ORC and their shared dependency stack from the AppImage so it uses the host's GStreamer, like the `.deb`. The exclusion list lives in `scripts/appimage-excluded-libraries.txt`. Calling `tauri build` directly on Linux produces a hybrid AppImage (bundled old GStreamer/glib plus host plugins) that can fail to play audio on modern distros.
 
 Bundles land in `src-tauri/target/release/bundle/` (`.deb`, `.rpm`, `.AppImage`, etc., depending on the tooling available).
 
@@ -595,6 +606,7 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 - Confirm a sink exists: `gst-inspect-1.0 autoaudiosink` and `pactl info` (PipeWire-Pulse) or `wpctl status`.
 - Try `GST_DEBUG=3 npm run tauri dev` to see pipeline errors.
 - If a format fails, verify its decoder with `gst-inspect-1.0 <element>`.
+- **AppImage:** hush does not bundle GStreamer; install the GStreamer packages listed under [Production build](#production-build). Check the AppImage with `./hush_*.AppImage --appimage-extract`, then confirm `usr/lib` contains no `libgst*` or `libglib*` files. `GST_DEBUG=3 ./hush_*.AppImage` shows host plugin loading errors.
 
 ### System tray missing
 
@@ -642,7 +654,7 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 - **Credentials** are stored locally in plaintext JSON; use a token. Encrypted storage (Stronghold/keyring) is a possible future upgrade.
 - **Listen Together** requires a running `hush-sync` relay, the same Navidrome server for all participants, and host-only control (no collaborative queue yet). Sync is music-grade, not video-grade.
 - **Media controls** are MPRIS on Linux and SMTC on Windows. SMTC is bound to the main window handle: closing the main window while the mini player keeps the app alive unregisters the overlay until the main window is shown again. `souvlaki` cover art is passed only for HTTPS URLs (token-bearing query strings never go over plain HTTP).
-- **Windows** releases are unsigned and target Windows 10/11 x64 with WebView2. The Windows runtime and the Linux AppImage bundle GStreamer (LGPL; sources and license at [gstreamer.freedesktop.org](https://gstreamer.freedesktop.org/)); the Linux `.deb` uses the distribution's GStreamer packages.
+- **Windows** releases are unsigned and target Windows 10/11 x64 with WebView2. The Windows runtime bundles GStreamer (LGPL; sources and license at [gstreamer.freedesktop.org](https://gstreamer.freedesktop.org/)); the Linux `.deb` and AppImage use the distribution's GStreamer packages.
 - **Automatic updates** are supported for the Windows NSIS installer and the Linux AppImage. The `.deb` and the Windows portable `.zip` must be updated manually from GitHub Releases. Updates roll out only when a draft release is published, and the first release containing the updater must be installed by hand. On Windows the installer closes hush while applying the update; reopen hush when it finishes. On Linux the AppImage relaunches automatically.
 - The main window is **borderless**, so Windows 11 snap layouts (hovering the Maximize button) are not available, and some Linux compositors may not draw a drop shadow. Maximize/restore, dragging and double-click-to-maximize all work normally.
 - **Transcoding** should be disabled on the server to keep ReplayGain metadata and quality.
@@ -687,7 +699,7 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 - [ ] Tray play/pause/next/previous/show/quit.
 - [ ] MPRIS (Linux): `playerctl play-pause`, `playerctl next`, media keys.
 - [ ] SMTC (Windows): media overlay and hardware keys control playback; metadata updates at gapless boundaries.
-- [ ] AppImage: playback works without relying on the host's GStreamer plugin set (plugins are bundled).
+- [ ] AppImage: no GStreamer/GLib libraries are bundled; playback works on a host with the GStreamer packages installed.
 - [ ] Windows: install from the NSIS `.exe` or run the portable `.zip`; audio, waveform and HTTPS streams work without installing GStreamer separately.
 - [ ] Windows: tray menu, mini player, Discord presence and Listen Together work.
 - [ ] Mini player opens, stays on top, controls playback, closes.

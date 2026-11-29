@@ -288,23 +288,27 @@ fn persist_state(app: &tauri::AppHandle) {
 /// Configure the GStreamer runtime.
 ///
 /// On Windows this points GStreamer at the DLLs, plugins, scanner and CA
-/// bundle next to `hush.exe`. On Linux the AppImage uses the system GStreamer
-/// (no bundled media framework), so we only give it a private registry cache
-/// to avoid reading a stale cache written by another GStreamer version.
+/// bundle next to `hush.exe`. On Linux the AppImage and `.deb` both use the
+/// host's GStreamer; the AppImage only needs to undo plugin/module paths that
+/// AppRun and linuxdeploy point inside `$APPDIR`.
 fn configure_bundled_gstreamer() {
     #[cfg(target_os = "windows")]
     windows_gstreamer::configure();
 
-    // Use a private per-app registry cache on Linux so the system GStreamer
+    // Use a private per-app registry cache on Linux so the host GStreamer
     // scanner doesn't collide with caches from other apps or versions.
     #[cfg(target_os = "linux")]
     {
-        // linuxdeploy's GStreamer hook (apprun-hooks/linuxdeploy-plugin-gstreamer.sh)
-        // is sourced by AppRun before we start.  It sets GST_PLUGIN_SYSTEM_PATH_1_0
-        // and friends to ${APPDIR}/usr/lib/gstreamer-1.0 — a directory that no
-        // longer exists inside the AppImage now that we use system GStreamer.
-        // If those vars point inside an AppDir, clear them so GStreamer falls
-        // back to its compiled-in default paths (/usr/lib/gstreamer-1.0 etc.).
+        // AppRun's runtime always exports GST_PLUGIN_SYSTEM_PATH[_1_0] as
+        // $APPDIR/usr/lib/gstreamer-1.0. linuxdeploy's GStreamer hook may also
+        // add GST_PLUGIN_PATH and GST_PLUGIN_SCANNER. The AppImage deliberately
+        // ships no GStreamer (scripts/build-appimage.sh strips it), so any of
+        // those variables that point inside the AppDir would hide the host's
+        // plugins. Drop them so GStreamer uses its compiled-in system paths.
+        //
+        // GIO_MODULE_DIR/GIO_EXTRA_MODULES are cleared for the same reason:
+        // the AppImage must not load GIO modules built against the build
+        // host's older glib when GStreamer is using the host's newer glib.
         let appdir = std::env::var_os("APPDIR");
         for var in &[
             "GST_PLUGIN_SYSTEM_PATH_1_0",
@@ -315,11 +319,13 @@ fn configure_bundled_gstreamer() {
             "GST_PLUGIN_SCANNER",
             "GST_PTP_HELPER_1_0",
             "GST_PTP_HELPER",
+            "GIO_MODULE_DIR",
+            "GIO_EXTRA_MODULES",
         ] {
             if let Some(val) = std::env::var_os(var) {
                 let inside_appdir = appdir
                     .as_ref()
-                    .map(|d| val.to_string_lossy().starts_with(&d.to_string_lossy()[..]))
+                    .map(|d| std::path::Path::new(&val).starts_with(std::path::Path::new(d)))
                     .unwrap_or(false);
                 if inside_appdir {
                     std::env::remove_var(var);
@@ -337,8 +343,8 @@ fn configure_bundled_gstreamer() {
         if std::fs::create_dir_all(&cache).is_ok() {
             let registry = cache.join("gstreamer-registry.bin");
             // If the registry was built by an old AppImage that bundled its
-            // own GStreamer, it will reference plugin paths that no longer
-            // exist. Delete it so GStreamer rescans system plugins.
+            // own GStreamer, it will reference plugin paths inside the
+            // AppImage mount. Delete it so GStreamer rescans host plugins.
             if registry.exists() {
                 if let Ok(bytes) = std::fs::read(&registry) {
                     let content = String::from_utf8_lossy(&bytes);
