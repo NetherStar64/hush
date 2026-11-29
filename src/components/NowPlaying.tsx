@@ -627,7 +627,6 @@ const AMBIENT_BARS = SPECTRUM_DETAILED_BANDS;
 function AmbientVisualizer({ playing }: { playing: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const smoothedRef = useRef<number[]>(new Array(AMBIENT_BARS).fill(0.06));
-  const peaksRef = useRef<number[]>(new Array(AMBIENT_BARS).fill(0.08));
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -636,8 +635,8 @@ function AmbientVisualizer({ playing }: { playing: boolean }) {
     if (!ctx) return;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const width = 320;
-    const height = 64;
+    const width = 390;
+    const height = 56;
     canvas.width = width * dpr;
     canvas.height = height * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -647,7 +646,6 @@ function AmbientVisualizer({ playing }: { playing: boolean }) {
       const { bands, detailed, receivedAt } = getSpectrumBands();
       const fresh = playing && performance.now() - receivedAt < 600;
       const smoothed = smoothedRef.current;
-      const peaks = peaksRef.current;
       const hasDetailed =
         fresh &&
         detailed.length >= AMBIENT_BARS &&
@@ -655,10 +653,10 @@ function AmbientVisualizer({ playing }: { playing: boolean }) {
 
       ctx.clearRect(0, 0, width, height);
 
-      const mainH = 46;
-      const reflectH = 14;
+      const mainH = 42;
+      const reflectH = 11;
       const baseline = mainH + 1;
-      const gap = 5;
+      const gap = 6;
       const totalBarW = width - gap * (AMBIENT_BARS - 1);
       const barW = totalBarW / AMBIENT_BARS;
 
@@ -674,58 +672,43 @@ function AmbientVisualizer({ playing }: { playing: boolean }) {
           raw = (bands[lo] ?? 0) * (1 - t) + (bands[hi] ?? 0) * t;
         }
 
-        // Power curve adds dynamic contrast so quiet bins stay subtle and
-        // beats/vocals/cymbals pop instead of forming a flat wall.
-        const shaped = Math.pow(Math.max(0, Math.min(1, raw)), 2.3);
-        const target = Math.max(0.04, Math.min(1, 0.04 + shaped * 0.96));
+        // Gentle contrast curve so both quiet vintage tracks and loud mixes
+        // move expressively without flattening into a wall.
+        const shaped = Math.pow(Math.max(0, Math.min(1, raw)), 1.55);
+        const target = Math.max(0.05, Math.min(1, 0.05 + shaped * 0.95));
 
         const prev = smoothed[i];
-        const next = prev + (target - prev) * (target > prev ? 0.45 : 0.16);
+        const next = prev + (target - prev) * (target > prev ? 0.38 : 0.14);
         smoothed[i] = next;
 
-        if (next >= peaks[i]) {
-          peaks[i] = next;
-        } else {
-          peaks[i] = Math.max(next, peaks[i] - 0.012);
-        }
-
         const x = i * (barW + gap);
-        const barH = Math.max(2, next * (mainH - 4));
+        const barH = Math.max(3, next * (mainH - 2));
         const y = baseline - barH;
         const r = Math.min(barW / 2, barH / 2);
 
-        // Main luminous bar
+        // Smooth glowing bar
         const grad = ctx.createLinearGradient(0, baseline, 0, y);
-        grad.addColorStop(0, "rgba(255, 228, 190, 0.18)");
-        grad.addColorStop(0.6, "rgba(255, 245, 230, 0.65)");
-        grad.addColorStop(1, "rgba(255, 253, 248, 0.96)");
+        grad.addColorStop(0, "rgba(255, 228, 190, 0.2)");
+        grad.addColorStop(0.55, "rgba(255, 245, 230, 0.65)");
+        grad.addColorStop(1, "rgba(255, 253, 248, 0.94)");
         ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.roundRect(x, y, barW, barH, [r, r, 1, 1]);
+        ctx.roundRect(x, y, barW, barH, [r, r, r * 0.4, r * 0.4]);
         ctx.fill();
 
-        // Floating peak-hold dot
-        if (peaks[i] > 0.12) {
-          const peakY = baseline - Math.max(4, peaks[i] * (mainH - 4)) - 3;
-          ctx.fillStyle = "rgba(255, 250, 240, 0.78)";
-          ctx.beginPath();
-          ctx.roundRect(x, peakY, barW, 2, 1);
-          ctx.fill();
-        }
-
         // Soft mirrored reflection
-        const refBarH = Math.min(reflectH, barH * 0.3);
+        const refBarH = Math.min(reflectH, barH * 0.28);
         const refGrad = ctx.createLinearGradient(
           0,
           baseline + 1,
           0,
           baseline + 1 + refBarH,
         );
-        refGrad.addColorStop(0, "rgba(255, 240, 218, 0.16)");
+        refGrad.addColorStop(0, "rgba(255, 240, 218, 0.14)");
         refGrad.addColorStop(1, "rgba(255, 240, 218, 0)");
         ctx.fillStyle = refGrad;
         ctx.beginPath();
-        ctx.roundRect(x, baseline + 1.5, barW, refBarH, [1, 1, r, r]);
+        ctx.roundRect(x, baseline + 1.5, barW, refBarH, [r * 0.4, r * 0.4, r, r]);
         ctx.fill();
       }
 
