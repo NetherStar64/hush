@@ -127,10 +127,10 @@ fn make_leaky_branch_queue() -> Result<gst::Element, String> {
         .map_err(|err| element_error("queue", err))
 }
 
-fn make_branch_fakesink() -> Result<gst::Element, String> {
+fn make_branch_fakesink(sync: bool) -> Result<gst::Element, String> {
     gst::ElementFactory::make("fakesink")
-        .property("sync", false)
-        .property("async", true)
+        .property("sync", sync)
+        .property("async", false)
         .build()
         .map_err(|err| element_error("fakesink", err))
 }
@@ -599,10 +599,10 @@ impl Engine {
         tee_src.link(&chain_sink).map_err(|e| e.to_string())?;
 
         // Playthrough probe branch (silent, unthrottled).
-        // Both tee side-branches use a leaky queue and `async=true` (the
-        // default) on their fakesink: `async=false` makes the audio-filter bin
-        // return `NO_PREROLL`, which in GStreamer 1.20 (Ubuntu 22.04 AppImage)
-        // clobbers `pulsesink`'s `ASYNC` state change and drops `async-done`.
+        // Both tee side-branches use a leaky queue and `async=false` on their
+        // fakesink so they complete READY->PAUSED synchronously without
+        // blocking preroll or interfering with the real audio sink's ASYNC
+        // state change.
         let tap_queue = make_leaky_branch_queue()?;
         let tap_convert = gst::ElementFactory::make("audioconvert")
             .build()
@@ -619,7 +619,7 @@ impl Engine {
             .property("caps", tap_caps)
             .build()
             .map_err(|err| element_error("capsfilter", err))?;
-        let tap_sink = make_branch_fakesink()?;
+        let tap_sink = make_branch_fakesink(false)?;
         for element in [&tap_queue, &tap_convert, &tap_resample, &tap_filter, &tap_sink] {
             chain.add(element).map_err(|e| e.to_string())?;
         }
@@ -658,36 +658,21 @@ impl Engine {
             .build()
         {
             // The audio sink buffers audio ahead of playback, so a plain tee
-            // branch analyzes samples up to the sink's latency early. A queue
-            // lets the tee keep the sink fed, while the clock-synced identity
-            // releases buffers when they are actually due to be heard.
+            // branch analyzes samples up to the sink's latency early. A leaky
+            // queue lets the tee keep the sink fed, while `fakesink sync=true`
+            // paces this branch to the pipeline clock. Avoid `identity sync=true`
+            // here: it returns `NO_PREROLL` on READY->PAUSED, which clobbers
+            // the real audio sink's `ASYNC` state change inside `playsink`.
             let spec_queue = make_leaky_branch_queue()?;
             let spec_convert = gst::ElementFactory::make("audioconvert")
                 .build()
                 .map_err(|err| element_error("audioconvert", err))?;
-            let spec_sync = gst::ElementFactory::make("identity")
-                .property("sync", true)
-                .property("silent", true)
-                .build()
-                .map_err(|err| element_error("identity", err))?;
-            let spec_sink = make_branch_fakesink()?;
-            for element in [
-                &spec_queue,
-                &spec_convert,
-                &spec_sync,
-                &spectrum,
-                &spec_sink,
-            ] {
+            let spec_sink = make_branch_fakesink(true)?;
+            for element in [&spec_queue, &spec_convert, &spectrum, &spec_sink] {
                 chain.add(element).map_err(|e| e.to_string())?;
             }
-            gst::Element::link_many([
-                &spec_queue,
-                &spec_convert,
-                &spec_sync,
-                &spectrum,
-                &spec_sink,
-            ])
-            .map_err(|e| e.to_string())?;
+            gst::Element::link_many([&spec_queue, &spec_convert, &spectrum, &spec_sink])
+                .map_err(|e| e.to_string())?;
 
             let Some(spec_src) = tee.request_pad_simple("src_%u") else {
                 return Err("tee has no spectrum request pad".to_string());
