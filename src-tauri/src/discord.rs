@@ -188,12 +188,14 @@ fn build_activity(config: &DiscordConfig, data: &PresenceData) -> activity::Acti
         activity = activity.state(state);
     }
 
-    // Prefer the live cover URL (public HTTPS only) when enabled; otherwise
-    // fall back to the configured static asset key.
+    // Prefer the live cover URL (public, unauthenticated HTTPS only) when
+    // enabled; otherwise fall back to the configured static asset key.
+    // Never forward URLs containing credentials (e.g. Subsonic `u`/`p`/`t`/`s`
+    // query parameters or URL userinfo) to Discord Rich Presence.
     let cover = if config.use_cover {
         data.cover_url
             .as_deref()
-            .filter(|url| url.starts_with("https://"))
+            .filter(|url| is_safe_public_cover_url(url))
             .map(|url| url.to_string())
     } else {
         None
@@ -274,4 +276,70 @@ fn unix_now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// Returns `true` only if `raw` is an `https://` URL that carries no embedded
+/// credentials (no userinfo and no auth query parameters such as Subsonic's
+/// `u`, `p`, `t`, `s`). Discord Rich Presence exposes `large_image` publicly,
+/// so authenticated server URLs must never be sent.
+fn is_safe_public_cover_url(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    for (key, _) in parsed.query_pairs() {
+        let lower = key.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "u" | "p"
+                | "t"
+                | "s"
+                | "user"
+                | "username"
+                | "pass"
+                | "password"
+                | "token"
+                | "salt"
+                | "auth"
+                | "apikey"
+                | "api_key"
+                | "access_token"
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_safe_public_cover_url;
+
+    #[test]
+    fn rejects_subsonic_credentialed_cover_urls() {
+        assert!(!is_safe_public_cover_url(
+            "https://music.example.com/rest/getCoverArt?id=al-1&u=alice&t=deadbeef&s=abc123&v=1.16.1&c=hush&f=json"
+        ));
+        assert!(!is_safe_public_cover_url(
+            "https://music.example.com/rest/getCoverArt?id=al-1&u=alice&p=secret"
+        ));
+        assert!(!is_safe_public_cover_url(
+            "https://alice:secret@music.example.com/cover.jpg"
+        ));
+        assert!(!is_safe_public_cover_url(
+            "http://cdn.example.com/cover.jpg"
+        ));
+    }
+
+    #[test]
+    fn allows_public_https_cover_urls() {
+        assert!(is_safe_public_cover_url(
+            "https://cdn.example.com/covers/album-123.jpg?size=500"
+        ));
+    }
 }

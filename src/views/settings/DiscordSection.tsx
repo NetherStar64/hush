@@ -120,8 +120,9 @@ export function DiscordSection({ form, update }: DiscordSectionProps) {
         <div>
           <div className={styles.rowLabel}>Use album art as the large image</div>
           <div className={styles.rowHint}>
-            Fetches the track's cover from your HTTPS server. Falls back to
-            the asset key when unavailable.
+            Uses public, unauthenticated HTTPS cover art URLs when available.
+            Authenticated Subsonic URLs are never sent to Discord and fall back
+            to the static asset key.
           </div>
         </div>
         <Switch

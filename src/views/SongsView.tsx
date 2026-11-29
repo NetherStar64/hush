@@ -83,7 +83,7 @@ export function SongsView() {
       setSongs((current) => [...current, ...page]);
       setDone(page.length < PAGE_SIZE);
     } catch (err) {
-      usePlayer.getState().onError(String(err));
+      usePlayer.getState().reportError(String(err));
     } finally {
       setLoadingMore(false);
     }

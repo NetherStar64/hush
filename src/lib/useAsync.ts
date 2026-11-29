@@ -79,11 +79,13 @@ export function useCachedAsync<T>(
     setError(null);
 
     if (!key) {
+      setData(null);
       setLoading(false);
       return;
     }
 
     const stale = dataCache.get<T>(key);
+    setData(stale ?? null);
     setLoading(!stale);
 
     factoryRef
@@ -99,7 +101,7 @@ export function useCachedAsync<T>(
         setError(err instanceof Error ? err.message : String(err));
         setLoading(false);
         // Keep stale data visible if a background refresh fails.
-        if (stale && !data) setData(stale);
+        if (stale) setData(stale);
       });
 
     return () => {

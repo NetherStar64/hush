@@ -678,7 +678,9 @@ impl Engine {
 
         // Gapless: swap the URI on `about-to-finish`. The streaming thread
         // only records the pair; the engine loop does the bookkeeping later.
-        let playbin_for_signal = playbin.clone();
+        // Hold a weak reference to `playbin` so the signal closure does not
+        // form a reference cycle that leaks the pipeline on teardown.
+        let playbin_for_signal = playbin.downgrade();
         let next_for_signal = self.next.clone();
         let pending_for_signal = self.pending_advance.clone();
         let gapless_for_signal = self.gapless_enabled.clone();
@@ -689,7 +691,10 @@ impl Engine {
             {
                 return None;
             }
-            let pair = next_for_signal.lock().ok().and_then(|guard| guard.clone());
+            let Some(playbin_for_signal) = playbin_for_signal.upgrade() else {
+                return None;
+            };
+            let pair = next_for_signal.lock().ok().and_then(|mut guard| guard.take());
             if let Some((url, track)) = pair {
                 playbin_for_signal.set_property("uri", url.as_str());
                 if let Ok(mut pending) = pending_for_signal.lock() {

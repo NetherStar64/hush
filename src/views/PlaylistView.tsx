@@ -61,7 +61,7 @@ function PlaylistBody({
       toast("Playlist reordered");
     } catch (err) {
       setSongs(previous);
-      usePlayer.getState().onError(String(err));
+      usePlayer.getState().reportError(String(err));
     }
   };
 
@@ -73,7 +73,7 @@ function PlaylistBody({
       setRenameOpen(false);
       onReload();
     } catch (err) {
-      usePlayer.getState().onError(String(err));
+      usePlayer.getState().reportError(String(err));
     } finally {
       setBusy(false);
     }
@@ -86,7 +86,7 @@ function PlaylistBody({
       toast("Playlist deleted");
       navigate("/playlists");
     } catch (err) {
-      usePlayer.getState().onError(String(err));
+      usePlayer.getState().reportError(String(err));
       setBusy(false);
     }
   };
