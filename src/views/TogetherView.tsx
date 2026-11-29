@@ -15,6 +15,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import { Artwork } from "../components/ui/Artwork";
+import { JAM_EMOJIS } from "../components/ui/JamReactions";
 import { Loading } from "../components/ui/States";
 import { Switch } from "../components/ui/Switch";
 import { formatTime } from "../lib/format";
@@ -27,11 +28,8 @@ import type {
 import { usePlayer } from "../store/player";
 import { useSession } from "../store/session";
 import { useSettings } from "../store/settings";
-import { useToast } from "../store/toast";
 import styles from "../styles/together.module.css";
 import ui from "../styles/ui.module.css";
-
-const JAM_EMOJIS = ["🔥", "❤️", "🙌", "😮", "😂", "🎵"];
 
 function syncLabel(sync: SyncStatus): string {
   switch (sync) {
@@ -213,7 +211,6 @@ function ActiveSession({
   onLeave: () => void;
 }) {
   const isHost = session.role === "host";
-  const reactions = useSession((state) => state.reactions);
   const setGuestQueue = useSession((state) => state.setGuestQueue);
   const transferHost = useSession((state) => state.transferHost);
   const react = useSession((state) => state.react);
@@ -287,14 +284,10 @@ function ActiveSession({
                 key={member.id}
                 member={member}
                 canTransfer={isHost && !member.isHost}
-                onTransfer={(id, name) => {
-                  void transferHost(id)
-                    .then(() =>
-                      useToast.getState().show(`Handed DJ control to ${name}`),
-                    )
-                    .catch((err: unknown) =>
-                      usePlayer.getState().reportError(String(err)),
-                    );
+                onTransfer={(id) => {
+                  void transferHost(id).catch((err: unknown) =>
+                    usePlayer.getState().reportError(String(err)),
+                  );
                 }}
               />
             ))}
@@ -392,18 +385,6 @@ function ActiveSession({
                 </button>
               ))}
             </div>
-            {reactions.length ? (
-              <div className={styles.reactionFeed} aria-live="polite">
-                {reactions.map((item) => (
-                  <span key={item.id} className={styles.reactionPill}>
-                    <span>{item.emoji}</span>
-                    <span className={styles.reactionAuthor}>
-                      {item.fromName}
-                    </span>
-                  </span>
-                ))}
-              </div>
-            ) : null}
           </div>
         </section>
       </div>

@@ -1,0 +1,126 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.particle {
+  position: absolute;
+  bottom: 96px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  will-change: transform, opacity;
+  animation: jamFloat var(--jam-dur, 3200ms) cubic-bezier(0.2, 0.75, 0.3, 1) forwards;
+}
+
+.emoji {
+  font-size: 40px;
+  line-height: 1;
+  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.55));
+  animation: jamPop 360ms cubic-bezier(0.18, 1.45, 0.35, 1) forwards;
+}
+
+.author {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(18, 18, 22, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
+  color: rgba(242, 242, 239, 0.92);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+
+@keyframes jamPop {
+  0% {
+    transform: scale(0.25) rotate(0deg);
+  }
+  65% {
+    transform: scale(calc(var(--jam-scale, 1) * 1.18)) rotate(var(--jam-tilt, 0deg));
+  }
+  100% {
+    transform: scale(var(--jam-scale, 1)) rotate(var(--jam-tilt, 0deg));
+  }
+}
+
+@keyframes jamFloat {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0);
+  }
+  10% {
+    opacity: 1;
+  }
+  45% {
+    transform: translate3d(var(--jam-drift, 20px), -34vh, 0);
+  }
+  80% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(calc(var(--jam-drift, 20px) * -0.5), -74vh, 0);
+  }
+}
+
+/* --- Quick-react button & popover --- */
+
+.wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.popover {
+  position: absolute;
+  right: 0;
+  z-index: 920;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(12px);
+}
+
+.popoverUp {
+  bottom: calc(100% + 10px);
+}
+
+.popoverDown {
+  top: calc(100% + 10px);
+}
+
+.emojiBtn {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  font-size: 19px;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform 140ms cubic-bezier(0.2, 1.4, 0.4, 1), background 140ms ease;
+}
+
+.emojiBtn:hover {
+  background: var(--surface-hover);
+  transform: scale(1.24) translateY(-2px);
+}
+
+.emojiBtn:active {
+  transform: scale(0.92);
+}
