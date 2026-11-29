@@ -260,11 +260,13 @@ export function NowPlaying() {
       {ambient ? (
         <div className={fullscreen.ambientBody}>
           <div className={fullscreen.ambientLeft}>
-            <div className={fullscreen.ambientArt}>
+            <div
+              className={`${fullscreen.ambientArt} ${playing ? fullscreen.ambientArtPlaying : ""}`}
+            >
               <Artwork
                 src={track?.coverUrl}
                 coverId={track?.coverArt}
-                size={600}
+                size={700}
                 alt={track?.album ?? "Album art"}
                 eager
               />
@@ -280,11 +282,13 @@ export function NowPlaying() {
               <div className={fullscreen.ambientArtist}>
                 {track?.artist ?? "—"}
               </div>
+              {track?.album ? (
+                <div className={fullscreen.ambientAlbum}>{track.album}</div>
+              ) : null}
             </div>
 
-            <AmbientVisualizer playing={playing} />
-
             <div className={fullscreen.ambientControls}>
+              <FullscreenProgress track={track} hasTrack={hasTrack} />
               <div className={fullscreen.controlRow}>
                 <button
                   type="button"
@@ -323,13 +327,14 @@ export function NowPlaying() {
                   <SkipForward size={20} fill="currentColor" strokeWidth={0} />
                 </button>
               </div>
-              <FullscreenProgress track={track} hasTrack={hasTrack} />
             </div>
+
+            <AmbientVisualizer playing={playing} />
           </div>
 
           <div className={fullscreen.ambientLyrics}>
             {track ? (
-              <LyricsPanel trackId={track.id} />
+              <LyricsPanel trackId={track.id} ambient />
             ) : (
               <div className={fullscreen.queueEmpty}>
                 Play a track to see synced lyrics.
@@ -582,7 +587,7 @@ export function NowPlaying() {
   );
 }
 
-const AMBIENT_BARS = 15;
+const AMBIENT_BARS = 24;
 
 function AmbientVisualizer({ playing }: { playing: boolean }) {
   const barRefs = useRef<(HTMLSpanElement | null)[]>([]);
