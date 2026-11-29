@@ -44,6 +44,10 @@ impl SessionStore {
     }
 
     pub fn set(&self, state: PersistedPlayerState) -> Result<()> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| crate::error::HushError::Other("Session store lock poisoned.".into()))?;
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -51,19 +55,19 @@ impl SessionStore {
         let tmp = self.path.with_extension("json.tmp");
         std::fs::write(&tmp, &json)?;
         std::fs::rename(&tmp, &self.path)?;
-        if let Ok(mut guard) = self.inner.lock() {
-            *guard = Some(state);
-        }
+        *guard = Some(state);
         Ok(())
     }
 
     pub fn clear(&self) -> Result<()> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| crate::error::HushError::Other("Session store lock poisoned.".into()))?;
         if self.path.exists() {
             let _ = std::fs::remove_file(&self.path);
         }
-        if let Ok(mut guard) = self.inner.lock() {
-            *guard = None;
-        }
+        *guard = None;
         Ok(())
     }
 }

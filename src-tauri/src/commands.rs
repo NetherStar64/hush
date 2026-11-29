@@ -22,13 +22,20 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 }
 
 #[tauri::command]
-pub fn update_settings(state: State<'_, AppState>, settings: Settings) -> Result<Settings> {
-    let previous = state.config.get();
-    let saved = state.config.set(settings)?;
-    // A different server or user makes the saved queue meaningless.
-    if previous.server_url != saved.server_url || previous.username != saved.username {
-        let _ = state.session_store.clear();
-    }
+pub async fn update_settings(state: State<'_, AppState>, settings: Settings) -> Result<Settings> {
+    let config = state.config.clone();
+    let session_store = state.session_store.clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || -> Result<Settings> {
+        let previous = config.get();
+        let saved = config.set(settings)?;
+        // A different server or user makes the saved queue meaningless.
+        if previous.server_url != saved.server_url || previous.username != saved.username {
+            let _ = session_store.clear();
+        }
+        Ok(saved)
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))??;
     state.player.send(Command::SetReplayGain(saved.replaygain));
     state
         .player
@@ -201,62 +208,84 @@ pub fn get_local_lyrics(
 }
 
 #[tauri::command]
-pub fn list_local_lyrics(state: State<'_, AppState>) -> Vec<crate::lyrics::LocalLyricsSummary> {
-    state.lyrics.list()
+pub async fn list_local_lyrics(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::lyrics::LocalLyricsSummary>> {
+    let lyrics = state.lyrics.clone();
+    tauri::async_runtime::spawn_blocking(move || lyrics.list())
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))
 }
 
 #[tauri::command]
-pub fn save_local_lyrics(
+pub async fn save_local_lyrics(
     state: State<'_, AppState>,
     track_id: String,
     lines: Vec<crate::lyrics::LrcLine>,
     meta: crate::lyrics::LrcMeta,
 ) -> Result<crate::lyrics::LocalLyrics> {
-    state.lyrics.save(&track_id, &lines, &meta)
+    let lyrics = state.lyrics.clone();
+    tauri::async_runtime::spawn_blocking(move || lyrics.save(&track_id, &lines, &meta))
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))?
 }
 
 #[tauri::command]
-pub fn delete_local_lyrics(state: State<'_, AppState>, track_id: String) -> Result<()> {
-    state.lyrics.delete(&track_id)
+pub async fn delete_local_lyrics(state: State<'_, AppState>, track_id: String) -> Result<()> {
+    let lyrics = state.lyrics.clone();
+    tauri::async_runtime::spawn_blocking(move || lyrics.delete(&track_id))
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))?
 }
 
 /// Write a local lyrics file to an arbitrary path (e.g. next to the audio file
 /// on a mounted library so Navidrome picks it up on its next scan).
 #[tauri::command]
-pub fn export_lyrics_file(
+pub async fn export_lyrics_file(
     state: State<'_, AppState>,
     track_id: String,
     path: String,
 ) -> Result<()> {
-    let local = state
-        .lyrics
-        .get(&track_id)
-        .ok_or_else(|| HushError::Other("There are no saved lyrics for this track.".into()))?;
-    if let Some(parent) = std::path::Path::new(&path).parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
+    let lyrics = state.lyrics.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        let local = lyrics.get(&track_id).ok_or_else(|| {
+            HushError::Other("There are no saved lyrics for this track.".into())
+        })?;
+        if let Some(parent) = std::path::Path::new(&path).parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
         }
-    }
-    std::fs::write(&path, local.text)?;
-    Ok(())
+        std::fs::write(&path, local.text)?;
+        Ok(())
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))?
 }
 
 /// Read an `.lrc`/`.txt` file from disk and parse it for the editor.
 #[tauri::command]
-pub fn import_lyrics_file(path: String) -> Result<crate::lyrics::ImportedLyrics> {
-    let text = std::fs::read_to_string(&path)?;
-    let parsed = crate::lyrics::parse(&text);
-    Ok(crate::lyrics::ImportedLyrics {
-        text,
-        plain: parsed.plain,
-        lines: parsed.lines,
-        meta: parsed.meta,
+pub async fn import_lyrics_file(path: String) -> Result<crate::lyrics::ImportedLyrics> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<crate::lyrics::ImportedLyrics> {
+        let text = std::fs::read_to_string(&path)?;
+        let parsed = crate::lyrics::parse(&text);
+        Ok(crate::lyrics::ImportedLyrics {
+            text,
+            plain: parsed.plain,
+            lines: parsed.lines,
+            meta: parsed.meta,
+        })
     })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))?
 }
 
 #[tauri::command]
-pub fn player_position_now(state: State<'_, AppState>) -> f64 {
-    state.player.position_now()
+pub async fn player_position_now(state: State<'_, AppState>) -> Result<f64> {
+    let player = state.player.clone();
+    tauri::async_runtime::spawn_blocking(move || player.position_now())
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))
 }
 
 #[tauri::command]
@@ -620,6 +649,13 @@ pub async fn toggle_mini_player(app: AppHandle, open: bool) -> Result<()> {
             .initialization_script("window.__HUSH_MINI__ = true;")
             .build()
             .map_err(|err| HushError::Other(format!("Could not open mini player: {err}")))?;
+
+        let app_for_close = app.clone();
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                crate::events::emit(&app_for_close, "miniClosed", None);
+            }
+        });
 
         let _ = window.set_focus();
     } else if let Some(window) = app.get_webview_window("mini") {

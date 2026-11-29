@@ -902,6 +902,9 @@ impl Engine {
     }
 
     fn set_volume(&mut self, volume: f64) {
+        if !volume.is_finite() {
+            return;
+        }
         let volume = volume.clamp(0.0, 1.0);
         self.user_volume = volume;
         self.resolve_sink_volume();
@@ -952,9 +955,12 @@ impl Engine {
                 self.awaiting_wrap_hits = 0;
                 self.fade_ramp = None;
                 self.teardown();
-                if self.build(&uri).is_ok() {
-                    let play = snapshot.status == PlaybackStatus::Playing;
-                    self.start_playback(snapshot.position, play);
+                match self.build(&uri) {
+                    Ok(()) => {
+                        let play = snapshot.status == PlaybackStatus::Playing;
+                        self.start_playback(snapshot.position, play);
+                    }
+                    Err(err) => self.fail(&err),
                 }
             }
         } else if let Some(element) = self.rg_el.clone() {
@@ -977,6 +983,7 @@ impl Engine {
     }
 
     fn start_fade(&mut self, to: f64, seconds: f64, goal: FadeGoal) {
+        let seconds = if seconds.is_finite() { seconds } else { 0.05 };
         let duration = Duration::from_secs_f64(seconds.clamp(0.05, 60.0));
         self.fade_ramp = Some(FadeRamp {
             from: self.fade_level,
@@ -1285,6 +1292,12 @@ impl Engine {
     }
 
     fn refresh_duration(&mut self) {
+        // Ignore duration updates while a gapless next track is prerolling;
+        // otherwise a shorter next track would overwrite the current track's
+        // duration and prematurely trigger `on_stream_start`.
+        if self.awaiting_advance.is_some() {
+            return;
+        }
         if let Some(pipeline) = self.pipeline.clone() {
             if let Some(duration) = pipeline.query_duration::<gst::ClockTime>() {
                 let seconds = duration.seconds_f64();

@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
+import { clearArtistAvatarCache } from "../components/ui/ArtistAvatar";
 import { ErrorState } from "../components/ui/ErrorState";
 import { Loading } from "../components/ui/States";
 import { dataCache } from "../lib/cache";
@@ -250,6 +251,7 @@ export function SettingsView() {
     setClearingCache(true);
     try {
       const cleared = await api.clearArtistImageCache();
+      clearArtistAvatarCache();
       setArtistCache(await api.artistImageCacheInfo());
       useToast.getState().show(
         `Cleared ${cleared.count} ${

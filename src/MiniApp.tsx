@@ -41,14 +41,14 @@ export default function MiniApp() {
         setStatus(snapshot.status);
         setPosition(snapshot.position);
         setDuration(snapshot.duration || snapshot.track?.duration || 0);
-        if (snapshot.track) setTrack(snapshot.track);
+        setTrack(snapshot.track ?? null);
       },
       position: (event) => {
         setPosition(event.position);
         if (event.duration > 0) setDuration(event.duration);
       },
       track: (next) => {
-        if (next) setTrack(next);
+        setTrack(next ?? null);
       },
     });
 
@@ -162,7 +162,7 @@ export default function MiniApp() {
           live={false}
           disabled={total <= 0}
           ariaLabel="Seek"
-          onCommit={(value) => void api.playerSeek(value)}
+          onCommit={(value) => void api.emitUiCommand("seekTo", String(value))}
         />
         <span className={styles.time}>{formatTime(total)}</span>
       </div>

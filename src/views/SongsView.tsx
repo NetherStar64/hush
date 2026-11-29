@@ -1,5 +1,5 @@
 import { Play, Shuffle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { TrackList } from "../components/library/TrackList";
 import { EmptyState } from "../components/ui/EmptyState";
@@ -33,9 +33,12 @@ export function SongsView() {
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const requestIdRef = useRef(0);
 
   useEffect(() => {
+    const requestId = ++requestIdRef.current;
     let cancelled = false;
+    setLoadingMore(false);
     if (!configured) {
       setSongs([]);
       setDone(true);
@@ -77,15 +80,20 @@ export function SongsView() {
 
   const loadMore = async () => {
     if (loading || loadingMore || done) return;
+    const requestId = requestIdRef.current;
     setLoadingMore(true);
     try {
       const page = await api.getSongsPage(term, PAGE_SIZE, songs.length);
+      if (requestIdRef.current !== requestId) return;
       setSongs((current) => [...current, ...page]);
       setDone(page.length < PAGE_SIZE);
     } catch (err) {
+      if (requestIdRef.current !== requestId) return;
       usePlayer.getState().reportError(String(err));
     } finally {
-      setLoadingMore(false);
+      if (requestIdRef.current === requestId) {
+        setLoadingMore(false);
+      }
     }
   };
 
@@ -115,7 +123,7 @@ export function SongsView() {
           <button
             type="button"
             className={`${ui.button} ${ui.ghost}`}
-            onClick={() => playShuffled(songs, 0)}
+            onClick={() => playShuffled(songs)}
             disabled={!songs.length}
           >
             <Shuffle size={15} />

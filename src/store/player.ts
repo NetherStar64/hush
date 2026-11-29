@@ -218,10 +218,14 @@ interface PlayerStore {
 }
 
 export const usePlayer = create<PlayerStore>((set, get) => {
+  let loadToken = 0;
+
   const loadIndex = (index: number) => {
     const { queue } = get();
     const song = queue[index];
     if (!song) return;
+
+    const token = ++loadToken;
 
     maybeSubmitScrobble();
     scrobbleId = song.id;
@@ -244,9 +248,13 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
     void api
       .playerLoad(track)
-      .then(() => get().preloadNext())
+      .then(() => {
+        if (token !== loadToken) return;
+        get().preloadNext();
+      })
       .catch((err: unknown) => {
-        set({ error: String(err), status: "stopped" });
+        if (token !== loadToken) return;
+        set({ error: String(err), status: "stopped", buffering: false });
       });
 
     armSleepOnNewTrack(get);
@@ -338,6 +346,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     resumeRestored: () => {
       const { track, restoredPosition } = get();
       if (!track) return;
+      const token = ++loadToken;
       const position = restoredPosition ?? 0;
       set({
         restoredPosition: null,
@@ -349,8 +358,12 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       scheduleSessionSave(get);
       void api
         .playerLoad(track, position)
-        .then(() => get().preloadNext())
+        .then(() => {
+          if (token !== loadToken) return;
+          get().preloadNext();
+        })
         .catch((err: unknown) => {
+          if (token !== loadToken) return;
           set({ error: String(err), status: "stopped", buffering: false });
         });
       armSleepOnNewTrack(get);
@@ -492,7 +505,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       get().next(true);
     },
 
-    onError: (message) => set({ error: message, status: "stopped" }),
+    onError: (message) => set({ error: message, status: "stopped", buffering: false }),
 
     reportError: (message) => set({ error: message }),
 
@@ -583,6 +596,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     },
 
     stop: () => {
+      loadToken += 1;
       maybeSubmitScrobble();
       scrobbleId = null;
       void api.playerStop();
@@ -731,15 +745,22 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       loadIndex(index);
     },
 
-    playShuffled: (songs, startIndex = 0) => {
+    playShuffled: (songs, startIndex) => {
       if (!songs.length) return;
-      const index = Math.max(0, Math.min(startIndex, songs.length - 1));
-      const first = songs[index];
-      const rest = songs.filter((_, i) => i !== index);
-      shuffleArray(rest);
+      let queue: Song[];
+      if (startIndex == null) {
+        queue = [...songs];
+        shuffleArray(queue);
+      } else {
+        const index = Math.max(0, Math.min(startIndex, songs.length - 1));
+        const first = songs[index];
+        const rest = songs.filter((_, i) => i !== index);
+        shuffleArray(rest);
+        queue = [first, ...rest];
+      }
       set({
         shuffle: true,
-        queue: [first, ...rest],
+        queue,
         baseQueue: [...songs],
         currentIndex: 0,
       });
@@ -851,6 +872,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     },
 
     clearQueue: () => {
+      loadToken += 1;
       maybeSubmitScrobble();
       scrobbleId = null;
       cancelScheduledSessionSave();
