@@ -18,10 +18,6 @@ jobs:
   linux:
     name: Linux bundles
     runs-on: ubuntu-22.04
-    env:
-      # linuxdeploy-plugin-gstreamer uses GSTREAMER_VERSION for the API
-      # version (1.0), not the upstream release number.
-      GSTREAMER_VERSION: "1.0"
     steps:
       - uses: actions/checkout@v4
 
@@ -89,9 +85,13 @@ jobs:
           releaseBody: |
             Downloads for hush.
 
-            **Linux:** `.deb` and `.AppImage`. The AppImage bundles GStreamer
-            and its plugins; the `.deb` uses your distribution's GStreamer
-            packages.
+            **Linux:** `.deb` and `.AppImage`. Both use your distribution's
+            GStreamer packages — install `gstreamer1.0-plugins-base
+            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+            gstreamer1.0-plugins-ugly gstreamer1.0-libav
+            gstreamer1.0-pulseaudio` (Debian/Ubuntu) or the equivalent for
+            your distro (e.g. `gst-plugins-good gst-plugins-bad gst-libav`
+            on Arch).
 
             **Windows:** NSIS installer (`.exe`) and a portable `.zip`.
             Windows 10/11 with the WebView2 runtime is required. The GStreamer
@@ -224,9 +224,13 @@ jobs:
           releaseBody: |
             Downloads for hush.
 
-            **Linux:** `.deb` and `.AppImage`. The AppImage bundles GStreamer
-            and its plugins; the `.deb` uses your distribution's GStreamer
-            packages.
+            **Linux:** `.deb` and `.AppImage`. Both use your distribution's
+            GStreamer packages — install `gstreamer1.0-plugins-base
+            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+            gstreamer1.0-plugins-ugly gstreamer1.0-libav
+            gstreamer1.0-pulseaudio` (Debian/Ubuntu) or the equivalent for
+            your distro (e.g. `gst-plugins-good gst-plugins-bad gst-libav`
+            on Arch).
 
             **Windows:** NSIS installer (`.exe`) and a portable `.zip`.
             Windows 10/11 with the WebView2 runtime is required. The GStreamer

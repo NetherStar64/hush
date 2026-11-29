@@ -264,7 +264,7 @@ npm run tauri build
 
 Bundles land in `src-tauri/target/release/bundle/` (`.deb`, `.rpm`, `.AppImage`, etc., depending on the tooling available).
 
-The Linux **AppImage** bundles its own GStreamer core, plugins and scanner (`bundleMediaFramework`), so it does not depend on the host's GStreamer plugin set. The `.deb` continues to use the distribution's GStreamer packages.
+The Linux **AppImage** and `.deb` both use the host's GStreamer packages. Install `gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-pulseaudio` on Debian/Ubuntu, or `gstreamer gst-plugins-good gst-plugins-bad gst-libav` on Arch.
 
 The desktop identifier is `app.hush.desktop`, so the config file lives at:
 

@@ -285,76 +285,20 @@ fn persist_state(app: &tauri::AppHandle) {
     let _ = state.config.set(settings);
 }
 
-/// Configure the GStreamer runtime that ships with a bundled build.
+/// Configure the GStreamer runtime.
 ///
 /// On Windows this points GStreamer at the DLLs, plugins, scanner and CA
-/// bundle next to `hush.exe`. On Linux it only isolates the AppImage's plugin
-/// registry; `.deb`/source builds keep using the system GStreamer.
+/// bundle next to `hush.exe`. On Linux the AppImage uses the system GStreamer
+/// (no bundled media framework), so we only give it a private registry cache
+/// to avoid reading a stale cache written by another GStreamer version.
 fn configure_bundled_gstreamer() {
     #[cfg(target_os = "windows")]
     windows_gstreamer::configure();
 
-    // The AppImage carries its own GStreamer runtime and plugins. Point at the
-    // bundled plugin/scanner paths explicitly and give it a private registry
-    // cache so it never reads a cache written by the host's (possibly newer)
-    // GStreamer installation.
+    // Use a private per-app registry cache on Linux so the system GStreamer
+    // scanner doesn't collide with caches from other apps or versions.
     #[cfg(target_os = "linux")]
-    if let Some(appdir) = std::env::var_os("APPDIR").map(std::path::PathBuf::from) {
-        let plugins = [
-            appdir.join("usr/lib/gstreamer-1.0"),
-            appdir.join("usr/lib/x86_64-linux-gnu/gstreamer-1.0"),
-            appdir.join("usr/lib/aarch64-linux-gnu/gstreamer-1.0"),
-        ]
-        .into_iter()
-        .find(|path| path.is_dir());
-        if let Some(ref plugins) = plugins {
-            std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", plugins);
-            std::env::set_var("GST_PLUGIN_PATH_1_0", plugins);
-        }
-
-        // Different distros put the scanner either next to the plugins or in
-        // the multiarch helper directory.
-        let scanner = [
-            plugins.as_ref().map(|p| p.join("gst-plugin-scanner")),
-            Some(appdir.join("usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner")),
-            Some(appdir.join("usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner")),
-            Some(appdir.join("usr/lib/aarch64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner")),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|path| path.is_file());
-        if let Some(scanner) = scanner {
-            std::env::set_var("GST_PLUGIN_SCANNER_1_0", &scanner);
-        }
-
-        let ptp = [
-            plugins.as_ref().map(|p| p.join("gst-ptp-helper")),
-            Some(appdir.join("usr/lib/gstreamer1.0/gstreamer-1.0/gst-ptp-helper")),
-            Some(appdir.join("usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-ptp-helper")),
-            Some(appdir.join("usr/lib/aarch64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-ptp-helper")),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|path| path.is_file());
-        if let Some(ptp) = ptp {
-            std::env::set_var("GST_PTP_HELPER_1_0", &ptp);
-        }
-
-        // Point GIO at bundled TLS modules (glib-networking) if present so
-        // souphttpsrc can stream HTTPS URLs inside the AppImage.
-        if std::env::var_os("GIO_EXTRA_MODULES").is_none() {
-            let gio_modules = [
-                appdir.join("usr/lib/gio/modules"),
-                appdir.join("usr/lib/x86_64-linux-gnu/gio/modules"),
-                appdir.join("usr/lib/aarch64-linux-gnu/gio/modules"),
-            ]
-            .into_iter()
-            .find(|path| path.is_dir());
-            if let Some(gio_modules) = gio_modules {
-                std::env::set_var("GIO_EXTRA_MODULES", &gio_modules);
-            }
-        }
-
+    {
         let cache = std::env::var_os("XDG_CACHE_HOME")
             .map(std::path::PathBuf::from)
             .or_else(|| {
