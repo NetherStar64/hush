@@ -1,3 +1,5 @@
+import { Radio } from "lucide-react";
+import { useState } from "react";
 import { useParams } from "react-router-dom";
 
 import { AlbumCard } from "../components/library/AlbumCard";
@@ -11,10 +13,33 @@ import { useConfigured } from "../lib/hooks";
 import { api } from "../lib/ipc";
 import type { ArtistDetail } from "../lib/types";
 import { useCachedAsync } from "../lib/useAsync";
+import { usePlayer } from "../store/player";
+import { useToast } from "../store/toast";
 import styles from "../styles/library.module.css";
+import ui from "../styles/ui.module.css";
 
 function ArtistBody({ detail }: { detail: ArtistDetail }) {
   const { artist, albums } = detail;
+  const playSongs = usePlayer((state) => state.playSongs);
+  const [startingRadio, setStartingRadio] = useState(false);
+
+  const startRadio = async () => {
+    if (startingRadio) return;
+    setStartingRadio(true);
+    try {
+      const mix = await api.getSimilarSongs(artist.id, 30);
+      if (!mix.length) {
+        useToast.getState().show("No similar songs found.");
+        return;
+      }
+      playSongs(mix, 0);
+      useToast.getState().show(`Started ${artist.name} radio`);
+    } catch (err) {
+      usePlayer.getState().reportError(String(err));
+    } finally {
+      setStartingRadio(false);
+    }
+  };
 
   return (
     <>
@@ -32,6 +57,17 @@ function ArtistBody({ detail }: { detail: ArtistDetail }) {
             <span>
               {albums.length} {albums.length === 1 ? "album" : "albums"}
             </span>
+          </div>
+          <div className={styles.heroActions}>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.primary}`}
+              onClick={() => void startRadio()}
+              disabled={startingRadio}
+            >
+              <Radio size={15} />
+              {startingRadio ? "Starting radio…" : "Start radio"}
+            </button>
           </div>
         </div>
       </div>

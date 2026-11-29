@@ -75,6 +75,7 @@ pub trait MusicServer: Send + Sync {
     async fn albums_page(&self, query: &str, size: u32, offset: u32) -> Result<Vec<Album>>;
     async fn starred(&self) -> Result<SearchResults>;
     async fn random_songs(&self, size: u32) -> Result<Vec<Song>>;
+    async fn similar_songs(&self, id: &str, count: u32) -> Result<Vec<Song>>;
     async fn lyrics(&self, id: &str) -> Result<Lyrics>;
     async fn genres(&self) -> Result<Vec<Genre>>;
     async fn songs_by_genre(&self, genre: &str, size: u32, offset: u32) -> Result<Vec<Song>>;

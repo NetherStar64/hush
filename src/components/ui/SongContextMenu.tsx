@@ -5,6 +5,7 @@ import {
   ListPlus,
   Play,
   Plus,
+  Radio,
   SkipForward,
   Star,
   Trash2,
@@ -187,6 +188,32 @@ export function SongContextMenu() {
             >
               <Plus size={15} />
               Add to queue
+            </button>
+            <button
+              type="button"
+              className={ui.menuItem}
+              onClick={() => {
+                const seed = song;
+                close();
+                api
+                  .getSimilarSongs(seed.id, 30)
+                  .then((similar) => {
+                    const mix = [
+                      seed,
+                      ...similar.filter((item) => item.id !== seed.id),
+                    ];
+                    playSongs(mix, 0);
+                    useToast
+                      .getState()
+                      .show(`Started radio from ${seed.title || "track"}`);
+                  })
+                  .catch((err: unknown) => {
+                    usePlayer.getState().reportError(String(err));
+                  });
+              }}
+            >
+              <Radio size={15} />
+              Start radio
             </button>
             <button
               type="button"

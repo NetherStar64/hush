@@ -161,6 +161,17 @@ pub async fn get_random_songs(state: State<'_, AppState>, size: Option<u32>) -> 
 }
 
 #[tauri::command]
+pub async fn get_similar_songs(
+    state: State<'_, AppState>,
+    id: String,
+    count: Option<u32>,
+) -> Result<Vec<Song>> {
+    build_server(&state)?
+        .similar_songs(&id, count.unwrap_or(30).clamp(1, 100))
+        .await
+}
+
+#[tauri::command]
 pub async fn get_lyrics(
     state: State<'_, AppState>,
     id: String,

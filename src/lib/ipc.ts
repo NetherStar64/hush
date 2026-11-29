@@ -65,6 +65,8 @@ export const api = {
   getStarred: () => invoke<SearchResults>("get_starred"),
   getRandomSongs: (size = 50) =>
     invoke<Song[]>("get_random_songs", { size }),
+  getSimilarSongs: (id: string, count = 30) =>
+    invoke<Song[]>("get_similar_songs", { id, count }),
   artistImage: (name: string, serverUrl?: string | null) =>
     invoke<ArtistImageInfo | null>("artist_image", {
       name,
