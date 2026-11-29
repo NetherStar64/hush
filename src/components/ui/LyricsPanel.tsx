@@ -32,10 +32,15 @@ function normalizeLines(
 interface LyricsPanelProps {
   trackId: string;
   className?: string;
+  ambient?: boolean;
 }
 
 /** Plain or synced lyrics for the current track. */
-export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
+export function LyricsPanel({
+  trackId,
+  className = "",
+  ambient = false,
+}: LyricsPanelProps) {
   const position = usePlayer((state) => state.position);
   const duration = usePlayer((state) => state.duration);
   const track = usePlayer((state) => state.track);
@@ -176,29 +181,33 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   }
 
   return (
-    <div className={styles.lyricsWrap}>
-      <div className={styles.lyricsToolbar}>
-        {lyrics?.source === "local" ? (
-          <span className={styles.lyricsLocalBadge}>Local</span>
-        ) : lyrics?.source === "lrclib" ? (
-          <span
-            className={`${styles.lyricsLocalBadge} ${styles.lyricsProviderBadge}`}
+    <div
+      className={`${styles.lyricsWrap} ${ambient ? styles.lyricsWrapAmbient : ""}`}
+    >
+      {!ambient ? (
+        <div className={styles.lyricsToolbar}>
+          {lyrics?.source === "local" ? (
+            <span className={styles.lyricsLocalBadge}>Local</span>
+          ) : lyrics?.source === "lrclib" ? (
+            <span
+              className={`${styles.lyricsLocalBadge} ${styles.lyricsProviderBadge}`}
+            >
+              LRCLIB
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className={styles.lyricsEdit}
+            onClick={() => {
+              setNowPlayingOpen(false);
+              navigate(`/lyrics/${trackId}`);
+            }}
           >
-            LRCLIB
-          </span>
-        ) : null}
-        <button
-          type="button"
-          className={styles.lyricsEdit}
-          onClick={() => {
-            setNowPlayingOpen(false);
-            navigate(`/lyrics/${trackId}`);
-          }}
-        >
-          <Pencil size={13} />
-          {editLabel}
-        </button>
-      </div>
+            <Pencil size={13} />
+            {editLabel}
+          </button>
+        </div>
+      ) : null}
       {body}
     </div>
   );
