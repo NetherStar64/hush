@@ -583,52 +583,6 @@
   height: 100%;
   min-height: 0;
 }
-.lyricsToolbar {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 7px;
-  flex-shrink: 0;
-  padding: 2px 6px 7px;
-}
-.lyricsLocalBadge {
-  display: inline-flex;
-  align-items: center;
-  height: 21px;
-  padding: 0 8px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--accent-dim);
-  background: var(--accent-ghost);
-  color: var(--accent-strong);
-  font-size: 10px;
-  font-weight: 650;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-.lyricsProviderBadge {
-  border-color: var(--border-strong);
-  background: var(--surface-2);
-  color: var(--text-muted);
-}
-.lyricsEdit {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 570;
-  transition: background var(--t), color var(--t), border-color var(--t);
-}
-.lyricsEdit:hover {
-  border-color: var(--border-strong);
-  background: var(--surface-2);
-  color: var(--text);
-}
 .lyricsScroll {
   position: relative;
   flex: 1;
@@ -722,7 +676,9 @@
   line-height: 1.38;
   letter-spacing: -0.015em;
   transform-origin: left center;
-  transform: translate3d(0, 0, 0) scale(1);
+  /* No translate3d here: it promoted every lyric line to its own composited
+     layer, which is very expensive for long sheets. Only the active line is
+     transformed. */
   /* Disable content-visibility containment so glow & scale never clip into a box */
   content-visibility: visible;
   contain: none;
@@ -730,26 +686,23 @@
   transition:
     color 380ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 380ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 460ms cubic-bezier(0.18, 1.25, 0.32, 1),
-    filter 380ms ease;
+    transform 460ms cubic-bezier(0.18, 1.25, 0.32, 1);
 }
+/* Depth is conveyed with opacity only. Per-line blur filters forced WebKit to
+   allocate and repaint an offscreen buffer for every line on each change. */
 .lyricsWrapAmbient .lyricLine[data-dist="1"] {
   opacity: 0.52;
-  filter: blur(0.45px);
 }
 .lyricsWrapAmbient .lyricLine[data-dist="2"] {
   opacity: 0.32;
-  filter: blur(1.1px);
 }
 .lyricsWrapAmbient .lyricLine[data-dist="far"] {
   opacity: 0.18;
-  filter: blur(1.85px);
 }
 .lyricsWrapAmbient .lyricLine:hover {
   background: transparent;
   color: rgba(255, 252, 246, 0.92);
   opacity: 1;
-  filter: blur(0);
 }
 .lyricsWrapAmbient .lyricLine:focus-visible {
   outline: none;
@@ -762,8 +715,11 @@
   color: #fffdf8;
   font-weight: 760;
   opacity: 1;
-  transform: translate3d(0, -2px, 0) scale(1.035);
-  filter: blur(0);
+  transform: translateY(-2px) scale(1.035);
+  transition:
+    color 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 460ms cubic-bezier(0.18, 1.25, 0.32, 1);
 }
 .lyricKaraokeText {
   display: inline;

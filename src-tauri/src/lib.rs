@@ -479,17 +479,24 @@ mod windows_gstreamer {
 }
 
 /// Enable WebKitGTK's hardware-accelerated DMABUF renderer by default on Linux.
-/// Users on older NVIDIA/Wayland setups who hit compositing artefacts or
-/// stalled windows can opt into software paths via `HUSH_SOFTWARE_RENDERING=1`
-/// or `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
+///
+/// WebKit treats an unset `WEBKIT_DISABLE_DMABUF_RENDERER` as "auto", which
+/// can silently fall back to the software path on some NVIDIA/Wayland setups.
+/// Setting it to `0` explicitly forces the hardware transport when available.
+///
+/// We always write `0` here (instead of only when unset) so a `=1` inherited
+/// from a distro/session profile cannot keep the slow software renderer. On
+/// setups where that breaks compositing, `HUSH_SOFTWARE_RENDERING=1` is the
+/// supported escape hatch and still disables both DMABUF and compositing.
 fn configure_webkitgtk_rendering() {
-    if std::env::var_os("HUSH_SOFTWARE_RENDERING").is_none() {
-        return;
-    }
-    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-    }
-    if std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none() {
-        std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("HUSH_SOFTWARE_RENDERING").is_some() {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+            std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+            return;
+        }
+
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "0");
     }
 }

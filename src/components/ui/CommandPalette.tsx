@@ -4,7 +4,6 @@ import {
   Heart,
   Home,
   ListMusic,
-  Maximize2,
   Mic2,
   Music,
   PictureInPicture2,
@@ -228,21 +227,10 @@ export function CommandPalette() {
       {
         id: "act:ambient",
         section: "Actions",
-        title: "Open Ambient Lyrics Mode",
-        keywords: "ambient lyrics cozy cinema visualizer fullscreen",
+        title: "Toggle Ambient Lyrics",
+        keywords:
+          "ambient lyrics cozy cinema visualizer fullscreen now playing",
         icon: <Sparkles size={15} />,
-        run: () => {
-          const p = usePlayer.getState();
-          p.setAmbientOpen(!p.ambientOpen);
-          close();
-        },
-      },
-      {
-        id: "act:nowplaying",
-        section: "Actions",
-        title: "Toggle Now Playing",
-        keywords: "fullscreen immersive lyrics",
-        icon: <Maximize2 size={15} />,
         run: () => {
           const p = usePlayer.getState();
           p.setNowPlayingOpen(!p.nowPlayingOpen);

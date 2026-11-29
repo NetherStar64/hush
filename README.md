@@ -12,7 +12,7 @@ The visual language is a flat, dark gothic-greyscale theme with off-white text, 
 - Back buttons on album, artist, playlist, genre and lyrics-editor pages: in-app navigation returns to the previous view, while deep links fall back to the parent list.
 - Album pages end with "More by {artist}" and "More {genre} albums" shelves (current album and duplicates excluded, empty shelves hidden).
 - Full transport: play, pause, stop/clear, next, previous, seek, volume, mute.
-- Scroll-wheel volume control (5% per step) with a transient percentage readout in the player bar and the fullscreen view.
+- Scroll-wheel volume control (5% per step) with a transient percentage readout in the player bar.
 - Queue management: play next, add to queue, remove, drag-to-reorder, clear, save as playlist.
 - Shuffle and repeat (off / all / one).
 - Native GStreamer playback: FLAC, MP3, AAC/M4A, Opus, Ogg Vorbis, WAV (ALAC with `gst-libav`).
@@ -22,12 +22,12 @@ The visual language is a flat, dark gothic-greyscale theme with off-white text, 
 - Automatic update checks (opt-out) for the Windows installer and the Linux AppImage, with in-app download progress and restart-to-apply.
 - ReplayGain: Off / Track / Album, applied with GStreamer `rgvolume`, optional pre-amp.
 - Real waveform seek bar in the player bar and the fullscreen view, generated from the audio you play (a zero-bandwidth playthrough probe) plus a background analyser, persisted across restarts, and filled in progressively while the rest is analysed; hovering highlights the waveform bars up to the skip target and shows the target time, and the bar is hidden while the fullscreen view is open so only one timeline is visible.
-- Fullscreen Now Playing view with a calm dim backdrop, a toggleable sidebar (queue, lyrics, technical info), and an inline volume control.
-- Click the player bar or fullscreen title to open the current track's album and scroll directly to the playing song.
+- Fullscreen ambient lyrics view with a calm blurred backdrop, a spectrum visualizer, and inline playback controls.
+- Click the player bar title to open the current track's album and scroll directly to the playing song.
 - Live 5-bar spectrum visualizer next to the active track in every list, driven by the GStreamer audio pipeline.
 - Synced or plain lyrics from LRCLIB (default) or the music server (OpenSubsonic `getLyricsBySongId`), with click-to-seek lines.
 - Local lyrics layer and editor: tap-sync lines to playback, nudge/distribute timings, import and export `.lrc` files, and manage every edited track from a dedicated Lyrics view. Local lyrics always take priority.
-- Now Playing track information (format, bit depth, sample rate, bitrate, channels, ReplayGain gain, server) plus an explicit-content badge.
+- Track quality information (format, bit depth, sample rate, bitrate) in the player bar, plus an explicit-content badge.
 - Artist pictures in artist cards and the artist page: server-provided images first, then an automatic, locally cached Deezer lookup with an iTunes fallback (can be limited to server-only or turned off in Settings).
 - Favorites for songs (heart in track lists) and albums (hero + card).
 - Playlist editing: create, rename, delete, add/remove songs, and drag-to-reorder.
@@ -403,8 +403,6 @@ Everything is editable in **Settings**. A representative `settings.json`:
   "discordLargeImage": "hush",
   "discordTimestamps": true,
   "discordUseCover": true,
-  "fullscreenSidebarOpen": true,
-  "fullscreenSidebarPanel": "queue",
   "artistImages": "auto",
   "autoUpdate": true,
   "sessionName": "noah",
@@ -511,8 +509,8 @@ hush can pull lyrics from multiple providers and keeps its own editable layer on
 
 - **Provider order** — local lyrics always win. Without a local file, hush asks **LRCLIB** (lrclib.net) first and falls back to the music server's OpenSubsonic lyrics. LRCLIB can be disabled in **Settings → Playback**, in which case the server is used directly. Provider lookups are cached for the session (including misses) and never written to the local layer.
 - **Local storage** — edited lyrics live in `<app data>/lyrics/<track-id>.lrc` (on Linux `~/.local/share/app.hush.desktop/lyrics/`; track IDs are hex-encoded in the filename so they are always filesystem-safe). Writes are atomic.
-- **Precedence** — a local file always overrides LRCLIB and server lyrics inside hush, and the lyrics panel shows a small **Local** badge. Provider lyrics remain visible and editable: saving creates a local copy without touching any provider.
-- **Editor route** — open **Lyrics** in the sidebar, or use the pencil in the lyrics panel / the song context menu. The editor (`#/lyrics/:trackId`) includes:
+- **Precedence** — a local file always overrides LRCLIB and server lyrics inside hush. Provider lyrics remain visible and editable: saving creates a local copy without touching any provider.
+- **Editor route** — open **Lyrics** in the sidebar, or use the song context menu. The editor (`#/lyrics/:trackId`) includes:
   - a real waveform timeline and transport for the track;
   - **Tap** sync (button or `T`) that stamps the selected — or next untimed — line with the *exact* pipeline position, then advances;
   - per-line timestamp editing, ±100 ms nudges, shift-all, even distribution, sort-by-time and undo;
@@ -536,7 +534,7 @@ The lyrics editor needs the track's audio to be playable, so it relies on the co
 | `T` (lyrics editor) | Tap-sync the selected / next untimed line |
 | `↑` / `↓` (lyrics editor) | Select the previous / next line |
 | `Z` (lyrics editor) | Undo the last timing edit |
-| `Esc` | Close the fullscreen sidebar, then the view / queue |
+| `Esc` | Close the fullscreen ambient lyrics view / queue |
 
 Media keys and desktop media controls are handled via MPRIS.
 
@@ -577,10 +575,13 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 
 ### Wayland vs X11
 
-- hush works on both. If the window is blank or flickers under Wayland, try:
+- hush works on both. On Linux it forces WebKitGTK's hardware DMABUF renderer
+  (`WEBKIT_DISABLE_DMABUF_RENDERER=0`) because the software path makes the
+  ambient lyrics view extremely slow. If the window is blank or flickers under
+  Wayland, fall back to the software path:
 
   ```bash
-  WEBKIT_DISABLE_DMABUF_RENDERER=1 npm run tauri dev
+  HUSH_SOFTWARE_RENDERING=1 npm run tauri dev
   ```
 
 - To force XWayland:
@@ -592,7 +593,9 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 ### NVIDIA (proprietary driver)
 
 - No CUDA is required. Rendering uses normal WebKitGTK/GTK GL paths.
-- If you see compositing artefacts or a stalled window on NVIDIA + Wayland, force the software-rendered path:
+- hush defaults to the hardware DMABUF renderer. If you see compositing
+  artefacts or a stalled window on NVIDIA + Wayland, force the software-rendered
+  path:
 
   ```bash
   HUSH_SOFTWARE_RENDERING=1 npm run tauri dev
@@ -675,10 +678,10 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 - [ ] Album, artist, genre and playlist detail pages render; **Play** and **Shuffle** start playback.
 - [ ] Detail pages show a back button; it returns to the previous in-app view, or to the parent list when the page was opened directly.
 - [ ] An album page shows "More by …" and "More <genre> albums" when data exists, with no duplicates or empty headings; "See all" links open the artist/genre pages.
-- [ ] Clicking the player bar or fullscreen title opens that track's album and smoothly scrolls the playing row into the center of the view.
+- [ ] Clicking the player bar title opens that track's album and smoothly scrolls the playing row into the center of the view.
 - [ ] The active row in any track list shows a live 5-bar spectrum visualizer while playing; it pauses to a short static bar when paused and respects reduced motion.
 - [ ] Settings → Playback has a "Visualizer high boost" slider (0–36 dB); raising it makes the right-hand spectrum bars taller, lowering it makes them more linear/flat.
-- [ ] Scrolling over a volume slider steps the volume in both the player bar and the fullscreen view; the percentage chip appears for drag/wheel/keyboard changes; the page does not scroll.
+- [ ] Scrolling over the player-bar volume slider steps the volume; the percentage chip appears for drag/wheel/keyboard changes; the page does not scroll.
 - [ ] Hovering a waveform shows a marker line, a highlighted skip region and the target time; dragging keeps the indicator on the commit target.
 - [ ] Genres list loads with counts; a genre page plays its songs (and albums when the server supports `byGenre`).
 - [ ] Play, pause, stop, next, previous work; progress and time labels update.
@@ -692,7 +695,7 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 - [ ] Explicit badge appears for flagged tracks/albums (and the 🅴 title fallback).
 - [ ] ReplayGain Off/Track/Album applies gain; pre-amp changes loudness.
 - [ ] Album playback is gapless; fade mode ramps at boundaries; changing the mode applies immediately.
-- [ ] Fullscreen: toggle sidebar; switch queue/lyrics/info tabs; the volume slider and mute control stay in sync with the player bar; the sidebar tab persists.
+- [ ] Fullscreen: the ambient lyrics view opens from the player bar, shows synced lyrics and controls, and `Esc` closes it.
 - [ ] Synced lyrics highlight and auto-scroll; clicking a line seeks; plain lyrics render; missing lyrics show an empty state. LRCLIB is used before the server and a saved local file overrides both.
 - [ ] Artist images appear in the artist grid and artist page; obscure artists keep the initial-letter avatar; no request burst when opening the full artist grid; images still show offline after they were cached.
 - [ ] Discord presence appears while playing, hides on pause/stop; templates update; album art and the progress timeline show.
@@ -709,7 +712,7 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 - [ ] Listen together: create a session, join with a second client (or `#/together?code=…`), and confirm both sides show the same now-playing and participants.
 - [ ] Host play/pause/seek/skip mirrors on the guest; the sync badge settles to “In sync”.
 - [ ] Host leaves → the relay promotes another member; relay down → clear error state.
-- [ ] Custom titlebar: drag the window, double-click to maximize/restore, resize from the edges/corners, and verify minimize/maximize/close; the maximize icon flips when the window is restored or maximized. The controls are also reachable in the fullscreen Now Playing view.
+- [ ] Custom titlebar: drag the window, double-click to maximize/restore, resize from the edges/corners, and verify minimize/maximize/close; the maximize icon flips when the window is restored or maximized. The controls are also reachable in the fullscreen ambient lyrics view.
 - [ ] Updates: Settings shows the current version; a manual check reports up to date or a network error gracefully; the startup check respects the "Check automatically" toggle; on a published release, download progress and "Restart now" work.
 - [ ] Settings → Artist images: Off / Server / Automatic behave as described; the cache size is shown and "Clear cache" empties it.
 - [ ] Keyboard shortcuts work; focus rings visible; contrast is comfortable.

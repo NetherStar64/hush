@@ -1,6 +1,4 @@
-import { Pencil } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
 
 import { api } from "../../lib/ipc";
 import {
@@ -12,6 +10,22 @@ import {
 import type { LyricLine, Lyrics } from "../../lib/types";
 import { usePlayer } from "../../store/player";
 import styles from "../../styles/player.module.css";
+
+function lineIndexAt(lines: LyricLine[], ms: number): number {
+  let low = 0;
+  let high = lines.length - 1;
+  let found = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (lines[mid].startMs <= ms) {
+      found = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return found;
+}
 
 function normalizeLines(
   lyrics: Lyrics | null,
@@ -32,22 +46,14 @@ function normalizeLines(
 interface LyricsPanelProps {
   trackId: string;
   className?: string;
-  ambient?: boolean;
 }
 
-/** Plain or synced lyrics for the current track. */
-export function LyricsPanel({
-  trackId,
-  className = "",
-  ambient = false,
-}: LyricsPanelProps) {
-  const position = usePlayer((state) => state.position);
+/** Ambient karaoke lyrics for the current track. */
+export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   const duration = usePlayer((state) => state.duration);
   const status = usePlayer((state) => state.status);
   const track = usePlayer((state) => state.track);
   const seek = usePlayer((state) => state.seek);
-  const setNowPlayingOpen = usePlayer((state) => state.setNowPlayingOpen);
-  const navigate = useNavigate();
 
   const trackTitle = track?.id === trackId ? track.title : undefined;
   const trackArtist = track?.id === trackId ? track.artist : undefined;
@@ -122,25 +128,34 @@ export function LyricsPanel({
     [lyrics, duration],
   );
 
-  const activeIndex = useMemo(() => {
-    if (!lines.length) return -1;
-    const ms = position * 1000;
-    let index = -1;
-    for (let i = 0; i < lines.length; i += 1) {
-      if (lines[i].startMs <= ms) index = i;
-      else break;
-    }
-    return index;
-  }, [lines, position]);
+  // Selector-based so position ticks (several per second) only re-render the
+  // panel when the active line actually changes, not on every tick.
+  const activeIndex = usePlayer((state) =>
+    lines.length ? lineIndexAt(lines, state.position * 1000) : -1,
+  );
 
-  const posRef = useRef({ position, at: performance.now() });
-  useEffect(() => {
-    posRef.current = { position, at: performance.now() };
-  }, [position]);
+  const posRef = useRef({
+    position: usePlayer.getState().position,
+    at: performance.now(),
+  });
+  const syncProgressRef = useRef<() => void>(() => {});
 
-  // Smooth 60fps karaoke progress sweep on the active lyric line in Ambient mode.
+  // Track position without subscribing the component to it. When paused, a
+  // seek inside the same line still needs to repaint the karaoke sweep.
   useEffect(() => {
-    if (!ambient || activeIndex < 0) return;
+    return usePlayer.subscribe((state, prev) => {
+      if (state.position === prev.position && state.status === prev.status) {
+        return;
+      }
+      posRef.current = { position: state.position, at: performance.now() };
+      if (state.status !== "playing") syncProgressRef.current();
+    });
+  }, []);
+
+  // Karaoke progress sweep on the active line. Throttled to ~30fps: updating
+  // a gradient-clipped text run every display frame is pure paint overhead.
+  useEffect(() => {
+    if (activeIndex < 0) return;
     const el = activeRef.current;
     if (!el) return;
     const lineStart = lines[activeIndex].startMs;
@@ -151,8 +166,10 @@ export function LyricsPanel({
     const playing = status === "playing";
 
     let rafId = 0;
-    let lastPct = "";
-    const tick = () => {
+    let lastPct = -1;
+    let lastFrame = 0;
+
+    const sync = () => {
       const elapsedSec = playing
         ? posRef.current.position +
           Math.min(0.6, (performance.now() - posRef.current.at) / 1000)
@@ -161,18 +178,38 @@ export function LyricsPanel({
         0,
         Math.min(100, ((elapsedSec * 1000 - lineStart) / span) * 100),
       );
-      const formatted = `${pct.toFixed(1)}%`;
-      if (formatted !== lastPct) {
-        lastPct = formatted;
-        el.style.setProperty("--lyric-progress", formatted);
+      const rounded = Math.round(pct * 10) / 10;
+      if (rounded !== lastPct) {
+        lastPct = rounded;
+        el.style.setProperty("--lyric-progress", `${rounded}%`);
       }
-      if (playing && pct < 100) {
+    };
+
+    syncProgressRef.current = sync;
+    sync();
+
+    if (!playing || lastPct >= 100) {
+      return () => {
+        syncProgressRef.current = () => {};
+      };
+    }
+
+    const tick = (now: number) => {
+      if (now - lastFrame >= 33) {
+        lastFrame = now;
+        sync();
+      }
+      if (lastPct < 100) {
         rafId = requestAnimationFrame(tick);
       }
     };
-    tick();
-    return () => cancelAnimationFrame(rafId);
-  }, [ambient, activeIndex, lines, duration, status]);
+    rafId = requestAnimationFrame(tick);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      syncProgressRef.current = () => {};
+    };
+  }, [activeIndex, lines, duration, status]);
 
   useEffect(() => {
     const scroller = scrollerRef.current;
@@ -181,9 +218,6 @@ export function LyricsPanel({
     const target = active.offsetTop - scroller.clientHeight * 0.38;
     scroller.scrollTo({ top: Math.max(0, target), behavior: "smooth" });
   }, [activeIndex]);
-
-  const hasLyrics = Boolean(lines.length || lyrics?.plain);
-  const editLabel = hasLyrics ? "Edit" : "Add lyrics";
 
   let body;
   if (loading) {
@@ -207,13 +241,13 @@ export function LyricsPanel({
                 key={`${line.startMs}-${index}`}
                 ref={isActive ? activeRef : undefined}
                 type="button"
-                data-dist={ambient ? distAttr : undefined}
+                data-dist={distAttr}
                 className={`${styles.lyricLine} ${
                   isActive ? styles.lyricLineActive : ""
                 } ${isPast ? styles.lyricLinePast : ""}`}
                 onClick={() => seek(line.startMs / 1000)}
               >
-                {ambient && isInterlude ? (
+                {isInterlude ? (
                   <span
                     className={`${styles.interludeDots} ${isActive ? styles.interludeDotsActive : ""}`}
                     aria-label="Instrumental"
@@ -222,7 +256,7 @@ export function LyricsPanel({
                     <span />
                     <span />
                   </span>
-                ) : ambient && isActive ? (
+                ) : isActive ? (
                   <span className={styles.lyricKaraokeText}>
                     {line.text || "…"}
                   </span>
@@ -248,33 +282,7 @@ export function LyricsPanel({
   }
 
   return (
-    <div
-      className={`${styles.lyricsWrap} ${ambient ? styles.lyricsWrapAmbient : ""}`}
-    >
-      {!ambient ? (
-        <div className={styles.lyricsToolbar}>
-          {lyrics?.source === "local" ? (
-            <span className={styles.lyricsLocalBadge}>Local</span>
-          ) : lyrics?.source === "lrclib" ? (
-            <span
-              className={`${styles.lyricsLocalBadge} ${styles.lyricsProviderBadge}`}
-            >
-              LRCLIB
-            </span>
-          ) : null}
-          <button
-            type="button"
-            className={styles.lyricsEdit}
-            onClick={() => {
-              setNowPlayingOpen(false);
-              navigate(`/lyrics/${trackId}`);
-            }}
-          >
-            <Pencil size={13} />
-            {editLabel}
-          </button>
-        </div>
-      ) : null}
+    <div className={`${styles.lyricsWrap} ${styles.lyricsWrapAmbient}`}>
       {body}
     </div>
   );

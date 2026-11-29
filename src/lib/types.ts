@@ -6,7 +6,6 @@ export type PlaybackStatus = "stopped" | "playing" | "paused";
 export type StarKind = "song" | "album";
 export type TransitionMode = "gapless" | "fade";
 export type SleepMode = "minutes" | "endOfTrack" | "endOfQueue";
-export type FullscreenPanel = "queue" | "lyrics" | "info";
 export type ArtistImageMode = "off" | "server" | "auto";
 
 export interface ArtistImageInfo {
@@ -207,8 +206,6 @@ export interface Settings {
   discordLargeImage: string;
   discordTimestamps: boolean;
   discordUseCover: boolean;
-  fullscreenSidebarOpen: boolean;
-  fullscreenSidebarPanel: FullscreenPanel;
   artistImages: ArtistImageMode;
   autoUpdate: boolean;
   sessionName: string;

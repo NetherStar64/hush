@@ -1,6 +1,5 @@
 import {
   ListMusic,
-  Maximize2,
   Moon,
   Pause,
   PictureInPicture2,
@@ -46,8 +45,6 @@ export function PlayerBar() {
   const cycleRepeat = usePlayer((state) => state.cycleRepeat);
   const nowPlayingOpen = usePlayer((state) => state.nowPlayingOpen);
   const setNowPlayingOpen = usePlayer((state) => state.setNowPlayingOpen);
-  const ambientOpen = usePlayer((state) => state.ambientOpen);
-  const setAmbientOpen = usePlayer((state) => state.setAmbientOpen);
   const queueOpen = usePlayer((state) => state.queueOpen);
   const setQueueOpen = usePlayer((state) => state.setQueueOpen);
   const miniOpen = usePlayer((state) => state.miniOpen);
@@ -114,7 +111,7 @@ export function PlayerBar() {
           type="button"
           className={styles.artWrap}
           onClick={() => hasTrack && setNowPlayingOpen(true)}
-          aria-label="Open now playing"
+          aria-label="Open ambient lyrics"
           disabled={!hasTrack}
         >
           <Artwork
@@ -336,24 +333,13 @@ export function PlayerBar() {
 
         <button
           type="button"
-          className={`${styles.ctrlBtn} ${ambientOpen ? styles.queueActive : ""}`}
-          onClick={() => setAmbientOpen(!ambientOpen)}
+          className={`${styles.ctrlBtn} ${nowPlayingOpen ? styles.queueActive : ""}`}
+          onClick={() => setNowPlayingOpen(!nowPlayingOpen)}
           aria-label="Ambient lyrics"
-          aria-pressed={ambientOpen}
+          aria-pressed={nowPlayingOpen}
           title="Ambient lyrics"
         >
           <Sparkles size={16} />
-        </button>
-
-        <button
-          type="button"
-          className={`${styles.ctrlBtn} ${nowPlayingOpen && !ambientOpen ? styles.queueActive : ""}`}
-          onClick={() => setNowPlayingOpen(!nowPlayingOpen)}
-          aria-label="Now playing"
-          aria-pressed={nowPlayingOpen && !ambientOpen}
-          title="Now playing"
-        >
-          <Maximize2 size={16} />
         </button>
 
         <button

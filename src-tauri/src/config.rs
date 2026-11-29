@@ -89,10 +89,6 @@ pub struct Settings {
     pub discord_use_cover: bool,
 
     // --- appearance / misc ---
-    /// Whether the fullscreen sidebar was visible last time.
-    pub fullscreen_sidebar_open: bool,
-    /// Last active fullscreen sidebar tab: "queue", "lyrics" or "info".
-    pub fullscreen_sidebar_panel: String,
     /// Artist artwork: off, server-only, or automatic external fetch.
     pub artist_images: ArtistImageMode,
 
@@ -139,8 +135,6 @@ impl Default for Settings {
             discord_timestamps: true,
             discord_use_cover: true,
 
-            fullscreen_sidebar_open: true,
-            fullscreen_sidebar_panel: "queue".into(),
             artist_images: ArtistImageMode::Auto,
 
             auto_update: true,
