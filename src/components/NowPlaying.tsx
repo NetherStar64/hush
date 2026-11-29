@@ -304,6 +304,10 @@ export function NowPlaying() {
             <div className={fullscreen.ambientControls}>
               <FullscreenProgress track={track} hasTrack={hasTrack} />
               <div className={fullscreen.controlRow}>
+                <span
+                  className={fullscreen.ambientCtrlSpacer}
+                  aria-hidden="true"
+                />
                 <button
                   type="button"
                   className={fullscreen.ctrlBtn}
@@ -651,68 +655,73 @@ function AmbientVisualizer({ playing }: { playing: boolean }) {
 
       ctx.clearRect(0, 0, width, height);
 
-      const mainH = 48;
+      const mainH = 46;
       const reflectH = 14;
       const baseline = mainH + 1;
-      const gap = 4;
-      const barW = (width - gap * (AMBIENT_BARS - 1)) / AMBIENT_BARS;
+      const gap = 5;
+      const totalBarW = width - gap * (AMBIENT_BARS - 1);
+      const barW = totalBarW / AMBIENT_BARS;
 
       for (let i = 0; i < AMBIENT_BARS; i++) {
-        let target = 0.05;
+        let raw = 0;
         if (hasDetailed) {
-          target = Math.max(0.05, Math.min(1, 0.05 + detailed[i] * 0.95));
+          raw = detailed[i] ?? 0;
         } else if (fresh && bands.length >= SPECTRUM_BANDS) {
           const pos = (i / (AMBIENT_BARS - 1)) * (SPECTRUM_BANDS - 1);
           const lo = Math.floor(pos);
           const hi = Math.min(SPECTRUM_BANDS - 1, lo + 1);
           const t = pos - lo;
-          const raw = (bands[lo] ?? 0) * (1 - t) + (bands[hi] ?? 0) * t;
-          target = Math.max(0.05, Math.min(1, 0.05 + raw * 0.95));
+          raw = (bands[lo] ?? 0) * (1 - t) + (bands[hi] ?? 0) * t;
         }
 
+        // Power curve adds dynamic contrast so quiet bins stay subtle and
+        // beats/vocals/cymbals pop instead of forming a flat wall.
+        const shaped = Math.pow(Math.max(0, Math.min(1, raw)), 2.3);
+        const target = Math.max(0.04, Math.min(1, 0.04 + shaped * 0.96));
+
         const prev = smoothed[i];
-        const next = prev + (target - prev) * (target > prev ? 0.42 : 0.14);
+        const next = prev + (target - prev) * (target > prev ? 0.45 : 0.16);
         smoothed[i] = next;
 
         if (next >= peaks[i]) {
           peaks[i] = next;
         } else {
-          peaks[i] = Math.max(next, peaks[i] - 0.009);
+          peaks[i] = Math.max(next, peaks[i] - 0.012);
         }
 
         const x = i * (barW + gap);
-        const barH = Math.max(2.5, next * (mainH - 4));
+        const barH = Math.max(2, next * (mainH - 4));
         const y = baseline - barH;
         const r = Math.min(barW / 2, barH / 2);
 
         // Main luminous bar
         const grad = ctx.createLinearGradient(0, baseline, 0, y);
-        grad.addColorStop(0, "rgba(255, 228, 190, 0.22)");
-        grad.addColorStop(0.55, "rgba(255, 245, 230, 0.68)");
+        grad.addColorStop(0, "rgba(255, 228, 190, 0.18)");
+        grad.addColorStop(0.6, "rgba(255, 245, 230, 0.65)");
         grad.addColorStop(1, "rgba(255, 253, 248, 0.96)");
         ctx.fillStyle = grad;
         ctx.beginPath();
         ctx.roundRect(x, y, barW, barH, [r, r, 1, 1]);
         ctx.fill();
 
-        // Floating peak-hold cap
-        if (peaks[i] > 0.08) {
-          const peakY = baseline - Math.max(4, peaks[i] * (mainH - 4)) - 2.5;
-          ctx.fillStyle = "rgba(255, 250, 240, 0.85)";
+        // Floating peak-hold dot
+        if (peaks[i] > 0.12) {
+          const peakY = baseline - Math.max(4, peaks[i] * (mainH - 4)) - 3;
+          ctx.fillStyle = "rgba(255, 250, 240, 0.78)";
           ctx.beginPath();
           ctx.roundRect(x, peakY, barW, 2, 1);
           ctx.fill();
         }
 
         // Soft mirrored reflection
-        const refBarH = Math.min(reflectH, barH * 0.34);
+        const refBarH = Math.min(reflectH, barH * 0.3);
         const refGrad = ctx.createLinearGradient(
           0,
           baseline + 1,
           0,
           baseline + 1 + refBarH,
         );
-        refGrad.addColorStop(0, "rgba(255, 240, 218, 0.22)");
+        refGrad.addColorStop(0, "rgba(255, 240, 218, 0.16)");
         refGrad.addColorStop(1, "rgba(255, 240, 218, 0)");
         ctx.fillStyle = refGrad;
         ctx.beginPath();
