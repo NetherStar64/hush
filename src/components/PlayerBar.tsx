@@ -10,6 +10,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Sparkles,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -45,6 +46,8 @@ export function PlayerBar() {
   const cycleRepeat = usePlayer((state) => state.cycleRepeat);
   const nowPlayingOpen = usePlayer((state) => state.nowPlayingOpen);
   const setNowPlayingOpen = usePlayer((state) => state.setNowPlayingOpen);
+  const ambientOpen = usePlayer((state) => state.ambientOpen);
+  const setAmbientOpen = usePlayer((state) => state.setAmbientOpen);
   const queueOpen = usePlayer((state) => state.queueOpen);
   const setQueueOpen = usePlayer((state) => state.setQueueOpen);
   const miniOpen = usePlayer((state) => state.miniOpen);
@@ -333,10 +336,22 @@ export function PlayerBar() {
 
         <button
           type="button"
-          className={`${styles.ctrlBtn} ${nowPlayingOpen ? styles.queueActive : ""}`}
+          className={`${styles.ctrlBtn} ${ambientOpen ? styles.queueActive : ""}`}
+          onClick={() => setAmbientOpen(!ambientOpen)}
+          aria-label="Ambient lyrics"
+          aria-pressed={ambientOpen}
+          title="Ambient lyrics"
+        >
+          <Sparkles size={16} />
+        </button>
+
+        <button
+          type="button"
+          className={`${styles.ctrlBtn} ${nowPlayingOpen && !ambientOpen ? styles.queueActive : ""}`}
           onClick={() => setNowPlayingOpen(!nowPlayingOpen)}
           aria-label="Now playing"
-          aria-pressed={nowPlayingOpen}
+          aria-pressed={nowPlayingOpen && !ambientOpen}
+          title="Now playing"
         >
           <Maximize2 size={16} />
         </button>

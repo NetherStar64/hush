@@ -15,6 +15,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Sparkles,
   Tag,
   Users,
   Volume2,
@@ -221,6 +222,18 @@ export function CommandPalette() {
         icon: <PictureInPicture2 size={15} />,
         run: () => {
           void usePlayer.getState().toggleMini();
+          close();
+        },
+      },
+      {
+        id: "act:ambient",
+        section: "Actions",
+        title: "Open Ambient Lyrics Mode",
+        keywords: "ambient lyrics cozy cinema visualizer fullscreen",
+        icon: <Sparkles size={15} />,
+        run: () => {
+          const p = usePlayer.getState();
+          p.setAmbientOpen(!p.ambientOpen);
           close();
         },
       },

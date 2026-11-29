@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ChevronDown,
+  Heart,
   ListMusic,
   Maximize2,
   Minimize2,
@@ -25,8 +26,13 @@ import {
   formatTime,
   isExplicit,
 } from "../lib/format";
-import { getSpectrumBands, SPECTRUM_BANDS } from "../lib/spectrum";
+import {
+  getSpectrumBands,
+  SPECTRUM_BANDS,
+  SPECTRUM_DETAILED_BANDS,
+} from "../lib/spectrum";
 import type { FullscreenPanel, Settings, TrackInfo } from "../lib/types";
+import { useLibrary } from "../store/library";
 import { usePlayer } from "../store/player";
 import { useSettings } from "../store/settings";
 import fullscreen from "../styles/fullscreen.module.css";
@@ -47,7 +53,11 @@ const PANELS: { key: FullscreenPanel; label: string }[] = [
 export function NowPlaying() {
   const open = usePlayer((state) => state.nowPlayingOpen);
   const setOpen = usePlayer((state) => state.setNowPlayingOpen);
+  const ambient = usePlayer((state) => state.ambientOpen);
+  const setAmbient = usePlayer((state) => state.setAmbientOpen);
   const toggleMini = usePlayer((state) => state.toggleMini);
+  const stars = useLibrary((state) => state.stars);
+  const toggleStar = useLibrary((state) => state.toggleStar);
 
   const track = usePlayer((state) => state.track);
   const status = usePlayer((state) => state.status);
@@ -68,7 +78,6 @@ export function NowPlaying() {
   const settings = useSettings((state) => state.settings);
   const patchSettings = useSettings((state) => state.patch);
 
-  const [ambient, setAmbient] = useState(false);
   const [osFullscreen, setOsFullscreen] = useState(false);
 
   const toggleOsFullscreen = async () => {
@@ -89,10 +98,7 @@ export function NowPlaying() {
         .setFullscreen(false)
         .catch(() => {});
     }
-    if (!open && ambient) {
-      setAmbient(false);
-    }
-  }, [open, osFullscreen, ambient]);
+  }, [open, osFullscreen]);
 
   const sidebarOpen = settings?.fullscreenSidebarOpen ?? true;
   const panel = settings?.fullscreenSidebarPanel ?? "queue";
@@ -180,6 +186,12 @@ export function NowPlaying() {
 
   const playing = status === "playing";
   const hasTrack = Boolean(track);
+  const currentSong = queue[currentIndex];
+  const isLiked = Boolean(
+    track &&
+      (stars[`song:${track.id}`] ??
+        Boolean(currentSong?.id === track.id && currentSong.starred)),
+  );
   return (
     <section
       className={`${fullscreen.overlay} ${ambient ? fullscreen.overlayAmbient : ""}`}
@@ -207,7 +219,7 @@ export function NowPlaying() {
           <button
             type="button"
             className={`${fullscreen.ctrlBtn} ${ambient ? fullscreen.ctrlActive : ""}`}
-            onClick={() => setAmbient((prev) => !prev)}
+            onClick={() => setAmbient(!ambient)}
             aria-label="Ambient lyrics mode"
             aria-pressed={ambient}
             title="Ambient lyrics mode"
@@ -327,6 +339,23 @@ export function NowPlaying() {
                   disabled={!hasTrack}
                 >
                   <SkipForward size={20} fill="currentColor" strokeWidth={0} />
+                </button>
+                <button
+                  type="button"
+                  className={`${fullscreen.ctrlBtn} ${isLiked ? fullscreen.likeActive : ""}`}
+                  onClick={() => {
+                    if (!track) return;
+                    toggleStar("song", track.id, isLiked);
+                  }}
+                  aria-label={isLiked ? "Remove from liked songs" : "Like song"}
+                  aria-pressed={isLiked}
+                  title={isLiked ? "Liked" : "Like song"}
+                  disabled={!hasTrack}
+                >
+                  <Heart
+                    size={18}
+                    fill={isLiked ? "currentColor" : "none"}
+                  />
                 </button>
               </div>
             </div>
@@ -589,53 +618,121 @@ export function NowPlaying() {
   );
 }
 
-const AMBIENT_BARS = 24;
+const AMBIENT_BARS = SPECTRUM_DETAILED_BANDS;
 
 function AmbientVisualizer({ playing }: { playing: boolean }) {
-  const barRefs = useRef<(HTMLSpanElement | null)[]>([]);
-  const smoothedRef = useRef<number[]>(new Array(AMBIENT_BARS).fill(0.12));
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const smoothedRef = useRef<number[]>(new Array(AMBIENT_BARS).fill(0.06));
+  const peaksRef = useRef<number[]>(new Array(AMBIENT_BARS).fill(0.08));
 
   useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = 320;
+    const height = 64;
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
     let rafId = 0;
     const step = () => {
-      const { bands, receivedAt } = getSpectrumBands();
+      const { bands, detailed, receivedAt } = getSpectrumBands();
       const fresh = playing && performance.now() - receivedAt < 600;
       const smoothed = smoothedRef.current;
+      const peaks = peaksRef.current;
+      const hasDetailed =
+        fresh &&
+        detailed.length >= AMBIENT_BARS &&
+        detailed.some((v) => v > 0.001);
+
+      ctx.clearRect(0, 0, width, height);
+
+      const mainH = 48;
+      const reflectH = 14;
+      const baseline = mainH + 1;
+      const gap = 4;
+      const barW = (width - gap * (AMBIENT_BARS - 1)) / AMBIENT_BARS;
 
       for (let i = 0; i < AMBIENT_BARS; i++) {
-        let target = 0.1;
-        if (fresh && bands.length >= SPECTRUM_BANDS) {
+        let target = 0.05;
+        if (hasDetailed) {
+          target = Math.max(0.05, Math.min(1, 0.05 + detailed[i] * 0.95));
+        } else if (fresh && bands.length >= SPECTRUM_BANDS) {
           const pos = (i / (AMBIENT_BARS - 1)) * (SPECTRUM_BANDS - 1);
           const lo = Math.floor(pos);
           const hi = Math.min(SPECTRUM_BANDS - 1, lo + 1);
           const t = pos - lo;
           const raw = (bands[lo] ?? 0) * (1 - t) + (bands[hi] ?? 0) * t;
-          target = Math.max(0.1, Math.min(1, 0.12 + raw * 0.88));
+          target = Math.max(0.05, Math.min(1, 0.05 + raw * 0.95));
         }
+
         const prev = smoothed[i];
-        const next = prev + (target - prev) * (target > prev ? 0.35 : 0.14);
+        const next = prev + (target - prev) * (target > prev ? 0.42 : 0.14);
         smoothed[i] = next;
-        const el = barRefs.current[i];
-        if (el) el.style.transform = `scaleY(${next.toFixed(3)})`;
+
+        if (next >= peaks[i]) {
+          peaks[i] = next;
+        } else {
+          peaks[i] = Math.max(next, peaks[i] - 0.009);
+        }
+
+        const x = i * (barW + gap);
+        const barH = Math.max(2.5, next * (mainH - 4));
+        const y = baseline - barH;
+        const r = Math.min(barW / 2, barH / 2);
+
+        // Main luminous bar
+        const grad = ctx.createLinearGradient(0, baseline, 0, y);
+        grad.addColorStop(0, "rgba(255, 228, 190, 0.22)");
+        grad.addColorStop(0.55, "rgba(255, 245, 230, 0.68)");
+        grad.addColorStop(1, "rgba(255, 253, 248, 0.96)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.roundRect(x, y, barW, barH, [r, r, 1, 1]);
+        ctx.fill();
+
+        // Floating peak-hold cap
+        if (peaks[i] > 0.08) {
+          const peakY = baseline - Math.max(4, peaks[i] * (mainH - 4)) - 2.5;
+          ctx.fillStyle = "rgba(255, 250, 240, 0.85)";
+          ctx.beginPath();
+          ctx.roundRect(x, peakY, barW, 2, 1);
+          ctx.fill();
+        }
+
+        // Soft mirrored reflection
+        const refBarH = Math.min(reflectH, barH * 0.34);
+        const refGrad = ctx.createLinearGradient(
+          0,
+          baseline + 1,
+          0,
+          baseline + 1 + refBarH,
+        );
+        refGrad.addColorStop(0, "rgba(255, 240, 218, 0.22)");
+        refGrad.addColorStop(1, "rgba(255, 240, 218, 0)");
+        ctx.fillStyle = refGrad;
+        ctx.beginPath();
+        ctx.roundRect(x, baseline + 1.5, barW, refBarH, [1, 1, r, r]);
+        ctx.fill();
       }
+
       rafId = requestAnimationFrame(step);
     };
+
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
   }, [playing]);
 
   return (
-    <div className={fullscreen.ambientVisualizer} aria-hidden="true">
-      {Array.from({ length: AMBIENT_BARS }, (_, i) => (
-        <span
-          key={i}
-          ref={(el) => {
-            barRefs.current[i] = el;
-          }}
-          className={fullscreen.ambientBar}
-        />
-      ))}
-    </div>
+    <canvas
+      ref={canvasRef}
+      className={fullscreen.ambientVisualizerCanvas}
+      aria-hidden="true"
+    />
   );
 }
 
