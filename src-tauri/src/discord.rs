@@ -226,6 +226,7 @@ fn build_activity(config: &DiscordConfig, data: &PresenceData) -> activity::Acti
         } else {
             data.album.clone()
         };
+        let large_text: String = large_text.chars().take(128).collect();
         activity = activity.assets(
             activity::Assets::new()
                 .large_image(large_image)

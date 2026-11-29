@@ -296,9 +296,9 @@ impl WaveformHandle {
             let duration = playing.duration;
             {
                 let builder = inner.builder(&id, duration);
-                let start = builder.valid_start(pts);
+                let start = builder.valid_start(pts, builder.playback_cursor);
                 builder.push(start, data, ANALYSIS_RATE as f64);
-                builder.cursor = start + data.len() as f64 / 2.0 / ANALYSIS_RATE as f64;
+                builder.playback_cursor = start + data.len() as f64 / 2.0 / ANALYSIS_RATE as f64;
                 if builder.complete || builder.last_emit.elapsed() >= EMIT_INTERVAL {
                     builder.last_emit = Instant::now();
                     if builder.complete {
@@ -507,6 +507,22 @@ impl WaveformHandle {
                 }
                 if !request.delay.is_zero() {
                     std::thread::sleep(request.delay);
+                    if !request.urgent {
+                        let still_playing = this
+                            .inner
+                            .lock()
+                            .ok()
+                            .and_then(|inner| {
+                                inner
+                                    .playing
+                                    .as_ref()
+                                    .map(|playing| playing.id == request.track_id)
+                            })
+                            .unwrap_or(false);
+                        if !still_playing {
+                            continue;
+                        }
+                    }
                 }
                 if this
                     .get(&request.track_id)
@@ -537,9 +553,9 @@ impl WaveformHandle {
             let Some(builder) = inner.builders.get_mut(track_id) else {
                 return;
             };
-            let start = builder.valid_start(pts);
+            let start = builder.valid_start(pts, builder.analysis_cursor);
             builder.push(start, data, ANALYSIS_RATE as f64);
-            builder.cursor = start + data.len() as f64 / 2.0 / ANALYSIS_RATE as f64;
+            builder.analysis_cursor = start + data.len() as f64 / 2.0 / ANALYSIS_RATE as f64;
             if builder.last_emit.elapsed() >= EMIT_INTERVAL {
                 builder.last_emit = Instant::now();
                 snapshot = Some(builder.data());
@@ -692,8 +708,9 @@ struct Builder {
     complete: bool,
     last_emit: Instant,
     last_touch: Instant,
-    /// Fallback timeline when buffers carry no PTS.
-    cursor: f64,
+    /// Fallback timelines when buffers carry no PTS.
+    playback_cursor: f64,
+    analysis_cursor: f64,
 }
 
 impl Builder {
@@ -705,12 +722,13 @@ impl Builder {
             complete: false,
             last_emit: Instant::now() - EMIT_INTERVAL,
             last_touch: Instant::now(),
-            cursor: 0.0,
+            playback_cursor: 0.0,
+            analysis_cursor: 0.0,
         }
     }
 
     /// Ignore absurd/missing PTS values instead of allocating gigabytes.
-    fn valid_start(&self, pts: Option<f64>) -> f64 {
+    fn valid_start(&self, pts: Option<f64>, fallback: f64) -> f64 {
         let limit = if self.duration > 1.0 {
             self.duration + 30.0
         } else {
@@ -718,7 +736,7 @@ impl Builder {
         };
         match pts {
             Some(value) if value.is_finite() && value >= 0.0 && value <= limit => value,
-            _ => self.cursor,
+            _ => fallback,
         }
     }
 

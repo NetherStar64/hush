@@ -28,11 +28,11 @@ export function SettingsModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !saving) onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, saving, onClose]);
 
   if (!open) return null;
 
@@ -41,7 +41,7 @@ export function SettingsModal({
       className={ui.modalOverlay}
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget && !saving) onClose();
       }}
     >
       <div className={`${ui.modal} ${styles.settingsModal}`} role="dialog" aria-modal="true" aria-label={title}>
@@ -52,6 +52,7 @@ export function SettingsModal({
             type="button"
             className={styles.modalClose}
             onClick={onClose}
+            disabled={saving}
             aria-label="Close"
           >
             <X size={18} />

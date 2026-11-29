@@ -31,16 +31,23 @@ export const useSession = create<SessionStore>((set) => ({
   },
 
   setSnapshot: (snapshot) =>
-    set((state) => ({
-      snapshot,
-      loading:
-        snapshot.role !== "none"
-          ? false
-          : snapshot.error
+    set((state) => {
+      // Once we actually join as a guest, clear any stale local queue so it
+      // cannot advance independently during the Listen Together session.
+      if (state.snapshot?.role !== "guest" && snapshot.role === "guest") {
+        usePlayer.getState().clearQueue();
+      }
+      return {
+        snapshot,
+        loading:
+          snapshot.role !== "none"
             ? false
-            : state.loading,
-      error: snapshot.error ?? null,
-    })),
+            : snapshot.error
+              ? false
+              : state.loading,
+        error: snapshot.error ?? null,
+      };
+    }),
 
   create: async () => {
     set({ loading: true, error: null });
@@ -52,9 +59,6 @@ export const useSession = create<SessionStore>((set) => ({
   },
 
   join: async (code) => {
-    // The guest's local queue is not authoritative; clear it so a stale
-    // queue cannot advance during the session.
-    usePlayer.getState().clearQueue();
     set({ loading: true, error: null });
     try {
       await api.sessionJoin(code);

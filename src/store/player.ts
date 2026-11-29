@@ -130,6 +130,8 @@ function armSleepQueueEnd(get: () => PlayerStore): void {
   if (state.sleepMode !== "endOfQueue" || !state.queue.length) return;
   if (state.currentIndex >= state.queue.length - 1) {
     void api.playerSleepAtEnd(20).catch(() => {});
+  } else {
+    void api.playerCancelSleep().catch(() => {});
   }
 }
 
@@ -302,6 +304,9 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       try {
         const saved = await api.getPlayerSession();
         if (!saved || !saved.queue.length) return;
+        // Do not clobber playback if the user already started playing a track
+        // before the saved session finished loading.
+        if (get().queue.length > 0 || get().track !== null) return;
         const index = Math.max(
           0,
           Math.min(saved.currentIndex ?? 0, saved.queue.length - 1),
@@ -348,6 +353,12 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       if (!track) return;
       const token = ++loadToken;
       const position = restoredPosition ?? 0;
+
+      maybeSubmitScrobble();
+      scrobbleId = track.id;
+      scrobbleStartedAt = Date.now();
+      void api.scrobble(track.id, false).catch(() => {});
+
       set({
         restoredPosition: null,
         status: "playing",
@@ -473,10 +484,12 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       // The engine pauses itself when a sleep fade completes; clear the mode.
       const current = get();
       if (current.sleepMode != null && snapshot.status === "paused") {
+        const totalDuration = snapshot.duration || current.duration;
         const reachedEnd =
-          current.sleepMode !== "minutes" ||
-          (current.sleepTimerEndsAt != null &&
-            Date.now() >= current.sleepTimerEndsAt - 25_000);
+          current.sleepMode === "minutes"
+            ? current.sleepTimerEndsAt != null &&
+              Date.now() >= current.sleepTimerEndsAt - 25_000
+            : totalDuration > 0 && snapshot.position >= totalDuration - 25;
         if (reachedEnd) {
           clearSleepTimers();
           set({
@@ -609,8 +622,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       const { queue, currentIndex, repeat } = get();
       if (!queue.length) return;
       if (auto && repeat === "one") {
-        get().seek(0);
-        get().play();
+        loadIndex(currentIndex);
         return;
       }
       let nextIndex = currentIndex + 1;
@@ -788,6 +800,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       set({ queue: nextQueue, baseQueue: nextBase });
       scheduleSessionSave(get);
       get().preloadNext();
+      armSleepQueueEnd(get);
     },
 
     addToQueue: (song) => {
@@ -798,6 +811,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       });
       scheduleSessionSave(get);
       get().preloadNext();
+      armSleepQueueEnd(get);
     },
 
     removeFromQueue: (index) => {
@@ -838,6 +852,8 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
       if (index === currentIndex) {
         loadIndex(Math.min(index, nextQueue.length - 1));
+      } else {
+        armSleepQueueEnd(get);
       }
     },
 
@@ -869,6 +885,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       }
       scheduleSessionSave(get);
       get().preloadNext();
+      armSleepQueueEnd(get);
     },
 
     clearQueue: () => {
