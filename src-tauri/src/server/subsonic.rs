@@ -219,19 +219,22 @@ struct AlbumList {
     album: Vec<Album>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct AlbumPayload {
-    album: Value,
+    #[serde(default)]
+    album: Option<Value>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct ArtistPayload {
-    artist: Value,
+    #[serde(default)]
+    artist: Option<Value>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct SongPayload {
-    song: Song,
+    #[serde(default)]
+    song: Option<Song>,
 }
 
 #[derive(Deserialize, Default)]
@@ -246,9 +249,10 @@ struct Playlists {
     playlist: Vec<Playlist>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct PlaylistPayload {
-    playlist: Value,
+    #[serde(default)]
+    playlist: Option<Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -412,7 +416,10 @@ impl MusicServer for SubsonicClient {
         let response = self
             .call::<AlbumPayload>("getAlbum", &[("id", id.to_string())])
             .await?;
-        let value = response.payload.album;
+        let value = response
+            .payload
+            .album
+            .ok_or_else(|| HushError::Server("Missing `album` in server response.".into()))?;
         let album: Album = serde_json::from_value(value.clone())?;
         let songs = take_songs(&value);
         Ok(AlbumDetail { album, songs })
@@ -422,7 +429,10 @@ impl MusicServer for SubsonicClient {
         let response = self
             .call::<ArtistPayload>("getArtist", &[("id", id.to_string())])
             .await?;
-        let value = response.payload.artist;
+        let value = response
+            .payload
+            .artist
+            .ok_or_else(|| HushError::Server("Missing `artist` in server response.".into()))?;
         let artist: Artist = serde_json::from_value(value.clone())?;
         let albums = take_albums(&value);
         Ok(ArtistDetail { artist, albums })
@@ -432,7 +442,10 @@ impl MusicServer for SubsonicClient {
         let response = self
             .call::<SongPayload>("getSong", &[("id", id.to_string())])
             .await?;
-        Ok(response.payload.song)
+        response
+            .payload
+            .song
+            .ok_or_else(|| HushError::Server("Missing `song` in server response.".into()))
     }
 
     async fn playlists(&self) -> Result<Vec<Playlist>> {
@@ -444,7 +457,10 @@ impl MusicServer for SubsonicClient {
         let response = self
             .call::<PlaylistPayload>("getPlaylist", &[("id", id.to_string())])
             .await?;
-        let value = response.payload.playlist;
+        let value = response
+            .payload
+            .playlist
+            .ok_or_else(|| HushError::Server("Missing `playlist` in server response.".into()))?;
         let playlist: Playlist = serde_json::from_value(value.clone())?;
         let songs = take_entries(&value);
         Ok(PlaylistDetail { playlist, songs })

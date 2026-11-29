@@ -337,6 +337,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry) {
                 if room.host_id == id {
                     if let Some(next) = room.order.first().cloned() {
                         room.host_id = next.clone();
+                        room.last_state = None;
                         room.broadcast(None, &ServerMessage::HostChanged { host_id: next.clone() });
                         eprintln!("[hush-sync] room {code}: host migrated to {next}");
                     }

@@ -251,6 +251,7 @@ impl Controller {
         self.drift_ms = None;
         self.error = None;
         self.offset = None;
+        self.pending_sync.clear();
         self.last_host_state = None;
         self.loading_track = None;
         self.publish();
@@ -298,6 +299,7 @@ impl Controller {
                 self.sync = SyncStatus::Disconnected;
                 self.last_host_state = None;
                 self.offset = None;
+                self.pending_sync.clear();
                 self.loading_track = None;
                 self.error = Some(reason);
                 self.publish();
@@ -370,6 +372,10 @@ impl Controller {
                 } else {
                     SessionRole::Guest
                 };
+                self.offset = None;
+                self.pending_sync.clear();
+                self.last_host_state = None;
+                self.drift_ms = None;
                 self.sync = if self.role == SessionRole::Host {
                     SyncStatus::Synced
                 } else {
@@ -426,6 +432,12 @@ impl Controller {
                 });
             }
             ServerMessage::Error { message } => {
+                if self.role == SessionRole::None && self.pending_role.is_some() {
+                    self.connection = None;
+                    self.generation = self.generation.wrapping_add(1);
+                    self.pending_role = None;
+                    self.connected = false;
+                }
                 self.error = Some(message);
                 self.publish();
             }

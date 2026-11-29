@@ -5,27 +5,29 @@ import ui from "../../styles/ui.module.css";
 
 function Dialog({
   title,
+  busy = false,
   onClose,
   children,
 }: {
   title: string;
+  busy?: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !busy) onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [busy, onClose]);
 
   return (
     <div
       className={ui.modalOverlay}
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget && !busy) onClose();
       }}
     >
       <div className={ui.modal} role="dialog" aria-modal="true" aria-label={title}>
@@ -72,7 +74,7 @@ export function PromptDialog({
   };
 
   return (
-    <Dialog title={title} onClose={onCancel}>
+    <Dialog title={title} busy={busy} onClose={onCancel}>
       <label className={ui.label} htmlFor="hush-dialog-input">
         {label}
       </label>
@@ -135,7 +137,7 @@ export function ConfirmDialog({
   if (!open) return null;
 
   return (
-    <Dialog title={title} onClose={onCancel}>
+    <Dialog title={title} busy={busy} onClose={onCancel}>
       <p className={ui.modalMessage}>{message}</p>
       <div className={ui.modalActions}>
         <button

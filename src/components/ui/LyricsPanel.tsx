@@ -43,10 +43,20 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   const setNowPlayingOpen = usePlayer((state) => state.setNowPlayingOpen);
   const navigate = useNavigate();
 
-  const meta = useMemo(
-    () => (track && track.id === trackId ? lyricsMeta(track) : undefined),
-    [track, trackId],
-  );
+  const trackTitle = track?.id === trackId ? track.title : undefined;
+  const trackArtist = track?.id === trackId ? track.artist : undefined;
+  const trackAlbum = track?.id === trackId ? track.album : undefined;
+  const trackDuration = track?.id === trackId ? track.duration : undefined;
+
+  const meta = useMemo(() => {
+    if (trackTitle === undefined) return undefined;
+    return lyricsMeta({
+      title: trackTitle,
+      artist: trackArtist ?? "",
+      album: trackAlbum ?? "",
+      duration: trackDuration,
+    });
+  }, [trackTitle, trackArtist, trackAlbum, trackDuration]);
 
   const [reloadKey, setReloadKey] = useState(0);
   const [lyrics, setLyrics] = useState<Lyrics | null>(
@@ -85,8 +95,9 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
     api
       .getLyrics(trackId, meta)
       .then((value) => {
+        if (cancelled) return;
         rememberLyrics(trackId, value);
-        if (!cancelled) setLyrics(value);
+        setLyrics(value);
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(String(err));

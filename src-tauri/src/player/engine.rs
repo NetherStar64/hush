@@ -781,6 +781,7 @@ impl Engine {
         self.mutate(|snapshot| snapshot.status = PlaybackStatus::Paused);
         self.prevent_advance.store(false, Ordering::Relaxed);
         self.sleep_anchor = None;
+        self.fade_ramp = None;
         self.boundary_ticks = 0;
         self.emit_state();
         self.emit_position();
@@ -1246,6 +1247,7 @@ impl Engine {
                         format!("{detail} ({debug})")
                     };
                     self.fail(&text);
+                    break;
                 }
                 gst::MessageView::Warning(warning) => {
                     eprintln!("[hush] gstreamer warning: {}", warning.error());
@@ -1291,10 +1293,10 @@ impl Engine {
         if self.levels_enabled && name == LEVEL_ELEMENT_NAME && structure_name == "level" {
             let peak = read_level_array(structure, "peak")
                 .into_iter()
-                .fold(0.0_f64, f64::max);
+                .fold(f64::NEG_INFINITY, f64::max);
             let rms = read_level_array(structure, "rms")
                 .into_iter()
-                .fold(0.0_f64, f64::max);
+                .fold(f64::NEG_INFINITY, f64::max);
 
             self.last_levels = Some((db_to_amplitude(peak, true), db_to_amplitude(rms, false)));
             return;

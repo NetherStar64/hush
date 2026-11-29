@@ -51,6 +51,7 @@ function PlaylistBody({
 
   const handleMove = async (from: number, to: number) => {
     if (!editable || busy) return;
+    setBusy(true);
     const previous = songs;
     const next = [...songs];
     const [item] = next.splice(from, 1);
@@ -62,6 +63,8 @@ function PlaylistBody({
     } catch (err) {
       setSongs(previous);
       usePlayer.getState().reportError(String(err));
+    } finally {
+      setBusy(false);
     }
   };
 

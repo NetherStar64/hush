@@ -88,7 +88,13 @@ export const useUpdater = create<UpdaterStore>((set, get) => ({
     }
 
     const status = get().status;
-    if (status === "checking" || status === "downloading") return;
+    if (
+      status === "checking" ||
+      status === "downloading" ||
+      status === "installing"
+    ) {
+      return;
+    }
 
     set({ status: "checking", error: null });
 
@@ -96,6 +102,7 @@ export const useUpdater = create<UpdaterStore>((set, get) => ({
       const update = await check();
 
       if (!update) {
+        pending = null;
         set({
           status: "up-to-date",
           version: null,
@@ -106,8 +113,14 @@ export const useUpdater = create<UpdaterStore>((set, get) => ({
         return;
       }
 
-      const skipped = localStorage.getItem(SKIP_KEY);
+      let skipped: string | null = null;
+      try {
+        skipped = localStorage.getItem(SKIP_KEY);
+      } catch {
+        /* storage unavailable */
+      }
       if (!manual && skipped === update.version) {
+        pending = update;
         set({
           status: "idle",
           version: update.version,
