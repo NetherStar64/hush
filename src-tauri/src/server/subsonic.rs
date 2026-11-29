@@ -290,6 +290,18 @@ struct RandomSongs {
 }
 
 #[derive(Deserialize, Default)]
+struct SimilarSongs2Payload {
+    #[serde(default, rename = "similarSongs2")]
+    similar_songs2: RandomSongs,
+}
+
+#[derive(Deserialize, Default)]
+struct SimilarSongsPayload {
+    #[serde(default, rename = "similarSongs")]
+    similar_songs: RandomSongs,
+}
+
+#[derive(Deserialize, Default)]
 struct GenresPayload {
     #[serde(default)]
     genres: Genres,
@@ -533,6 +545,27 @@ impl MusicServer for SubsonicClient {
             .call::<RandomSongsPayload>("getRandomSongs", &[("size", size.to_string())])
             .await?;
         Ok(response.payload.random_songs.song)
+    }
+
+    async fn similar_songs(&self, id: &str, count: u32) -> Result<Vec<Song>> {
+        let params = [("id", id.to_string()), ("count", count.to_string())];
+        if let Ok(response) = self
+            .call::<SimilarSongs2Payload>("getSimilarSongs2", &params)
+            .await
+        {
+            if !response.payload.similar_songs2.song.is_empty() {
+                return Ok(response.payload.similar_songs2.song);
+            }
+        }
+        if let Ok(response) = self
+            .call::<SimilarSongsPayload>("getSimilarSongs", &params)
+            .await
+        {
+            if !response.payload.similar_songs.song.is_empty() {
+                return Ok(response.payload.similar_songs.song);
+            }
+        }
+        self.random_songs(count).await
     }
 
     async fn lyrics(&self, id: &str) -> Result<Lyrics> {

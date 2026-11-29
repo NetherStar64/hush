@@ -161,6 +161,7 @@ pub fn run() {
             commands::search,
             commands::get_starred,
             commands::get_random_songs,
+            commands::get_similar_songs,
             commands::get_lyrics,
             commands::get_local_lyrics,
             commands::list_local_lyrics,
