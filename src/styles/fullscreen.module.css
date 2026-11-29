@@ -369,3 +369,133 @@
   text-align: right;
   overflow-wrap: anywhere;
 }
+
+/* --- Ambient Lyrics Mode --- */
+
+.overlayAmbient {
+  background: #08080a;
+}
+
+.ambientBackdrop {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.ambientBackdropImg {
+  width: 100%;
+  height: 100%;
+  transform: scale(1.25);
+  filter: blur(72px) saturate(1.45) brightness(0.42);
+  opacity: 0.85;
+  transition: opacity 400ms ease;
+}
+
+.ambientBackdropScrim {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    ellipse at 30% 45%,
+    rgba(8, 8, 12, 0.25) 0%,
+    rgba(8, 8, 12, 0.78) 100%
+  );
+}
+
+.overlayAmbient .top {
+  position: relative;
+  z-index: 2;
+  background: transparent;
+}
+
+.ambientBody {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(280px, 380px) minmax(0, 1fr);
+  gap: 48px;
+  align-items: center;
+  padding: 20px 56px 40px;
+}
+
+.ambientLeft {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+
+.ambientArt {
+  width: min(290px, 34vh);
+  aspect-ratio: 1;
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.6);
+}
+
+.ambientMeta {
+  text-align: center;
+  max-width: 100%;
+}
+
+.ambientTitle {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.ambientArtist {
+  margin-top: 4px;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.ambientVisualizer {
+  width: 100%;
+  max-width: 260px;
+  height: 36px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 5px;
+}
+
+.ambientBar {
+  flex: 1;
+  height: 100%;
+  border-radius: 999px;
+  background: rgba(242, 242, 239, 0.75);
+  transform-origin: bottom center;
+  transform: scaleY(0.12);
+  will-change: transform;
+}
+
+.ambientControls {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ambientLyrics {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 1.35rem;
+}
+
+@media (max-width: 820px) {
+  .ambientBody {
+    grid-template-columns: 1fr;
+    gap: 24px;
+    padding: 16px 24px 28px;
+  }
+
+  .ambientArt {
+    width: 160px;
+  }
+}

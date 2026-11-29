@@ -1,6 +1,9 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ChevronDown,
   ListMusic,
+  Maximize2,
+  Minimize2,
   Pause,
   PictureInPicture2,
   Play,
@@ -9,9 +12,10 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Sparkles,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import {
@@ -21,6 +25,7 @@ import {
   formatTime,
   isExplicit,
 } from "../lib/format";
+import { getSpectrumBands, SPECTRUM_BANDS } from "../lib/spectrum";
 import type { FullscreenPanel, Settings, TrackInfo } from "../lib/types";
 import { usePlayer } from "../store/player";
 import { useSettings } from "../store/settings";
@@ -62,6 +67,31 @@ export function NowPlaying() {
   const settings = useSettings((state) => state.settings);
   const patchSettings = useSettings((state) => state.patch);
 
+  const [ambient, setAmbient] = useState(false);
+  const [osFullscreen, setOsFullscreen] = useState(false);
+
+  const toggleOsFullscreen = async () => {
+    const win = getCurrentWindow();
+    const next = !osFullscreen;
+    try {
+      await win.setFullscreen(next);
+      setOsFullscreen(next);
+    } catch {
+      /* ignore fullscreen errors */
+    }
+  };
+
+  useEffect(() => {
+    if (!open && osFullscreen) {
+      setOsFullscreen(false);
+      void getCurrentWindow()
+        .setFullscreen(false)
+        .catch(() => {});
+    }
+    if (!open && ambient) {
+      setAmbient(false);
+    }
+  }, [open, osFullscreen, ambient]);
 
   const sidebarOpen = settings?.fullscreenSidebarOpen ?? true;
   const panel = settings?.fullscreenSidebarPanel ?? "queue";
@@ -76,6 +106,10 @@ export function NowPlaying() {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      if (ambient) {
+        setAmbient(false);
+        return;
+      }
       const current = useSettings.getState().settings;
       if (current?.fullscreenSidebarOpen) {
         update({ fullscreenSidebarOpen: false });
@@ -86,7 +120,7 @@ export function NowPlaying() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, setOpen]);
+  }, [open, ambient, setOpen]);
 
   const info = useMemo(() => {
     if (!track) return [] as { label: string; value: string }[];
@@ -146,21 +180,61 @@ export function NowPlaying() {
   const playing = status === "playing";
   const hasTrack = Boolean(track);
   return (
-    <section className={fullscreen.overlay} aria-label="Now playing">
+    <section
+      className={`${fullscreen.overlay} ${ambient ? fullscreen.overlayAmbient : ""}`}
+      aria-label="Now playing"
+    >
+      {ambient ? (
+        <div className={fullscreen.ambientBackdrop} aria-hidden="true">
+          <Artwork
+            src={track?.coverUrl}
+            coverId={track?.coverArt}
+            size={300}
+            className={fullscreen.ambientBackdropImg}
+            eager
+          />
+          <div className={fullscreen.ambientBackdropScrim} />
+        </div>
+      ) : null}
+
       <div className={fullscreen.top} data-tauri-drag-region>
         <div className={fullscreen.topLabel} data-tauri-drag-region>
-          Now Playing
+          {ambient ? "Ambient Lyrics" : "Now Playing"}
         </div>
         <div className={fullscreen.topActions}>
           <button
             type="button"
-            className={`${fullscreen.ctrlBtn} ${sidebarOpen ? fullscreen.ctrlActive : ""}`}
-            onClick={() => update({ fullscreenSidebarOpen: !sidebarOpen })}
-            aria-label="Toggle sidebar"
-            aria-pressed={sidebarOpen}
+            className={`${fullscreen.ctrlBtn} ${ambient ? fullscreen.ctrlActive : ""}`}
+            onClick={() => setAmbient((prev) => !prev)}
+            aria-label="Ambient lyrics mode"
+            aria-pressed={ambient}
+            title="Ambient lyrics mode"
           >
-            <ListMusic size={17} />
+            <Sparkles size={16} />
           </button>
+
+          <button
+            type="button"
+            className={`${fullscreen.ctrlBtn} ${osFullscreen ? fullscreen.ctrlActive : ""}`}
+            onClick={() => void toggleOsFullscreen()}
+            aria-label={osFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+            aria-pressed={osFullscreen}
+            title={osFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+          >
+            {osFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+          </button>
+
+          {!ambient ? (
+            <button
+              type="button"
+              className={`${fullscreen.ctrlBtn} ${sidebarOpen ? fullscreen.ctrlActive : ""}`}
+              onClick={() => update({ fullscreenSidebarOpen: !sidebarOpen })}
+              aria-label="Toggle sidebar"
+              aria-pressed={sidebarOpen}
+            >
+              <ListMusic size={17} />
+            </button>
+          ) : null}
 
           <button
             type="button"
@@ -183,6 +257,87 @@ export function NowPlaying() {
         </div>
       </div>
 
+      {ambient ? (
+        <div className={fullscreen.ambientBody}>
+          <div className={fullscreen.ambientLeft}>
+            <div className={fullscreen.ambientArt}>
+              <Artwork
+                src={track?.coverUrl}
+                coverId={track?.coverArt}
+                size={600}
+                alt={track?.album ?? "Album art"}
+                eager
+              />
+            </div>
+
+            <div className={fullscreen.ambientMeta}>
+              <div className={fullscreen.titleRow}>
+                <span className={fullscreen.ambientTitle}>
+                  {track?.title ?? "Nothing playing"}
+                </span>
+                {isExplicit(track) ? <ExplicitBadge /> : null}
+              </div>
+              <div className={fullscreen.ambientArtist}>
+                {track?.artist ?? "—"}
+              </div>
+            </div>
+
+            <AmbientVisualizer playing={playing} />
+
+            <div className={fullscreen.ambientControls}>
+              <div className={fullscreen.controlRow}>
+                <button
+                  type="button"
+                  className={fullscreen.ctrlBtn}
+                  onClick={() => prev()}
+                  aria-label="Previous track"
+                  disabled={!hasTrack}
+                >
+                  <SkipBack size={20} fill="currentColor" strokeWidth={0} />
+                </button>
+                <button
+                  type="button"
+                  className={fullscreen.playBtn}
+                  onClick={() => toggle()}
+                  aria-label={playing ? "Pause" : "Play"}
+                  disabled={!hasTrack}
+                >
+                  {playing ? (
+                    <Pause size={18} fill="currentColor" strokeWidth={0} />
+                  ) : (
+                    <Play
+                      size={18}
+                      fill="currentColor"
+                      strokeWidth={0}
+                      style={{ marginLeft: 2 }}
+                    />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className={fullscreen.ctrlBtn}
+                  onClick={() => next()}
+                  aria-label="Next track"
+                  disabled={!hasTrack}
+                >
+                  <SkipForward size={20} fill="currentColor" strokeWidth={0} />
+                </button>
+              </div>
+              <FullscreenProgress track={track} hasTrack={hasTrack} />
+            </div>
+          </div>
+
+          <div className={fullscreen.ambientLyrics}>
+            {track ? (
+              <LyricsPanel trackId={track.id} />
+            ) : (
+              <div className={fullscreen.queueEmpty}>
+                Play a track to see synced lyrics.
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
       <div className={fullscreen.body}>
         <div className={fullscreen.stage}>
           <div className={fullscreen.artWrap}>
@@ -422,7 +577,58 @@ export function NowPlaying() {
           </aside>
         ) : null}
       </div>
+      )}
     </section>
+  );
+}
+
+const AMBIENT_BARS = 15;
+
+function AmbientVisualizer({ playing }: { playing: boolean }) {
+  const barRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  const smoothedRef = useRef<number[]>(new Array(AMBIENT_BARS).fill(0.12));
+
+  useEffect(() => {
+    let rafId = 0;
+    const step = () => {
+      const { bands, receivedAt } = getSpectrumBands();
+      const fresh = playing && performance.now() - receivedAt < 600;
+      const smoothed = smoothedRef.current;
+
+      for (let i = 0; i < AMBIENT_BARS; i++) {
+        let target = 0.1;
+        if (fresh && bands.length >= SPECTRUM_BANDS) {
+          const pos = (i / (AMBIENT_BARS - 1)) * (SPECTRUM_BANDS - 1);
+          const lo = Math.floor(pos);
+          const hi = Math.min(SPECTRUM_BANDS - 1, lo + 1);
+          const t = pos - lo;
+          const raw = (bands[lo] ?? 0) * (1 - t) + (bands[hi] ?? 0) * t;
+          target = Math.max(0.1, Math.min(1, 0.12 + raw * 0.88));
+        }
+        const prev = smoothed[i];
+        const next = prev + (target - prev) * (target > prev ? 0.35 : 0.14);
+        smoothed[i] = next;
+        const el = barRefs.current[i];
+        if (el) el.style.transform = `scaleY(${next.toFixed(3)})`;
+      }
+      rafId = requestAnimationFrame(step);
+    };
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [playing]);
+
+  return (
+    <div className={fullscreen.ambientVisualizer} aria-hidden="true">
+      {Array.from({ length: AMBIENT_BARS }, (_, i) => (
+        <span
+          key={i}
+          ref={(el) => {
+            barRefs.current[i] = el;
+          }}
+          className={fullscreen.ambientBar}
+        />
+      ))}
+    </div>
   );
 }
 
