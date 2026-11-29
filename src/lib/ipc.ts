@@ -9,6 +9,7 @@ import type {
   ArtistDetail,
   ArtistImageCacheInfo,
   ArtistImageInfo,
+  AudioDevice,
   GainEvent,
   Genre,
   ImportedLyrics,
@@ -146,6 +147,7 @@ export const api = {
   playerCancelSleep: () => invoke<void>("player_cancel_sleep"),
   playerSetReplayGain: (mode: ReplayGainMode) =>
     invoke<void>("player_set_replaygain", { mode }),
+  listAudioDevices: () => invoke<AudioDevice[]>("list_audio_devices"),
 
   getPlayerState: () => invoke<PlayerSnapshot>("get_player_state"),
   getCurrentTrack: () => invoke<TrackInfo | null>("get_current_track"),

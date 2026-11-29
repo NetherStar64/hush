@@ -111,6 +111,7 @@ pub fn run() {
                 settings.transition_mode,
                 settings.fade_seconds as f64,
                 settings.spectrum_boost,
+                settings.audio_device.clone(),
             );
 
             let session =
@@ -169,6 +170,7 @@ pub fn run() {
             commands::export_lyrics_file,
             commands::import_lyrics_file,
             commands::player_position_now,
+            commands::list_audio_devices,
             commands::get_genres,
             commands::get_songs,
             commands::search_albums,

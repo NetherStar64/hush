@@ -177,6 +177,12 @@ export interface ServerInfo {
   name?: string;
 }
 
+export interface AudioDevice {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+
 export interface Settings {
   serverUrl: string;
   username: string;
@@ -193,6 +199,7 @@ export interface Settings {
   transitionMode: TransitionMode;
   fadeSeconds: number;
   spectrumBoost: number;
+  audioDevice?: string | null;
   discordEnabled: boolean;
   discordClientId: string;
   discordDetails: string;
