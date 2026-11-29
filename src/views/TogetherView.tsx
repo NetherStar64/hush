@@ -15,7 +15,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import { Artwork } from "../components/ui/Artwork";
-import { JAM_EMOJIS } from "../components/ui/JamReactions";
+import { JamReactionBar } from "../components/ui/JamReactions";
 import { Loading } from "../components/ui/States";
 import { Switch } from "../components/ui/Switch";
 import { formatTime } from "../lib/format";
@@ -213,7 +213,6 @@ function ActiveSession({
   const isHost = session.role === "host";
   const setGuestQueue = useSession((state) => state.setGuestQueue);
   const transferHost = useSession((state) => state.transferHost);
-  const react = useSession((state) => state.react);
   const guestQueueEnabled = session.guestQueueEnabled !== false;
   const host = session.members.find((member) => member.id === session.hostId);
   const hostName = host?.name ?? (isHost ? session.name : "the host");
@@ -372,19 +371,7 @@ function ActiveSession({
             </div>
           )}
           <div className={styles.reactionsSection}>
-            <div className={styles.reactionBar}>
-              {JAM_EMOJIS.map((emoji) => (
-                <button
-                  key={emoji}
-                  type="button"
-                  className={styles.reactionBtn}
-                  onClick={() => void react(emoji)}
-                  aria-label={`React with ${emoji}`}
-                >
-                  {emoji}
-                </button>
-              ))}
-            </div>
+            <JamReactionBar />
           </div>
         </section>
       </div>
