@@ -488,17 +488,11 @@ mod windows_gstreamer {
     }
 }
 
-/// WebKitGTK's DMABUF renderer is a common source of scroll stutter on
-/// Wayland/Linux. Disable it by default, while still allowing users to opt
-/// back in via `WEBKIT_DISABLE_DMABUF_RENDERER=0`.
+/// Enable WebKitGTK's hardware-accelerated DMABUF renderer by default on Linux.
+/// Users on older NVIDIA/Wayland setups who hit compositing artefacts or
+/// stalled windows can opt into software paths via `HUSH_SOFTWARE_RENDERING=1`
+/// or `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
 fn configure_webkitgtk_rendering() {
-    #[cfg(target_os = "linux")]
-    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-    }
-
-    // `HUSH_SOFTWARE_RENDERING=1` goes further and disables the compositor
-    // too — useful as a heavier fallback on problematic NVIDIA setups.
     if std::env::var_os("HUSH_SOFTWARE_RENDERING").is_none() {
         return;
     }

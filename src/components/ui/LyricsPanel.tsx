@@ -151,6 +151,7 @@ export function LyricsPanel({
     const playing = status === "playing";
 
     let rafId = 0;
+    let lastPct = "";
     const tick = () => {
       const elapsedSec = playing
         ? posRef.current.position +
@@ -160,7 +161,11 @@ export function LyricsPanel({
         0,
         Math.min(100, ((elapsedSec * 1000 - lineStart) / span) * 100),
       );
-      el.style.setProperty("--lyric-progress", `${pct.toFixed(1)}%`);
+      const formatted = `${pct.toFixed(1)}%`;
+      if (formatted !== lastPct) {
+        lastPct = formatted;
+        el.style.setProperty("--lyric-progress", formatted);
+      }
       if (playing && pct < 100) {
         rafId = requestAnimationFrame(tick);
       }

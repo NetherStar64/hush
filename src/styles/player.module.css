@@ -777,7 +777,7 @@
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  filter: drop-shadow(0 0 22px rgba(255, 236, 204, 0.28));
+  text-shadow: 0 0 20px rgba(255, 236, 204, 0.22);
 }
 .interludeDots {
   display: inline-flex;

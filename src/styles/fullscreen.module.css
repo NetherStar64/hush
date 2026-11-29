@@ -382,23 +382,29 @@
   overflow: hidden;
   pointer-events: none;
   z-index: 0;
+  display: grid;
+  place-items: center;
 }
 
 .ambientBackdropImg {
-  width: 100%;
-  height: 100%;
-  transform: scale(1.38);
-  filter: blur(96px) saturate(1.75) brightness(0.5);
+  /* Render at 1/4 dimensions with 1/4 blur radius and scale up so the blur
+     pass runs on 1/16th as many pixels while staying visually identical. */
+  width: 25%;
+  height: 25%;
+  aspect-ratio: auto;
+  transform: scale(5.52);
+  filter: blur(24px) saturate(1.75) brightness(0.5);
   opacity: 0.9;
+  will-change: transform;
   animation: ambientDrift 28s ease-in-out infinite alternate;
 }
 
 @keyframes ambientDrift {
   0% {
-    transform: scale(1.36) translate3d(-2%, -1.5%, 0);
+    transform: scale(5.44) translate3d(-2%, -1.5%, 0);
   }
   100% {
-    transform: scale(1.44) translate3d(2%, 1.5%, 0);
+    transform: scale(5.76) translate3d(2%, 1.5%, 0);
   }
 }
 

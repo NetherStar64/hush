@@ -641,6 +641,28 @@ function AmbientVisualizer({ playing }: { playing: boolean }) {
     canvas.height = height * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+    const mainH = 42;
+    const reflectH = 11;
+    const baseline = mainH + 1;
+    const gap = 6;
+    const totalBarW = width - gap * (AMBIENT_BARS - 1);
+    const barW = totalBarW / AMBIENT_BARS;
+
+    // Cache gradients once per setup instead of allocating 2 per bar per frame.
+    const mainGrad = ctx.createLinearGradient(0, baseline, 0, 2);
+    mainGrad.addColorStop(0, "rgba(255, 228, 190, 0.2)");
+    mainGrad.addColorStop(0.55, "rgba(255, 245, 230, 0.65)");
+    mainGrad.addColorStop(1, "rgba(255, 253, 248, 0.94)");
+
+    const refGrad = ctx.createLinearGradient(
+      0,
+      baseline + 1,
+      0,
+      baseline + 1 + reflectH,
+    );
+    refGrad.addColorStop(0, "rgba(255, 240, 218, 0.14)");
+    refGrad.addColorStop(1, "rgba(255, 240, 218, 0)");
+
     let rafId = 0;
     const step = () => {
       const { bands, detailed, receivedAt } = getSpectrumBands();
@@ -653,13 +675,7 @@ function AmbientVisualizer({ playing }: { playing: boolean }) {
 
       ctx.clearRect(0, 0, width, height);
 
-      const mainH = 42;
-      const reflectH = 11;
-      const baseline = mainH + 1;
-      const gap = 6;
-      const totalBarW = width - gap * (AMBIENT_BARS - 1);
-      const barW = totalBarW / AMBIENT_BARS;
-
+      let settled = !playing;
       for (let i = 0; i < AMBIENT_BARS; i++) {
         let raw = 0;
         if (hasDetailed) {
@@ -680,6 +696,9 @@ function AmbientVisualizer({ playing }: { playing: boolean }) {
         const prev = smoothed[i];
         const next = prev + (target - prev) * (target > prev ? 0.38 : 0.14);
         smoothed[i] = next;
+        if (Math.abs(next - target) > 0.002) {
+          settled = false;
+        }
 
         const x = i * (barW + gap);
         const barH = Math.max(3, next * (mainH - 2));
@@ -687,32 +706,22 @@ function AmbientVisualizer({ playing }: { playing: boolean }) {
         const r = Math.min(barW / 2, barH / 2);
 
         // Smooth glowing bar
-        const grad = ctx.createLinearGradient(0, baseline, 0, y);
-        grad.addColorStop(0, "rgba(255, 228, 190, 0.2)");
-        grad.addColorStop(0.55, "rgba(255, 245, 230, 0.65)");
-        grad.addColorStop(1, "rgba(255, 253, 248, 0.94)");
-        ctx.fillStyle = grad;
+        ctx.fillStyle = mainGrad;
         ctx.beginPath();
         ctx.roundRect(x, y, barW, barH, [r, r, r * 0.4, r * 0.4]);
         ctx.fill();
 
         // Soft mirrored reflection
         const refBarH = Math.min(reflectH, barH * 0.28);
-        const refGrad = ctx.createLinearGradient(
-          0,
-          baseline + 1,
-          0,
-          baseline + 1 + refBarH,
-        );
-        refGrad.addColorStop(0, "rgba(255, 240, 218, 0.14)");
-        refGrad.addColorStop(1, "rgba(255, 240, 218, 0)");
         ctx.fillStyle = refGrad;
         ctx.beginPath();
         ctx.roundRect(x, baseline + 1.5, barW, refBarH, [r * 0.4, r * 0.4, r, r]);
         ctx.fill();
       }
 
-      rafId = requestAnimationFrame(step);
+      if (!settled) {
+        rafId = requestAnimationFrame(step);
+      }
     };
 
     rafId = requestAnimationFrame(step);
