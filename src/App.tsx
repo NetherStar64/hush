@@ -19,6 +19,7 @@ import type { RepeatMode } from "./lib/types";
 import { usePlayer } from "./store/player";
 import { useSession } from "./store/session";
 import { isConfigured, useSettings } from "./store/settings";
+import { useToast } from "./store/toast";
 import { useUpdater } from "./store/updater";
 import styles from "./styles/layout.module.css";
 import ui from "./styles/ui.module.css";
@@ -182,6 +183,33 @@ function useAppBootstrap() {
           .setWaveform(event.trackId, event.peaks, event.complete),
       spectrum: (event) => setSpectrumBands(event.bands),
       session: (snapshot) => useSession.getState().setSnapshot(snapshot),
+      sessionQueueAdd: (event) => {
+        if (event.applyToLocalQueue) {
+          const song = {
+            id: event.track.id,
+            title: event.track.title,
+            artist: event.track.artist || undefined,
+            album: event.track.album || undefined,
+            coverArt: event.track.coverArt ?? undefined,
+            duration: event.track.duration
+              ? Math.round(event.track.duration)
+              : undefined,
+          };
+          const player = usePlayer.getState();
+          if (event.playNext) player.playNext(song);
+          else player.addToQueue(song);
+        }
+        if (!event.isSelf) {
+          useToast
+            .getState()
+            .show(
+              `${event.fromName} ${event.playNext ? "queued next" : "added"} ${event.track.title}`,
+            );
+        }
+      },
+      sessionReaction: (event) => {
+        useSession.getState().addReaction(event.fromName, event.emoji);
+      },
       command: (command) => handleUiCommand(command.action, command.value),
       advanced: (event) => usePlayer.getState().onAdvanced(event.trackId),
     });

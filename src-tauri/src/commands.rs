@@ -619,6 +619,30 @@ pub fn session_get_state(state: State<'_, AppState>) -> crate::session::SessionS
 }
 
 #[tauri::command]
+pub fn session_queue_add(
+    state: State<'_, AppState>,
+    track: hush_session_protocol::SessionTrack,
+    play_next: Option<bool>,
+) {
+    state.session.queue_add(track, play_next.unwrap_or(false));
+}
+
+#[tauri::command]
+pub fn session_set_guest_queue(state: State<'_, AppState>, enabled: bool) {
+    state.session.set_guest_queue(enabled);
+}
+
+#[tauri::command]
+pub fn session_transfer_host(state: State<'_, AppState>, to: String) {
+    state.session.transfer_host(to);
+}
+
+#[tauri::command]
+pub fn session_react(state: State<'_, AppState>, emoji: String) {
+    state.session.react(emoji);
+}
+
+#[tauri::command]
 pub fn set_playback_modes(state: State<'_, AppState>, shuffle: bool, repeat: RepeatMode) {
     state.mpris.set_shuffle(shuffle);
     state.mpris.set_repeat(repeat);

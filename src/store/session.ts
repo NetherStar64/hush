@@ -1,25 +1,40 @@
 import { create } from "zustand";
 
 import { api } from "../lib/ipc";
-import type { SessionSnapshot } from "../lib/types";
+import type { SessionSnapshot, Song } from "../lib/types";
 import { usePlayer } from "./player";
+
+export interface JamReaction {
+  id: number;
+  fromName: string;
+  emoji: string;
+}
+
+let reactionSeq = 0;
 
 interface SessionStore {
   snapshot: SessionSnapshot | null;
   loading: boolean;
   error: string | null;
+  reactions: JamReaction[];
 
   load: () => Promise<void>;
   setSnapshot: (snapshot: SessionSnapshot) => void;
+  addReaction: (fromName: string, emoji: string) => void;
   create: () => Promise<void>;
   join: (code: string) => Promise<void>;
   leave: () => Promise<void>;
+  queueAdd: (song: Song, playNext?: boolean) => Promise<void>;
+  setGuestQueue: (enabled: boolean) => Promise<void>;
+  transferHost: (to: string) => Promise<void>;
+  react: (emoji: string) => Promise<void>;
 }
 
 export const useSession = create<SessionStore>((set) => ({
   snapshot: null,
   loading: false,
   error: null,
+  reactions: [],
 
   load: async () => {
     try {
@@ -39,6 +54,7 @@ export const useSession = create<SessionStore>((set) => ({
       }
       return {
         snapshot,
+        reactions: snapshot.role === "none" ? [] : state.reactions,
         loading:
           snapshot.role !== "none"
             ? false
@@ -48,6 +64,18 @@ export const useSession = create<SessionStore>((set) => ({
         error: snapshot.error ?? null,
       };
     }),
+
+  addReaction: (fromName, emoji) => {
+    const id = ++reactionSeq;
+    set((state) => ({
+      reactions: [...state.reactions.slice(-7), { id, fromName, emoji }],
+    }));
+    window.setTimeout(() => {
+      set((state) => ({
+        reactions: state.reactions.filter((item) => item.id !== id),
+      }));
+    }, 4500);
+  },
 
   create: async () => {
     set({ loading: true, error: null });
@@ -75,6 +103,32 @@ export const useSession = create<SessionStore>((set) => ({
       set({ loading: false, error: String(err) });
       return;
     }
-    set({ loading: false, error: null });
+    set({ loading: false, reactions: [] });
+  },
+
+  queueAdd: async (song, playNext = false) => {
+    await api.sessionQueueAdd(
+      {
+        id: song.id,
+        title: song.title,
+        artist: song.artist ?? "",
+        album: song.album ?? "",
+        coverArt: song.coverArt ?? null,
+        duration: song.duration ?? 0,
+      },
+      playNext,
+    );
+  },
+
+  setGuestQueue: async (enabled) => {
+    await api.sessionSetGuestQueue(enabled);
+  },
+
+  transferHost: async (to) => {
+    await api.sessionTransferHost(to);
+  },
+
+  react: async (emoji) => {
+    await api.sessionReact(emoji);
   },
 }));

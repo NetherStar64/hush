@@ -2,6 +2,7 @@ import {
   AlertCircle,
   Check,
   Copy,
+  Crown,
   Handshake,
   LogIn,
   LogOut,
@@ -15,6 +16,7 @@ import { Link, useSearchParams } from "react-router-dom";
 
 import { Artwork } from "../components/ui/Artwork";
 import { Loading } from "../components/ui/States";
+import { Switch } from "../components/ui/Switch";
 import { formatTime } from "../lib/format";
 import type {
   SessionMember,
@@ -25,8 +27,11 @@ import type {
 import { usePlayer } from "../store/player";
 import { useSession } from "../store/session";
 import { useSettings } from "../store/settings";
+import { useToast } from "../store/toast";
 import styles from "../styles/together.module.css";
 import ui from "../styles/ui.module.css";
+
+const JAM_EMOJIS = ["🔥", "❤️", "🙌", "😮", "😂", "🎵"];
 
 function syncLabel(sync: SyncStatus): string {
   switch (sync) {
@@ -67,13 +72,33 @@ function SyncBadge({
   );
 }
 
-function MemberRow({ member }: { member: SessionMember }) {
+function MemberRow({
+  member,
+  canTransfer,
+  onTransfer,
+}: {
+  member: SessionMember;
+  canTransfer: boolean;
+  onTransfer: (id: string, name: string) => void;
+}) {
   const initial = member.name.trim().charAt(0).toUpperCase() || "?";
   return (
     <div className={styles.member}>
       <div className={styles.avatar}>{initial}</div>
       <div className={styles.memberName}>{member.name}</div>
-      {member.isHost ? <span className={styles.hostTag}>Host</span> : null}
+      {member.isHost ? (
+        <span className={styles.hostTag}>Host</span>
+      ) : canTransfer ? (
+        <button
+          type="button"
+          className={styles.makeDjBtn}
+          onClick={() => onTransfer(member.id, member.name)}
+          title={`Hand off DJ control to ${member.name}`}
+        >
+          <Crown size={12} />
+          Make DJ
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -188,6 +213,11 @@ function ActiveSession({
   onLeave: () => void;
 }) {
   const isHost = session.role === "host";
+  const reactions = useSession((state) => state.reactions);
+  const setGuestQueue = useSession((state) => state.setGuestQueue);
+  const transferHost = useSession((state) => state.transferHost);
+  const react = useSession((state) => state.react);
+  const guestQueueEnabled = session.guestQueueEnabled !== false;
   const host = session.members.find((member) => member.id === session.hostId);
   const hostName = host?.name ?? (isHost ? session.name : "the host");
   const now = session.nowPlaying ?? null;
@@ -253,9 +283,45 @@ function ActiveSession({
           </div>
           <div className={styles.members}>
             {session.members.map((member) => (
-              <MemberRow key={member.id} member={member} />
+              <MemberRow
+                key={member.id}
+                member={member}
+                canTransfer={isHost && !member.isHost}
+                onTransfer={(id, name) => {
+                  void transferHost(id)
+                    .then(() =>
+                      useToast.getState().show(`Handed DJ control to ${name}`),
+                    )
+                    .catch((err: unknown) =>
+                      usePlayer.getState().reportError(String(err)),
+                    );
+                }}
+              />
             ))}
           </div>
+          {isHost ? (
+            <div className={styles.jamSettingRow}>
+              <div>
+                <div className={styles.jamSettingLabel}>
+                  Allow guests to add to queue
+                </div>
+                <div className={styles.jamSettingHint}>
+                  Friends can right-click any song to queue it into this Jam.
+                </div>
+              </div>
+              <Switch
+                checked={guestQueueEnabled}
+                onChange={(value) => void setGuestQueue(value)}
+                label="Allow guests to add to queue"
+              />
+            </div>
+          ) : (
+            <div className={styles.note}>
+              {guestQueueEnabled
+                ? "Right-click any song in your library to add it to this Jam's queue."
+                : "Guest queueing is paused by the host."}
+            </div>
+          )}
           <div className={styles.note}>
             Everyone streams from their own copy of the same Navidrome library.
           </div>
@@ -312,6 +378,33 @@ function ActiveSession({
               </div>
             </div>
           )}
+          <div className={styles.reactionsSection}>
+            <div className={styles.reactionBar}>
+              {JAM_EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  className={styles.reactionBtn}
+                  onClick={() => void react(emoji)}
+                  aria-label={`React with ${emoji}`}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+            {reactions.length ? (
+              <div className={styles.reactionFeed} aria-live="polite">
+                {reactions.map((item) => (
+                  <span key={item.id} className={styles.reactionPill}>
+                    <span>{item.emoji}</span>
+                    <span className={styles.reactionAuthor}>
+                      {item.fromName}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
         </section>
       </div>
     </>
