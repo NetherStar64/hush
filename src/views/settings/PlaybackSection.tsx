@@ -1,8 +1,15 @@
-import { Disc3 } from "lucide-react";
+import { Disc3, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 
 import { Slider } from "../../components/ui/Slider";
 import { Switch } from "../../components/ui/Switch";
-import type { ReplayGainMode, Settings, TransitionMode } from "../../lib/types";
+import { api } from "../../lib/ipc";
+import type {
+  AudioDevice,
+  ReplayGainMode,
+  Settings,
+  TransitionMode,
+} from "../../lib/types";
 import ui from "../../styles/ui.module.css";
 import styles from "../../styles/settings.module.css";
 
@@ -18,8 +25,71 @@ interface PlaybackSectionProps {
 }
 
 export function PlaybackSection({ form, update }: PlaybackSectionProps) {
+  const [devices, setDevices] = useState<AudioDevice[]>([]);
+  const [loadingDevices, setLoadingDevices] = useState(false);
+
+  const loadDevices = useCallback(async () => {
+    setLoadingDevices(true);
+    try {
+      const list = await api.listAudioDevices();
+      setDevices(list);
+    } catch {
+      /* ignore device enumeration failures */
+    } finally {
+      setLoadingDevices(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDevices();
+  }, [loadDevices]);
+
+  const currentDevice = form.audioDevice ?? "";
+  const missingSavedDevice =
+    currentDevice !== "" && !devices.some((d) => d.id === currentDevice);
+
   return (
     <div className={styles.stack}>
+      <div className={styles.field}>
+        <div className={styles.rowBetween}>
+          <div>
+            <div className={styles.rowLabel}>Audio output device</div>
+            <div className={styles.rowHint}>
+              Choose a specific output sink, or follow the OS default.
+            </div>
+          </div>
+          <button
+            type="button"
+            className={`${ui.button} ${ui.ghost}`}
+            onClick={() => void loadDevices()}
+            disabled={loadingDevices}
+            title="Refresh audio devices"
+          >
+            <RefreshCw size={14} />
+            Refresh
+          </button>
+        </div>
+        <select
+          className={ui.input}
+          aria-label="Audio output device"
+          value={currentDevice}
+          onChange={(event) =>
+            update({ audioDevice: event.target.value || null })
+          }
+        >
+          <option value="">System default</option>
+          {missingSavedDevice ? (
+            <option value={currentDevice}>{currentDevice} (disconnected)</option>
+          ) : null}
+          {devices.map((device) => (
+            <option key={device.id} value={device.id}>
+              {device.name}
+              {device.isDefault ? " (Default)" : ""}
+            </option>
+          ))}
+        </select>
+      </div>
+
       <div className={styles.replaygainRow}>
         <div>
           <div className={styles.rowLabel}>ReplayGain</div>

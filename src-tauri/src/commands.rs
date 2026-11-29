@@ -47,6 +47,9 @@ pub async fn update_settings(state: State<'_, AppState>, settings: Settings) -> 
     state
         .player
         .send(Command::SetSpectrumBoost(saved.spectrum_boost));
+    state
+        .player
+        .send(Command::SetAudioDevice(saved.audio_device.clone()));
     state.discord.configure(DiscordConfig::from(&saved));
     Ok(saved)
 }
@@ -284,6 +287,13 @@ pub async fn import_lyrics_file(path: String) -> Result<crate::lyrics::ImportedL
 pub async fn player_position_now(state: State<'_, AppState>) -> Result<f64> {
     let player = state.player.clone();
     tauri::async_runtime::spawn_blocking(move || player.position_now())
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))
+}
+
+#[tauri::command]
+pub async fn list_audio_devices() -> Result<Vec<crate::player::AudioDevice>> {
+    tauri::async_runtime::spawn_blocking(crate::player::list_audio_devices)
         .await
         .map_err(|err| HushError::Other(err.to_string()))
 }

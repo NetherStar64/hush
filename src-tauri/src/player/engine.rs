@@ -176,6 +176,7 @@ struct Engine {
     transition_mode: TransitionMode,
     fade_seconds: f64,
     spectrum_boost: f64,
+    audio_device: Option<String>,
     fade_level: f64,
     fade_ramp: Option<FadeRamp>,
     sleep_anchor: Option<f64>,
@@ -209,6 +210,7 @@ pub fn run(
     transition_mode: TransitionMode,
     fade_seconds: f64,
     spectrum_boost: f64,
+    audio_device: Option<String>,
 ) {
     if gst::init().is_err() {
         emit_error(
@@ -217,6 +219,8 @@ pub fn run(
         );
         return;
     }
+
+    let audio_device = normalize_audio_device(audio_device);
 
     let mut engine = Engine {
         app,
@@ -246,6 +250,7 @@ pub fn run(
         transition_mode,
         fade_seconds: fade_seconds.clamp(1.0, 8.0),
         spectrum_boost: spectrum_boost.clamp(0.0, SPECTRUM_MAX_BOOST_DB),
+        audio_device,
         fade_level: 1.0,
         fade_ramp: None,
         sleep_anchor: None,
@@ -345,6 +350,7 @@ impl Engine {
             Command::SetSpectrumBoost(db) => {
                 self.spectrum_boost = db.clamp(0.0, SPECTRUM_MAX_BOOST_DB);
             }
+            Command::SetAudioDevice(device) => self.set_audio_device(device),
             Command::Preload { url, track } => self.preload(url, track),
             Command::ClearPreload => self.clear_preload(),
             Command::SetLevelsEnabled(enabled) => {
@@ -483,6 +489,19 @@ impl Engine {
             .build()
             .map_err(|err| element_error("fakesink", err))?;
         playbin.set_property("video-sink", &video_sink);
+
+        if let Some(ref device_id) = self.audio_device {
+            match create_audio_sink_for_device(device_id) {
+                Some(sink) => {
+                    playbin.set_property("audio-sink", &sink);
+                }
+                None => {
+                    eprintln!(
+                        "[hush] audio output device '{device_id}' not found; falling back to system default"
+                    );
+                }
+            }
+        }
 
         // Audio chain:
         //   tee ─┬─ rgvolume? → fade → volume → level?
@@ -975,6 +994,28 @@ impl Engine {
 
         self.last_gain = None;
         self.emit_state();
+    }
+
+    fn set_audio_device(&mut self, device: Option<String>) {
+        let normalized = normalize_audio_device(device);
+        if normalized == self.audio_device {
+            return;
+        }
+        self.audio_device = normalized;
+        if let Some(uri) = self.uri.clone() {
+            let snapshot = self.snap();
+            self.awaiting_advance = None;
+            self.awaiting_wrap_hits = 0;
+            self.fade_ramp = None;
+            self.teardown();
+            match self.build(&uri) {
+                Ok(()) => {
+                    let play = snapshot.status == PlaybackStatus::Playing;
+                    self.start_playback(snapshot.position, play);
+                }
+                Err(err) => self.fail(&err),
+            }
+        }
     }
 
     // ----- fades / boundaries ----------------------------------------------
@@ -1563,6 +1604,89 @@ impl Engine {
 
 /// Locate the concrete audio sink (the element whose clock represents the
 /// device). Wrapper bins such as `autoaudiosink` are only used as a fallback.
+fn normalize_audio_device(device: Option<String>) -> Option<String> {
+    device
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn device_stable_id(device: &gst::Device) -> String {
+    if let Some(props) = device.properties() {
+        for key in ["node.name", "device.id", "device.strid", "device.name", "api.alsa.path"] {
+            if let Ok(value) = props.get::<String>(key) {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+    }
+    device.display_name().to_string()
+}
+
+fn device_is_default(device: &gst::Device) -> bool {
+    device
+        .properties()
+        .and_then(|props| props.get::<bool>("is-default").ok())
+        .unwrap_or(false)
+}
+
+/// Enumerate available audio output sinks via GStreamer's `DeviceMonitor`.
+pub fn list_audio_devices() -> Vec<super::AudioDevice> {
+    if gst::init().is_err() {
+        return Vec::new();
+    }
+    let monitor = gst::DeviceMonitor::new();
+    monitor.add_filter(Some("Audio/Sink"), None);
+    if monitor.start().is_err() {
+        return Vec::new();
+    }
+    let raw = monitor.devices();
+    monitor.stop();
+
+    let mut seen = std::collections::HashSet::new();
+    let mut devices = Vec::new();
+    for device in raw {
+        let id = device_stable_id(&device);
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let name = device.display_name().to_string();
+        let is_default = device_is_default(&device);
+        devices.push(super::AudioDevice {
+            id,
+            name,
+            is_default,
+        });
+    }
+
+    devices.sort_by(|a, b| {
+        b.is_default
+            .cmp(&a.is_default)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    devices
+}
+
+fn create_audio_sink_for_device(device_id: &str) -> Option<gst::Element> {
+    let monitor = gst::DeviceMonitor::new();
+    monitor.add_filter(Some("Audio/Sink"), None);
+    if monitor.start().is_err() {
+        return None;
+    }
+    let raw = monitor.devices();
+    monitor.stop();
+
+    let found = raw
+        .iter()
+        .find(|device| device_stable_id(device) == device_id)
+        .or_else(|| {
+            raw.iter()
+                .find(|device| device.display_name().as_str() == device_id)
+        })?;
+    found.create_element(None).ok()
+}
+
 fn find_audio_sink(pipeline: &gst::Pipeline) -> Option<gst::Element> {
     let mut fallback = None;
     let mut iter = pipeline.iterate_recurse();

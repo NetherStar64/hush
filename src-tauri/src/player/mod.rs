@@ -75,6 +75,16 @@ pub struct PlayerSnapshot {
     pub track: Option<TrackInfo>,
 }
 
+pub use engine::list_audio_devices;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDevice {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
 pub enum Command {
     Load {
         url: String,
@@ -92,6 +102,7 @@ pub enum Command {
     SetReplayGain(ReplayGainMode),
     SetPreamp(f64),
     SetSpectrumBoost(f64),
+    SetAudioDevice(Option<String>),
     Preload {
         url: String,
         track: TrackInfo,
@@ -157,6 +168,7 @@ impl PlayerHandle {
         transition_mode: TransitionMode,
         fade_seconds: f64,
         spectrum_boost: f64,
+        audio_device: Option<String>,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let snapshot = Arc::new(Mutex::new(PlayerSnapshot {
@@ -184,6 +196,7 @@ impl PlayerHandle {
                     transition_mode,
                     fade_seconds,
                     spectrum_boost,
+                    audio_device,
                 );
             });
 
