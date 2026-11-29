@@ -212,19 +212,24 @@ fn pick_best(records: Vec<Record>, meta: &LyricsMeta) -> Option<Lyrics> {
             if !target_album.is_empty() && normalize(&record.album_name) == target_album {
                 score += 1;
             }
-            let delta = record
-                .duration
-                .filter(|value| *value > 0.0)
-                .map(|value| (value - target_duration).abs())
-                .unwrap_or(f64::MAX);
-            score += if delta <= 3.0 {
-                6
-            } else if delta <= 8.0 {
-                3
-            } else if delta <= 20.0 {
-                1
+            let delta = if target_duration > 0.0 {
+                let d = record
+                    .duration
+                    .filter(|value| *value > 0.0)
+                    .map(|value| (value - target_duration).abs())
+                    .unwrap_or(f64::MAX);
+                score += if d <= 3.0 {
+                    6
+                } else if d <= 8.0 {
+                    3
+                } else if d <= 20.0 {
+                    1
+                } else {
+                    -3
+                };
+                d
             } else {
-                -3
+                0.0
             };
             (score, delta, record)
         })

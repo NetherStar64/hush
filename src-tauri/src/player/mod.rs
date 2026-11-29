@@ -80,6 +80,7 @@ pub enum Command {
         url: String,
         track: TrackInfo,
         start_position: f64,
+        play: bool,
     },
     Play,
     Pause,

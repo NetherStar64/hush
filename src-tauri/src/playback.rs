@@ -10,8 +10,19 @@ pub fn load_track(
     player: &PlayerHandle,
     settings: &Settings,
     http: &reqwest::Client,
+    track: TrackInfo,
+    start_position: f64,
+) -> Result<()> {
+    load_track_with_play(player, settings, http, track, start_position, true)
+}
+
+pub fn load_track_with_play(
+    player: &PlayerHandle,
+    settings: &Settings,
+    http: &reqwest::Client,
     mut track: TrackInfo,
     start_position: f64,
+    play: bool,
 ) -> Result<()> {
     let client = server::build(settings, http.clone())?;
     let url = client.stream_url(&track.id);
@@ -30,6 +41,7 @@ pub fn load_track(
         url,
         track,
         start_position,
+        play,
     });
     Ok(())
 }

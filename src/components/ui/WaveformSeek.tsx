@@ -238,6 +238,7 @@ export function WaveformSeek({
     setDragging(false);
     const next = draft ?? value;
     setDraft(null);
+    setHover(null);
     onCommit?.(next);
   };
 
