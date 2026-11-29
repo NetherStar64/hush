@@ -43,6 +43,7 @@ export function LyricsPanel({
 }: LyricsPanelProps) {
   const position = usePlayer((state) => state.position);
   const duration = usePlayer((state) => state.duration);
+  const status = usePlayer((state) => state.status);
   const track = usePlayer((state) => state.track);
   const seek = usePlayer((state) => state.seek);
   const setNowPlayingOpen = usePlayer((state) => state.setNowPlayingOpen);
@@ -132,6 +133,42 @@ export function LyricsPanel({
     return index;
   }, [lines, position]);
 
+  const posRef = useRef({ position, at: performance.now() });
+  useEffect(() => {
+    posRef.current = { position, at: performance.now() };
+  }, [position]);
+
+  // Smooth 60fps karaoke progress sweep on the active lyric line in Ambient mode.
+  useEffect(() => {
+    if (!ambient || activeIndex < 0) return;
+    const el = activeRef.current;
+    if (!el) return;
+    const lineStart = lines[activeIndex].startMs;
+    const nextStart =
+      lines[activeIndex + 1]?.startMs ??
+      (duration > 0 ? duration * 1000 : lineStart + 4000);
+    const span = Math.max(400, nextStart - lineStart);
+    const playing = status === "playing";
+
+    let rafId = 0;
+    const tick = () => {
+      const elapsedSec = playing
+        ? posRef.current.position +
+          Math.min(0.6, (performance.now() - posRef.current.at) / 1000)
+        : posRef.current.position;
+      const pct = Math.max(
+        0,
+        Math.min(100, ((elapsedSec * 1000 - lineStart) / span) * 100),
+      );
+      el.style.setProperty("--lyric-progress", `${pct.toFixed(1)}%`);
+      if (playing && pct < 100) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+    tick();
+    return () => cancelAnimationFrame(rafId);
+  }, [ambient, activeIndex, lines, duration, status]);
+
   useEffect(() => {
     const scroller = scrollerRef.current;
     const active = activeRef.current;
@@ -152,19 +189,44 @@ export function LyricsPanel({
     body = (
       <div className={`${styles.lyricsScroll} ${className}`} ref={scrollerRef}>
         <div className={styles.lyricsLines}>
-          {lines.map((line, index) => (
-            <button
-              key={`${line.startMs}-${index}`}
-              ref={index === activeIndex ? activeRef : undefined}
-              type="button"
-              className={`${styles.lyricLine} ${
-                index === activeIndex ? styles.lyricLineActive : ""
-              } ${index < activeIndex ? styles.lyricLinePast : ""}`}
-              onClick={() => seek(line.startMs / 1000)}
-            >
-              {line.text || "…"}
-            </button>
-          ))}
+          {lines.map((line, index) => {
+            const isActive = index === activeIndex;
+            const isPast = index < activeIndex;
+            const dist = activeIndex < 0 ? 1 : Math.abs(index - activeIndex);
+            const distAttr =
+              dist === 0 ? "0" : dist === 1 ? "1" : dist === 2 ? "2" : "far";
+            const trimmed = line.text.trim();
+            const isInterlude = !trimmed || trimmed === "…" || trimmed === "...";
+            return (
+              <button
+                key={`${line.startMs}-${index}`}
+                ref={isActive ? activeRef : undefined}
+                type="button"
+                data-dist={ambient ? distAttr : undefined}
+                className={`${styles.lyricLine} ${
+                  isActive ? styles.lyricLineActive : ""
+                } ${isPast ? styles.lyricLinePast : ""}`}
+                onClick={() => seek(line.startMs / 1000)}
+              >
+                {ambient && isInterlude ? (
+                  <span
+                    className={`${styles.interludeDots} ${isActive ? styles.interludeDotsActive : ""}`}
+                    aria-label="Instrumental"
+                  >
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                ) : ambient && isActive ? (
+                  <span className={styles.lyricKaraokeText}>
+                    {line.text || "…"}
+                  </span>
+                ) : (
+                  line.text || "…"
+                )}
+              </button>
+            );
+          })}
         </div>
       </div>
     );

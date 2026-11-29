@@ -282,6 +282,7 @@ export interface WaveformEvent {
 
 export interface SpectrumEvent {
   bands: number[];
+  detailed?: number[];
 }
 
 export interface AdvancedEvent {

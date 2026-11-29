@@ -182,7 +182,7 @@ function useAppBootstrap() {
         usePlayer
           .getState()
           .setWaveform(event.trackId, event.peaks, event.complete),
-      spectrum: (event) => setSpectrumBands(event.bands),
+      spectrum: (event) => setSpectrumBands(event.bands, event.detailed),
       session: (snapshot) => useSession.getState().setSnapshot(snapshot),
       sessionQueueAdd: (event) => {
         if (event.applyToLocalQueue) {

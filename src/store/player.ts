@@ -164,6 +164,7 @@ interface PlayerStore {
 
   error: string | null;
   nowPlayingOpen: boolean;
+  ambientOpen: boolean;
   queueOpen: boolean;
   miniOpen: boolean;
   sleepTimerEndsAt: number | null;
@@ -212,6 +213,7 @@ interface PlayerStore {
   clearQueue: () => void;
 
   setNowPlayingOpen: (open: boolean) => void;
+  setAmbientOpen: (open: boolean) => void;
   setQueueOpen: (open: boolean) => void;
   toggleMini: () => Promise<void>;
   setSleepTimer: (minutes: number | null) => void;
@@ -291,6 +293,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
     error: null,
     nowPlayingOpen: false,
+    ambientOpen: false,
     queueOpen: false,
     miniOpen: false,
     sleepTimerEndsAt: null,
@@ -914,7 +917,17 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     },
 
     setNowPlayingOpen: (open) =>
-      set(open ? { nowPlayingOpen: true, queueOpen: false } : { nowPlayingOpen: false }),
+      set(
+        open
+          ? { nowPlayingOpen: true, queueOpen: false }
+          : { nowPlayingOpen: false, ambientOpen: false },
+      ),
+    setAmbientOpen: (open) =>
+      set(
+        open
+          ? { nowPlayingOpen: true, ambientOpen: true, queueOpen: false }
+          : { ambientOpen: false },
+      ),
     setQueueOpen: (open) => set({ queueOpen: open }),
 
     toggleMini: async () => {
