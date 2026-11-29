@@ -117,6 +117,24 @@ fn element_error(name: &str, err: impl std::fmt::Display) -> String {
     )
 }
 
+fn make_leaky_branch_queue() -> Result<gst::Element, String> {
+    gst::ElementFactory::make("queue")
+        .property("max-size-time", 3_000_000_000u64)
+        .property("max-size-buffers", 0u32)
+        .property("max-size-bytes", 0u32)
+        .property_from_str("leaky", "downstream")
+        .build()
+        .map_err(|err| element_error("queue", err))
+}
+
+fn make_branch_fakesink() -> Result<gst::Element, String> {
+    gst::ElementFactory::make("fakesink")
+        .property("sync", false)
+        .property("async", true)
+        .build()
+        .map_err(|err| element_error("fakesink", err))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FadeGoal {
     /// Fade out, then pause (sleep timer / manual fade-out).
@@ -581,6 +599,11 @@ impl Engine {
         tee_src.link(&chain_sink).map_err(|e| e.to_string())?;
 
         // Playthrough probe branch (silent, unthrottled).
+        // Both tee side-branches use a leaky queue and `async=true` (the
+        // default) on their fakesink: `async=false` makes the audio-filter bin
+        // return `NO_PREROLL`, which in GStreamer 1.20 (Ubuntu 22.04 AppImage)
+        // clobbers `pulsesink`'s `ASYNC` state change and drops `async-done`.
+        let tap_queue = make_leaky_branch_queue()?;
         let tap_convert = gst::ElementFactory::make("audioconvert")
             .build()
             .map_err(|err| element_error("audioconvert", err))?;
@@ -596,24 +619,20 @@ impl Engine {
             .property("caps", tap_caps)
             .build()
             .map_err(|err| element_error("capsfilter", err))?;
-        let tap_sink = gst::ElementFactory::make("fakesink")
-            .property("sync", false)
-            .property("async", false)
-            .build()
-            .map_err(|err| element_error("fakesink", err))?;
-        for element in [&tap_convert, &tap_resample, &tap_filter, &tap_sink] {
+        let tap_sink = make_branch_fakesink()?;
+        for element in [&tap_queue, &tap_convert, &tap_resample, &tap_filter, &tap_sink] {
             chain.add(element).map_err(|e| e.to_string())?;
         }
-        gst::Element::link_many([&tap_convert, &tap_resample, &tap_filter, &tap_sink])
+        gst::Element::link_many([&tap_queue, &tap_convert, &tap_resample, &tap_filter, &tap_sink])
             .map_err(|e| e.to_string())?;
 
         let Some(tap_src) = tee.request_pad_simple("src_%u") else {
             return Err("tee has no second request pad".to_string());
         };
-        let tap_convert_sink = tap_convert
+        let tap_queue_sink = tap_queue
             .static_pad("sink")
-            .ok_or_else(|| "audioconvert has no sink pad".to_string())?;
-        tap_src.link(&tap_convert_sink).map_err(|e| e.to_string())?;
+            .ok_or_else(|| "queue has no sink pad".to_string())?;
+        tap_src.link(&tap_queue_sink).map_err(|e| e.to_string())?;
 
         let waveforms = self.waveforms.clone();
         if let Some(pad) = tap_filter.static_pad("src") {
@@ -642,13 +661,7 @@ impl Engine {
             // branch analyzes samples up to the sink's latency early. A queue
             // lets the tee keep the sink fed, while the clock-synced identity
             // releases buffers when they are actually due to be heard.
-            let spec_queue = gst::ElementFactory::make("queue")
-                .property("max-size-time", 3_000_000_000u64)
-                .property("max-size-buffers", 0u32)
-                .property("max-size-bytes", 0u32)
-                .property_from_str("leaky", "downstream")
-                .build()
-                .map_err(|err| element_error("queue", err))?;
+            let spec_queue = make_leaky_branch_queue()?;
             let spec_convert = gst::ElementFactory::make("audioconvert")
                 .build()
                 .map_err(|err| element_error("audioconvert", err))?;
@@ -657,11 +670,7 @@ impl Engine {
                 .property("silent", true)
                 .build()
                 .map_err(|err| element_error("identity", err))?;
-            let spec_sink = gst::ElementFactory::make("fakesink")
-                .property("sync", false)
-                .property("async", false)
-                .build()
-                .map_err(|err| element_error("fakesink", err))?;
+            let spec_sink = make_branch_fakesink()?;
             for element in [
                 &spec_queue,
                 &spec_convert,
