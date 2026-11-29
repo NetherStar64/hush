@@ -43,6 +43,9 @@ function errorText(err: unknown): string {
   return String(err);
 }
 
+let patchQueue: Promise<unknown> = Promise.resolve();
+let connectionCheckId = 0;
+
 export const useSettings = create<SettingsStore>((set, get) => ({
   settings: null,
   loaded: false,
@@ -78,15 +81,20 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     return saved;
   },
 
-  patch: async (patch) => {
-    const current = get().settings;
-    if (!current) throw new Error("Settings not loaded");
-    const saved = await api.updateSettings({ ...current, ...patch });
-    set({
-      settings: saved,
-      serverName: saved.serverName || hostName(saved.serverUrl),
-    });
-    return saved;
+  patch: (patch) => {
+    const run = async (): Promise<Settings> => {
+      const current = get().settings;
+      if (!current) throw new Error("Settings not loaded");
+      const saved = await api.updateSettings({ ...current, ...patch });
+      set({
+        settings: saved,
+        serverName: saved.serverName || hostName(saved.serverUrl),
+      });
+      return saved;
+    };
+    const next = patchQueue.then(run, run);
+    patchQueue = next.catch(() => {});
+    return next;
   },
 
   test: (settings) => api.testConnection(settings),
@@ -94,9 +102,11 @@ export const useSettings = create<SettingsStore>((set, get) => ({
   checkConnection: async () => {
     const settings = get().settings;
     if (!settings || !isConfigured(settings)) return;
+    const reqId = ++connectionCheckId;
     set({ connection: "checking", connectionError: null });
     try {
       const info = await api.testConnection(settings);
+      if (reqId !== connectionCheckId) return;
       set({
         connection: "ok",
         connectionError: null,
@@ -106,6 +116,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
           hostName(settings.serverUrl),
       });
     } catch (err) {
+      if (reqId !== connectionCheckId) return;
       set({ connection: "error", connectionError: errorText(err) });
     }
   },

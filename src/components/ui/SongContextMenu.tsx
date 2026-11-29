@@ -43,10 +43,13 @@ export function SongContextMenu() {
   const [loadingPlaylists, setLoadingPlaylists] = useState(false);
   const [promptOpen, setPromptOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const playlistsReqRef = useRef(0);
 
   useEffect(() => {
+    playlistsReqRef.current += 1;
     setView("main");
     setPlaylists(null);
+    setLoadingPlaylists(false);
     setPromptOpen(false);
     setBusy(false);
   }, [song?.id]);
@@ -72,12 +75,19 @@ export function SongContextMenu() {
   const openPlaylists = () => {
     setView("playlists");
     if (playlists === null && !loadingPlaylists) {
+      const reqId = ++playlistsReqRef.current;
       setLoadingPlaylists(true);
       api
         .getPlaylists()
-        .then((list) => setPlaylists(list))
-        .catch(() => setPlaylists([]))
-        .finally(() => setLoadingPlaylists(false));
+        .then((list) => {
+          if (playlistsReqRef.current === reqId) setPlaylists(list);
+        })
+        .catch(() => {
+          if (playlistsReqRef.current === reqId) setPlaylists([]);
+        })
+        .finally(() => {
+          if (playlistsReqRef.current === reqId) setLoadingPlaylists(false);
+        });
     }
   };
 

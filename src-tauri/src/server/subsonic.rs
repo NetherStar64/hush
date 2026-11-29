@@ -30,7 +30,8 @@ impl SubsonicClient {
         if raw.is_empty() {
             return Err(HushError::NotConfigured);
         }
-        if !raw.starts_with("http://") && !raw.starts_with("https://") {
+        let lower = raw.to_ascii_lowercase();
+        if !lower.starts_with("http://") && !lower.starts_with("https://") {
             raw = format!("https://{raw}");
         }
         let base = Url::parse(&raw)?;
@@ -53,8 +54,17 @@ impl SubsonicClient {
     }
 
     fn endpoint(&self, method: &str, extra: &[(&str, String)]) -> Result<Url> {
-        let base = self.base.as_str().trim_end_matches('/');
-        let mut url = Url::parse(&format!("{base}/rest/{method}"))?;
+        let mut url = self.base.clone();
+        url.set_query(None);
+        url.set_fragment(None);
+        {
+            let mut segments = url
+                .path_segments_mut()
+                .map_err(|_| HushError::Other("Server URL cannot be a base URL.".into()))?;
+            segments.pop_if_empty();
+            segments.push("rest");
+            segments.push(method);
+        }
         {
             let mut query = url.query_pairs_mut();
             query.append_pair("u", &self.username);

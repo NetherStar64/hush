@@ -154,6 +154,7 @@ export function LyricsEditorView() {
   const [undoCount, setUndoCount] = useState(0);
 
   const undoStack = useRef<EditableLine[][]>([]);
+  const focusUndoPendingRef = useRef<string | null>(null);
   const linesRef = useRef(lines);
   linesRef.current = lines;
 
@@ -301,7 +302,13 @@ export function LyricsEditorView() {
         return;
       }
 
-      const seconds = await api.playerPositionNow();
+      let seconds: number;
+      try {
+        seconds = await api.playerPositionNow();
+      } catch (err) {
+        toast(err instanceof Error ? err.message : String(err));
+        return;
+      }
       const startMs = Math.max(0, Math.round(seconds * 1000));
       const current = linesRef.current;
       const index = current.findIndex((line) => line.id === lineId);
@@ -868,11 +875,15 @@ export function LyricsEditorView() {
                 spellCheck={false}
                 onFocus={() => {
                   setSelectedId(line.id);
-                  pushUndo();
+                  focusUndoPendingRef.current = line.id;
                 }}
-                onChange={(event) =>
-                  updateLine(line.id, { text: event.target.value })
-                }
+                onChange={(event) => {
+                  if (focusUndoPendingRef.current === line.id) {
+                    pushUndo();
+                    focusUndoPendingRef.current = null;
+                  }
+                  updateLine(line.id, { text: event.target.value });
+                }}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
                     event.preventDefault();

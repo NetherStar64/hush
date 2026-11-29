@@ -480,22 +480,28 @@ impl Controller {
             };
 
             let settings = self.config.get();
-            if let Err(err) =
-                crate::playback::load_track(&self.player, &settings, &self.http, info, 0.0)
-            {
+            let target_pos = if state.playing && state.position > 0.5 {
+                state.position + 0.5
+            } else {
+                state.position.max(0.0)
+            };
+            if let Err(err) = crate::playback::load_track_with_play(
+                &self.player,
+                &settings,
+                &self.http,
+                info,
+                target_pos,
+                state.playing,
+            ) {
                 self.error = Some(err.to_string());
                 self.loading_track = None;
                 self.publish();
                 return;
             }
 
-            if state.position > 0.5 {
-                self.player.send(Command::Seek(state.position + 0.5));
+            if target_pos > 0.5 {
                 self.last_seek_at = Instant::now();
                 self.settle_until = Instant::now() + Duration::from_secs(2);
-            }
-            if !state.playing {
-                self.player.send(Command::Pause);
             }
             return;
         }
@@ -508,6 +514,11 @@ impl Controller {
 
         if state.playing {
             self.correct_drift(state, &local);
+        } else if (local.position - state.position).abs() > 0.75
+            && self.last_seek_at.elapsed() >= Duration::from_millis(500)
+        {
+            self.player.send(Command::Seek(state.position.max(0.0)));
+            self.last_seek_at = Instant::now();
         }
     }
 

@@ -323,7 +323,8 @@ impl Engine {
                 url,
                 track,
                 start_position,
-            } => self.load(url, track, start_position),
+                play,
+            } => self.load(url, track, start_position, play),
             Command::Play => self.play(),
             Command::Pause => self.pause(),
             Command::Stop => self.stop(),
@@ -383,7 +384,7 @@ impl Engine {
         }
     }
 
-    fn load(&mut self, url: String, track: TrackInfo, start_position: f64) {
+    fn load(&mut self, url: String, track: TrackInfo, start_position: f64, play: bool) {
         self.uri = Some(url.clone());
         self.awaiting_advance = None;
         self.awaiting_wrap_hits = 0;
@@ -404,7 +405,11 @@ impl Engine {
             snapshot.track = Some(track.clone());
             snapshot.position = start;
             snapshot.duration = duration;
-            snapshot.status = PlaybackStatus::Playing;
+            snapshot.status = if play {
+                PlaybackStatus::Playing
+            } else {
+                PlaybackStatus::Paused
+            };
             snapshot.buffering = true;
         });
         self.settle_until = Some(Instant::now() + POSITION_SETTLE);
@@ -419,7 +424,7 @@ impl Engine {
         }
 
         match self.build(&url) {
-            Ok(()) => self.start_playback(start, true),
+            Ok(()) => self.start_playback(start, play),
             Err(err) => {
                 self.fail(&err);
                 return;
@@ -1253,7 +1258,16 @@ impl Engine {
                         self.emit_state();
                     }
                 }
-                gst::MessageView::DurationChanged(_) | gst::MessageView::AsyncDone(_) => {
+                gst::MessageView::DurationChanged(_) => {
+                    self.refresh_duration();
+                }
+                gst::MessageView::AsyncDone(_) => {
+                    if self.audio_sink_el.is_none() {
+                        self.resolve_audio_sink();
+                    }
+                    if self.sink_volume_el.is_none() {
+                        self.resolve_sink_volume();
+                    }
                     self.refresh_duration();
                 }
                 gst::MessageView::Element(element) => {
@@ -1565,7 +1579,8 @@ fn find_audio_sink(pipeline: &gst::Pipeline) -> Option<gst::Element> {
                 }
             }
             Ok(None) => return fallback,
-            Err(_) => iter.resync(),
+            Err(gst::IteratorError::Resync) => iter.resync(),
+            Err(gst::IteratorError::Error) => return fallback,
         }
     }
 }
@@ -1587,7 +1602,8 @@ fn find_output_sink(pipeline: &gst::Pipeline) -> Option<gst::Element> {
                 }
             }
             Ok(None) => return None,
-            Err(_) => iter.resync(),
+            Err(gst::IteratorError::Resync) => iter.resync(),
+            Err(gst::IteratorError::Error) => return None,
         }
     }
 }

@@ -95,6 +95,13 @@ fn run(rx: Receiver<DiscordCommand>) {
     loop {
         match rx.recv_timeout(Duration::from_secs(2)) {
             Ok(DiscordCommand::Configure(config)) => {
+                if state.config.client_id != config.client_id {
+                    if let Some(mut client) = state.client.take() {
+                        let _ = client.clear_activity();
+                        let _ = client.close();
+                    }
+                    state.last_attempt = None;
+                }
                 state.config = config;
                 sync(&mut state);
             }
