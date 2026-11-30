@@ -138,7 +138,9 @@ hush-tauri/
 │   ├── build-appimage.sh        # Linux build wrapper; keeps GStreamer out of the AppImage
 │   ├── strip-appimage-gstreamer.sh  # strip/repack/re-sign the AppImage
 │   ├── appimage-excluded-libraries.txt  # host multimedia libraries not bundled
-│   └── stage-gstreamer.ps1      # stage the Windows GStreamer runtime
+│   ├── stage-gstreamer.ps1      # stage the Windows GStreamer runtime
+│   └── build-pacman.sh          # build the Arch Linux .pkg.tar.zst with makepkg
+├── packaging/arch/PKGBUILD      # Arch Linux package definition
 ├── .github/workflows/release.yml
 └── src-tauri/
     ├── Cargo.toml · tauri.conf.json · tauri.windows.conf.json
@@ -275,7 +277,41 @@ It runs `tauri build` and then strips GStreamer, GLib/GObject/GIO, ORC and their
 
 Bundles land in `src-tauri/target/release/bundle/` (`.deb`, `.rpm`, `.AppImage`, etc., depending on the tooling available).
 
-The Linux **AppImage** and `.deb` both use the host's GStreamer packages. Install `gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-pulseaudio` on Debian/Ubuntu, or `gstreamer gst-plugins-good gst-plugins-bad gst-libav` on Arch.
+### Arch Linux package (pacman)
+
+Tauri has no native pacman bundler, so the Arch package is produced with `makepkg`
+from `packaging/arch/PKGBUILD`:
+
+```bash
+bash scripts/build-pacman.sh          # builds packaging/arch/hush-<version>-1-x86_64.pkg.tar.zst
+sudo pacman -U packaging/arch/hush-*.pkg.tar.zst
+```
+
+The script archives the current working tree, drops it next to the `PKGBUILD`
+(so `makepkg` uses it instead of downloading the GitHub tag archive), and runs
+`makepkg -s`. The result is a normal pacman package: files in `/usr/bin` and
+`/usr/share`, dependencies resolved by pacman, no bundler runtime, host
+GStreamer. Removing it with `pacman -R hush` leaves settings in
+`~/.config/app.hush.desktop` untouched.
+
+The release workflow builds the same package in an `archlinux:base-devel`
+container and attaches `hush-<version>-1-x86_64.pkg.tar.zst` to the GitHub
+release, so Arch users can install it without a toolchain:
+
+```bash
+sudo pacman -U hush-0.1.0-1-x86_64.pkg.tar.zst
+```
+
+Note: pacman packages are `.pkg.tar.zst` archives; there is no `.pacman` file
+format. The in-app updater stays disabled for this build (it only applies to the
+AppImage and the Windows installer), so update it with `pacman -U` on each
+release. Running `makepkg` on the `PKGBUILD` directly (e.g. from the AUR)
+downloads `https://github.com/highimnoah/hush/archive/refs/tags/v<version>.tar.gz`
+instead and needs the `base-devel`, `nodejs`, `npm` and `rust` packages; note
+that it fetches npm and cargo dependencies during `build()`, which AUR build
+servers do not allow.
+
+The Linux **AppImage**, `.deb` and Arch package all use the host's GStreamer packages. Install `gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-pulseaudio` on Debian/Ubuntu, or `gstreamer gst-plugins-good gst-plugins-bad gst-libav` on Arch.
 
 The desktop identifier is `app.hush.desktop`, so the config file lives at:
 
@@ -294,7 +330,7 @@ Waveforms are collected from the audio being played (no second download) and fro
 
 `.github/workflows/release.yml` builds and publishes:
 
-- **Linux:** `.deb` + `.AppImage` on Ubuntu 22.04.
+- **Linux:** `.deb` + `.AppImage` on Ubuntu 22.04, plus an Arch Linux `.pkg.tar.zst` built in an `archlinux:base-devel` container.
 - **Windows:** NSIS `.exe` installer + a portable `.zip`, with the GStreamer runtime bundled.
 - **Relay:** a Linux x86_64 `hush-sync` binary.
 
@@ -370,7 +406,7 @@ https://github.com/highimnoah/hush/releases/latest/download/latest.json
 ```
 
 Automatic updates work for the Windows NSIS installer and the Linux AppImage.
-The `.deb` package is updated manually from GitHub Releases. The first release
+The `.deb` and Arch packages are updated manually from GitHub Releases. The first release
 that contains the updater must itself be installed by hand; every release
 after that can self-update.
 
@@ -658,7 +694,7 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 - **Listen Together** requires a running `hush-sync` relay, the same Navidrome server for all participants, and host-only control (no collaborative queue yet). Sync is music-grade, not video-grade.
 - **Media controls** are MPRIS on Linux and SMTC on Windows. SMTC is bound to the main window handle: closing the main window while the mini player keeps the app alive unregisters the overlay until the main window is shown again. `souvlaki` cover art is passed only for HTTPS URLs (token-bearing query strings never go over plain HTTP).
 - **Windows** releases are unsigned and target Windows 10/11 x64 with WebView2. The Windows runtime bundles GStreamer (LGPL; sources and license at [gstreamer.freedesktop.org](https://gstreamer.freedesktop.org/)); the Linux `.deb` and AppImage use the distribution's GStreamer packages.
-- **Automatic updates** are supported for the Windows NSIS installer and the Linux AppImage. The `.deb` and the Windows portable `.zip` must be updated manually from GitHub Releases. Updates roll out only when a draft release is published, and the first release containing the updater must be installed by hand. On Windows the installer closes hush while applying the update; reopen hush when it finishes. On Linux the AppImage relaunches automatically.
+- **Automatic updates** are supported for the Windows NSIS installer and the Linux AppImage. The `.deb`, the Arch package and the Windows portable `.zip` must be updated manually from GitHub Releases. Updates roll out only when a draft release is published, and the first release containing the updater must be installed by hand. On Windows the installer closes hush while applying the update; reopen hush when it finishes. On Linux the AppImage relaunches automatically.
 - The main window is **borderless**, so Windows 11 snap layouts (hovering the Maximize button) are not available, and some Linux compositors may not draw a drop shadow. Maximize/restore, dragging and double-click-to-maximize all work normally.
 - **Transcoding** should be disabled on the server to keep ReplayGain metadata and quality.
 - Linux (WebKitGTK/GTK3/GStreamer/AppIndicator) remains the primary development target. Windows x64 releases are built in CI with a bundled GStreamer runtime; macOS is not packaged yet.

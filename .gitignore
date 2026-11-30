@@ -16,3 +16,9 @@ src-tauri/gstreamer-runtime/**/*.exe
 src-tauri/gstreamer-runtime/**/*.crt
 src-tauri/gstreamer-runtime/**/*.compiled
 src-tauri/gstreamer-runtime/**/*.pdb
+
+# Arch Linux packaging output (scripts/build-pacman.sh)
+packaging/arch/src
+packaging/arch/pkg
+packaging/arch/*.tar.gz
+packaging/arch/*.pkg.tar.*

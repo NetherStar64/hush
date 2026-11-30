@@ -33,4 +33,12 @@ const lock = readFileSync(lockPath, "utf8").replace(
 );
 writeFileSync(lockPath, lock);
 
+// Keep the Arch PKGBUILD in sync (and reset pkgrel for a new upstream
+// version, as pacman packaging conventions require).
+const pkgbuildPath = "packaging/arch/PKGBUILD";
+const pkgbuild = readFileSync(pkgbuildPath, "utf8")
+  .replace(/^pkgver=.*$/m, `pkgver=${version}`)
+  .replace(/^pkgrel=.*$/m, "pkgrel=1");
+writeFileSync(pkgbuildPath, pkgbuild);
+
 console.log(`Set app version to ${version}`);

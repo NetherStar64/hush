@@ -85,21 +85,22 @@ jobs:
           releaseBody: |
             Downloads for hush.
 
-            **Linux:** `.deb` and `.AppImage`. Both use your distribution's
-            GStreamer packages — install `gstreamer1.0-plugins-base
-            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-            gstreamer1.0-plugins-ugly gstreamer1.0-libav
-            gstreamer1.0-pulseaudio` (Debian/Ubuntu) or the equivalent for
-            your distro (e.g. `gst-plugins-good gst-plugins-bad gst-libav`
-            on Arch).
+            **Linux:** `.deb`, `.AppImage` and an Arch Linux package
+            (`.pkg.tar.zst`, install with `sudo pacman -U <file>`). All use
+            your distribution's GStreamer packages — install
+            `gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly
+            gstreamer1.0-libav gstreamer1.0-pulseaudio` (Debian/Ubuntu) or the
+            equivalent for your distro (e.g. `gst-plugins-good
+            gst-plugins-bad gst-libav` on Arch).
 
             **Windows:** NSIS installer (`.exe`) and a portable `.zip`.
             Windows 10/11 with the WebView2 runtime is required. The GStreamer
             runtime is bundled; media keys/MPRIS are Linux-only.
 
             Existing installs can update in-app from Settings (Windows
-            installer and Linux AppImage). The portable `.zip` and `.deb`
-            update manually.
+            installer and Linux AppImage). The portable `.zip`, `.deb` and
+            Arch package update manually.
           releaseDraft: true
           prerelease: false
           tauriScript: bash scripts/build-appimage.sh
@@ -225,21 +226,22 @@ jobs:
           releaseBody: |
             Downloads for hush.
 
-            **Linux:** `.deb` and `.AppImage`. Both use your distribution's
-            GStreamer packages — install `gstreamer1.0-plugins-base
-            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-            gstreamer1.0-plugins-ugly gstreamer1.0-libav
-            gstreamer1.0-pulseaudio` (Debian/Ubuntu) or the equivalent for
-            your distro (e.g. `gst-plugins-good gst-plugins-bad gst-libav`
-            on Arch).
+            **Linux:** `.deb`, `.AppImage` and an Arch Linux package
+            (`.pkg.tar.zst`, install with `sudo pacman -U <file>`). All use
+            your distribution's GStreamer packages — install
+            `gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly
+            gstreamer1.0-libav gstreamer1.0-pulseaudio` (Debian/Ubuntu) or the
+            equivalent for your distro (e.g. `gst-plugins-good
+            gst-plugins-bad gst-libav` on Arch).
 
             **Windows:** NSIS installer (`.exe`) and a portable `.zip`.
             Windows 10/11 with the WebView2 runtime is required. The GStreamer
             runtime is bundled; media keys/MPRIS are Linux-only.
 
             Existing installs can update in-app from Settings (Windows
-            installer and Linux AppImage). The portable `.zip` and `.deb`
-            update manually.
+            installer and Linux AppImage). The portable `.zip`, `.deb` and
+            Arch package update manually.
           releaseDraft: true
           prerelease: false
           args: --bundles nsis
@@ -281,6 +283,47 @@ jobs:
           Compress-Archive -Path "$portable\*" -DestinationPath $zip
 
           gh release upload $env:RELEASE_TAG $zip --clobber
+
+  arch:
+    name: Arch Linux package
+    runs-on: ubuntu-24.04
+    needs: [linux]
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Prepare build environment
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git nodejs npm rust pkgconf sudo github-cli
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/builder
+
+      - uses: actions/checkout@v4
+
+      - name: Set version from tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: node scripts/set-version.mjs
+
+      - name: Build package
+        run: |
+          chown -R builder "$GITHUB_WORKSPACE"
+          # makepkg refuses to run as root; -s installs the PKGBUILD deps.
+          sudo -u builder bash scripts/build-pacman.sh
+
+      - name: Upload to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          shopt -s nullglob
+          packages=(packaging/arch/hush-*.pkg.tar.zst)
+          if ((${#packages[@]} == 0)); then
+            echo "::error::No pacman package was produced."
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "${packages[@]}" --clobber
 
   relay:
     name: Relay binary
