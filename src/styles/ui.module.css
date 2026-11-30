@@ -5,20 +5,22 @@
   justify-content: center;
   gap: 8px;
   height: 40px;
-  padding: 0 17px;
+  padding: 0 18px;
   border-radius: var(--radius-pill);
-  background: var(--surface-2);
+  background: var(--glass-bg-subtle);
   color: var(--text);
   font-weight: 560;
   font-size: 13.5px;
   line-height: 1;
-  border: 1px solid transparent;
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-specular);
   transition: background var(--t), border-color var(--t), color var(--t),
-    transform var(--t);
+    box-shadow var(--t), transform var(--t);
   white-space: nowrap;
 }
 .button:hover {
-  background: var(--surface-3);
+  background: var(--glass-bg-hover);
+  border-color: var(--glass-border-strong);
 }
 .button:active {
   transform: translateY(1px);
@@ -30,39 +32,50 @@
 
 .primary {
   background: var(--accent);
+  border-color: rgba(255, 255, 255, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 8px 22px rgba(0, 0, 0, 0.32);
   color: var(--accent-contrast);
 }
 .primary:hover {
   background: var(--accent-strong);
+  border-color: rgba(255, 255, 255, 0.62);
 }
 
 .ghost {
-  background: transparent;
-  border-color: var(--border);
+  background: var(--glass-bg-subtle);
+  border-color: var(--glass-border);
   color: var(--text-secondary);
 }
 .ghost:hover {
-  background: var(--surface-2);
+  background: var(--glass-bg-hover);
   color: var(--text);
-  border-color: var(--border-strong);
+  border-color: var(--glass-border-strong);
 }
 
 .subtle {
   background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   color: var(--text-secondary);
 }
 .subtle:hover {
-  background: var(--surface-2);
+  background: var(--glass-bg-subtle);
+  border-color: var(--glass-border-subtle);
   color: var(--text);
 }
 
 .danger {
-  background: transparent;
-  border-color: var(--border);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 28%, transparent);
   color: var(--danger);
 }
 .danger:hover {
-  background: var(--surface-2);
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 42%, transparent);
 }
 
 .iconBtn {
@@ -71,16 +84,18 @@
   justify-content: center;
   width: 36px;
   height: 36px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
   color: var(--text-secondary);
-  transition: background var(--t), color var(--t);
+  transition: background var(--t), color var(--t), border-color var(--t);
 }
 .iconBtn:hover {
-  background: var(--surface-2);
+  background: var(--glass-bg-hover);
+  border-color: var(--glass-border-subtle);
   color: var(--text);
 }
 .iconBtn:active {
-  background: var(--surface-3);
+  background: var(--glass-bg-active);
 }
 .iconBtnActive {
   color: var(--accent);
@@ -112,13 +127,14 @@
 .textarea {
   width: 100%;
   height: 42px;
-  padding: 0 12px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-deep);
-  border: 1px solid var(--border);
+  padding: 0 13px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid var(--glass-border-subtle);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   color: var(--text);
   font-size: 14px;
-  transition: border-color var(--t), background var(--t);
+  transition: border-color var(--t), background var(--t), box-shadow var(--t);
 }
 .textarea {
   height: auto;
@@ -136,7 +152,8 @@
 .textarea:focus {
   outline: none;
   border-color: var(--accent-dim);
-  background: var(--surface);
+  background: rgba(255, 255, 255, 0.09);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.12);
 }
 .select {
   appearance: none;
@@ -145,8 +162,9 @@
 
 /* ---------- Cards / surfaces ---------- */
 .card {
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--glass-border-subtle);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   border-radius: var(--radius-lg);
   padding: 20px;
 }
@@ -159,8 +177,9 @@
   height: 23px;
   padding: 0 9px;
   border-radius: var(--radius-pill);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--glass-border-subtle);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   color: var(--text-muted);
   font-size: 11px;
   font-weight: 650;
@@ -381,10 +400,13 @@
   left: 50%;
   transform: translateX(-50%);
   z-index: 6;
-  padding: 2px 7px;
-  border-radius: var(--radius-xs);
-  background: var(--surface-2);
-  border: 1px solid var(--border-strong);
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  /* Same nested-blur caveat as .waveformHint: keep tooltips inside the
+     glass player bar free of their own backdrop-filter. */
+  background: var(--glass-bg-elevated);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--glass-specular), 0 8px 20px rgba(0, 0, 0, 0.35);
   color: var(--text);
   font-size: 11px;
   font-weight: 600;
@@ -392,6 +414,72 @@
   white-space: nowrap;
   pointer-events: none;
   animation: hush-fade-in 100ms ease;
+}
+
+/* ---------- Plain timeline seek ---------- */
+.timeline {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  cursor: pointer;
+  touch-action: none;
+  outline: none;
+}
+.timelineTrack {
+  position: relative;
+  width: 100%;
+  height: clamp(3px, calc(var(--timeline-height, 36px) * 0.12), 7px);
+  border-radius: var(--radius-pill);
+  background: var(--glass-bg-hover);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+.timelineFill,
+.timelinePreview {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: var(--radius-pill);
+  pointer-events: none;
+}
+.timelineFill {
+  left: 0;
+  background: var(--accent);
+}
+.timelinePreview {
+  background: var(--accent);
+  opacity: 0.32;
+}
+.timelineThumb {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text);
+  transform: translate(-50%, -50%) scale(0);
+  transition: transform var(--t);
+  box-shadow: 0 0 0 2px var(--bg-deep);
+  pointer-events: none;
+}
+.timeline:hover .timelineThumb,
+.timelineDragging .timelineThumb,
+.timeline:focus-visible .timelineThumb {
+  transform: translate(-50%, -50%) scale(1);
+}
+.timeline:hover .timelineFill,
+.timelineDragging .timelineFill {
+  background: var(--accent);
+}
+.timeline:focus-visible .timelineTrack {
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.35),
+    0 0 0 2px var(--accent-dim);
+}
+.timelineDisabled {
+  opacity: 0.45;
+  cursor: default;
+  pointer-events: none;
 }
 
 /* ---------- Waveform seek ---------- */
@@ -423,13 +511,17 @@
 }
 .waveformHint {
   position: absolute;
-  top: -22px;
+  top: -24px;
   transform: translateX(-50%);
   z-index: 2;
-  padding: 2px 7px;
-  border-radius: var(--radius-xs);
-  background: var(--surface-2);
-  border: 1px solid var(--border-strong);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  /* No backdrop-filter here: a nested blur inside the already-blurred player
+     bar makes WebKit drop the bar's backdrop-filter while the hint is shown,
+     so the glass vanishes for as long as the pointer is over the waveform. */
+  background: var(--glass-bg-elevated);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--glass-specular), 0 8px 20px rgba(0, 0, 0, 0.35);
   color: var(--text);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -452,10 +544,12 @@
   z-index: 1000;
   min-width: 224px;
   padding: 6px;
-  border-radius: var(--radius);
-  background: var(--surface-2);
-  border: 1px solid var(--border-strong);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+  border-radius: 16px;
+  background: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-blur-heavy);
+  -webkit-backdrop-filter: var(--glass-blur-heavy);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--glass-specular-strong), var(--glass-shadow-lg);
   animation: hush-fade-in 100ms ease;
 }
 .menuItem {
@@ -465,14 +559,15 @@
   width: 100%;
   height: 36px;
   padding: 0 10px;
-  border-radius: var(--radius-sm);
+  border-radius: 10px;
   color: var(--text-secondary);
   font-size: 13.5px;
   font-weight: 500;
   text-align: left;
+  transition: background var(--t), color var(--t);
 }
 .menuItem:hover {
-  background: var(--surface-3);
+  background: var(--glass-bg-hover);
   color: var(--text);
 }
 .menuItem svg {
@@ -513,7 +608,9 @@
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(0, 0, 0, 0.62);
+  background: rgba(6, 6, 9, 0.56);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   animation: hush-fade-in 120ms ease;
 }
 .modal {
@@ -522,11 +619,13 @@
   gap: 14px;
   width: 100%;
   max-width: 430px;
-  padding: 22px;
-  border-radius: var(--radius-lg);
-  background: var(--surface-2);
-  border: 1px solid var(--border-strong);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  padding: 24px;
+  border-radius: 22px;
+  background: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-blur-heavy);
+  -webkit-backdrop-filter: var(--glass-blur-heavy);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--glass-specular-strong), var(--glass-shadow-lg);
 }
 .modalTitle {
   font-size: 17px;
@@ -549,24 +648,31 @@
   display: inline-flex;
   padding: 3px;
   gap: 2px;
-  border-radius: var(--radius);
-  background: var(--bg-deep);
-  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: rgba(10, 10, 14, 0.52);
+  backdrop-filter: var(--glass-blur-sm);
+  -webkit-backdrop-filter: var(--glass-blur-sm);
+  border: 1px solid var(--glass-border-subtle);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 .segment {
   height: 32px;
   padding: 0 16px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
   color: var(--text-muted);
   font-size: 13px;
   font-weight: 600;
-  transition: background var(--t), color var(--t);
+  transition: background var(--t), color var(--t), border-color var(--t),
+    box-shadow var(--t);
 }
 .segment:hover {
   color: var(--text);
 }
 .segmentActive {
-  background: var(--surface-3);
+  background: var(--glass-bg-active);
+  border-color: var(--glass-border);
+  box-shadow: var(--glass-specular), 0 4px 12px rgba(0, 0, 0, 0.24);
   color: var(--text);
 }
 

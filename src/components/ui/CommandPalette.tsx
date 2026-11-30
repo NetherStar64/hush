@@ -92,6 +92,14 @@ export function CommandPalette() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  // The titlebar search pill opens the same palette.
+  useEffect(() => {
+    const onOpen = () => setOpen(true);
+    window.addEventListener("hush://open-command-palette", onOpen);
+    return () =>
+      window.removeEventListener("hush://open-command-palette", onOpen);
+  }, []);
+
   // Focus input and load playlists when opened.
   useEffect(() => {
     if (!open) return;

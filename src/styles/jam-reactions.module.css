@@ -86,11 +86,12 @@
   flex-direction: column;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 16px;
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.65);
-  backdrop-filter: blur(14px);
+  border-radius: 20px;
+  background: var(--glass-bg-elevated);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--glass-specular-strong), var(--glass-shadow-lg);
+  backdrop-filter: var(--glass-blur-heavy);
+  -webkit-backdrop-filter: var(--glass-blur-heavy);
 }
 
 .popoverUp {

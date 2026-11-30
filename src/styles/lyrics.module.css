@@ -226,9 +226,11 @@
   gap: 14px;
   margin: 0 -38px;
   padding: 18px 38px 16px;
-  background: color-mix(in srgb, var(--bg) 92%, transparent);
-  backdrop-filter: blur(14px);
-  border-bottom: 1px solid var(--border);
+  background: var(--glass-bg-chrome);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border-bottom: 1px solid var(--glass-border-subtle);
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.22);
 }
 
 .back {
@@ -296,9 +298,12 @@
   gap: 14px;
   margin-top: 18px;
   padding: 13px 16px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  border: 1px solid var(--glass-border);
+  border-radius: 18px;
+  background: var(--glass-bg-subtle);
+  backdrop-filter: var(--glass-blur-sm);
+  -webkit-backdrop-filter: var(--glass-blur-sm);
+  box-shadow: var(--glass-specular);
 }
 
 .transportWave {

@@ -72,6 +72,17 @@ export default function MiniApp() {
 
   return (
     <div className={styles.mini}>
+      {track?.coverUrl || track?.coverArt ? (
+        <div className={styles.ambient} aria-hidden="true">
+          <Artwork
+            src={track.coverUrl}
+            coverId={track.coverArt}
+            size={120}
+            className={styles.ambientImg}
+          />
+          <div className={styles.ambientScrim} />
+        </div>
+      ) : null}
       <div className={styles.top}>
         <div className={styles.dragZone} data-tauri-drag-region>
           <div className={styles.art}>

@@ -151,8 +151,10 @@ export function Home() {
     <div className={styles.page}>
       <div className={styles.pageHead}>
         <div>
-          <h1 className={styles.pageTitle}>{greeting()}</h1>
-          <div className={styles.pageSubtitle}>A quiet place for your music.</div>
+          <h1 className={styles.pageTitle}>Listen Now</h1>
+          <div className={styles.pageSubtitle}>
+            {greeting()} · A quiet place for your music.
+          </div>
         </div>
       </div>
 

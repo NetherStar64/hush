@@ -24,8 +24,8 @@ interface NavEntry {
 }
 
 const listenItems: NavEntry[] = [
-  { to: "/", label: "Home", icon: Home, end: true },
-  { to: "/together", label: "Listen together", icon: Handshake },
+  { to: "/", label: "Listen Now", icon: Home, end: true },
+  { to: "/together", label: "Listen Together", icon: Handshake },
 ];
 
 const libraryItems: NavEntry[] = [
@@ -34,7 +34,7 @@ const libraryItems: NavEntry[] = [
   { to: "/songs", label: "Songs", icon: Music },
   { to: "/genres", label: "Genres", icon: Music2 },
   { to: "/playlists", label: "Playlists", icon: ListMusic },
-  { to: "/liked", label: "Liked", icon: Heart },
+  { to: "/liked", label: "Liked Songs", icon: Heart },
   { to: "/lyrics", label: "Lyrics", icon: FileText },
 ];
 
@@ -79,6 +79,21 @@ export function Sidebar() {
 
   return (
     <aside className={styles.sidebar}>
+      <div className={styles.sidebarBrand} data-tauri-drag-region>
+        <div
+          className={styles.titleBrandMark}
+          aria-hidden="true"
+          data-tauri-drag-region
+        >
+          <span />
+          <span />
+          <span />
+        </div>
+        <span className={styles.titleBrandName} data-tauri-drag-region>
+          hush
+        </span>
+      </div>
+
       <nav className={styles.nav} aria-label="Primary">
         {listenItems.map((item) => (
           <NavItem key={item.to} {...item} />

@@ -7,6 +7,7 @@ import { PlayerBar } from "./components/PlayerBar";
 import { QueuePanel } from "./components/QueuePanel";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
+import { Artwork } from "./components/ui/Artwork";
 import { CommandPalette } from "./components/ui/CommandPalette";
 import { JamReactionsOverlay } from "./components/ui/JamReactions";
 import { SongContextMenu } from "./components/ui/SongContextMenu";
@@ -304,6 +305,25 @@ export default function App() {
   );
 }
 
+function AmbientShellBackdrop() {
+  const coverUrl = usePlayer((state) => state.track?.coverUrl);
+  const coverArt = usePlayer((state) => state.track?.coverArt);
+
+  return (
+    <div className={styles.shellAmbient} aria-hidden="true">
+      {coverUrl || coverArt ? (
+        <Artwork
+          src={coverUrl}
+          coverId={coverArt}
+          size={180}
+          className={styles.shellAmbientImg}
+        />
+      ) : null}
+      <div className={styles.shellAmbientGlow} />
+    </div>
+  );
+}
+
 function AppShell() {
   const location = useLocation();
   const nowPlayingOpen = usePlayer((state) => state.nowPlayingOpen);
@@ -320,6 +340,7 @@ function AppShell() {
       <div
         className={`${styles.app} ${nowPlayingOpen ? styles.appImmersive : ""}`}
       >
+        <AmbientShellBackdrop />
         <TitleBar />
         <Sidebar />
         <main className={styles.main} data-main>

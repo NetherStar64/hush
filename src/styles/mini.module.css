@@ -1,4 +1,5 @@
 .mini {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 9px;
@@ -6,10 +7,39 @@
   height: 100dvh;
   padding: 12px 14px;
   background: var(--bg-deep);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
   overflow: hidden;
 }
 
+.ambient {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+.ambientImg {
+  width: 35%;
+  height: 35%;
+  aspect-ratio: auto;
+  transform: scale(4.2);
+  filter: blur(22px) saturate(1.75) brightness(0.45);
+  opacity: 0.45;
+}
+.ambientScrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(12, 12, 16, 0.52);
+  backdrop-filter: var(--glass-blur-sm);
+  -webkit-backdrop-filter: var(--glass-blur-sm);
+}
+
 .top {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -76,12 +106,12 @@
   justify-content: center;
   width: 26px;
   height: 26px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-pill);
   color: var(--text-secondary);
   transition: background var(--t), color var(--t);
 }
 .ctrl:hover {
-  background: var(--surface-2);
+  background: var(--glass-bg-hover);
   color: var(--text);
 }
 .playBtn {
@@ -91,8 +121,12 @@
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  background: var(--text);
-  color: var(--bg-deep);
+  background: var(--accent);
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 4px 12px rgba(0, 0, 0, 0.34);
+  color: var(--accent-contrast);
   transition: transform var(--t), background var(--t);
 }
 .playBtn:hover {
@@ -112,16 +146,18 @@
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-pill);
   color: var(--text-muted);
   transition: background var(--t), color var(--t);
 }
 .iconBtn:hover {
-  background: var(--surface-2);
+  background: var(--glass-bg-hover);
   color: var(--text);
 }
 
 .progressRow {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 8px;

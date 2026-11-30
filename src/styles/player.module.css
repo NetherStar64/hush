@@ -1,13 +1,19 @@
-/* ---------- Bottom player bar ---------- */
+/* ---------- Bottom player bar (Liquid Glass floating dock) ---------- */
 .bar {
+  pointer-events: auto;
   display: grid;
   grid-template-columns: minmax(190px, 1fr) minmax(340px, 2.1fr) minmax(200px, 1fr);
   align-items: center;
   gap: 20px;
-  height: var(--player-h);
-  padding: 0 24px;
-  background: var(--bg-deep);
-  border-top: 1px solid var(--border);
+  height: calc(var(--player-h) - 12px);
+  padding: 0 20px;
+  border-radius: 24px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur-heavy);
+  -webkit-backdrop-filter: var(--glass-blur-heavy);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--glass-specular-strong), var(--glass-shadow-lg);
+  isolation: isolate;
 }
 
 .left {
@@ -17,17 +23,19 @@
   min-width: 0;
 }
 .artWrap {
-  width: 60px;
-  height: 60px;
+  width: 62px;
+  height: 62px;
   flex-shrink: 0;
-  border-radius: var(--radius);
+  border-radius: 12px;
   overflow: hidden;
   background: var(--surface-2);
   display: block;
-  transition: transform var(--t);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.34);
+  transition: transform var(--t), box-shadow var(--t);
 }
 .artWrap:hover {
-  transform: scale(1.03);
+  transform: scale(1.04);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.42);
 }
 .artPlaceholder {
   display: flex;
@@ -92,35 +100,50 @@
   justify-content: center;
   width: 34px;
   height: 34px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
   color: var(--text-secondary);
-  transition: color var(--t), background var(--t);
+  transition: color var(--t), background var(--t), border-color var(--t),
+    box-shadow var(--t);
 }
 .ctrlBtn:hover {
   color: var(--text);
-  background: var(--surface-2);
+  background: var(--glass-bg-hover);
+  border-color: var(--glass-border-subtle);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 .ctrlActive {
-  color: var(--accent);
+  color: var(--accent-strong);
+  background: var(--glass-bg-subtle);
 }
 .ctrlActive:hover {
-  color: var(--accent-strong);
+  color: #fff;
 }
 .playBtn {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
+  width: 46px;
+  height: 46px;
   margin: 0 4px;
   border-radius: 50%;
-  background: var(--text);
-  color: var(--bg-deep);
-  transition: transform var(--t), background var(--t), opacity var(--t);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 8px 22px rgba(0, 0, 0, 0.34),
+    0 0 20px rgba(255, 255, 255, 0.12);
+  transition: transform var(--t), background var(--t), box-shadow var(--t),
+    opacity var(--t);
 }
 .playBtn:hover {
   transform: scale(1.06);
   background: #fff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    0 10px 26px rgba(0, 0, 0, 0.42),
+    0 0 26px rgba(255, 255, 255, 0.2);
 }
 .playBtn:disabled {
   opacity: 0.4;
@@ -133,7 +156,7 @@
   align-items: center;
   gap: 12px;
   width: 100%;
-  max-width: 700px;
+  max-width: 720px;
 }
 .time {
   flex-shrink: 0;
@@ -176,14 +199,16 @@
 .popover {
   position: absolute;
   right: 0;
-  bottom: 46px;
+  bottom: 50px;
   z-index: 50;
-  min-width: 178px;
+  min-width: 184px;
   padding: 6px;
-  border-radius: var(--radius);
-  background: var(--surface-2);
-  border: 1px solid var(--border-strong);
-  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.45);
+  border-radius: 16px;
+  /* Nested blur inside the glass bar breaks the bar's own backdrop-filter in
+     WebKit, so popovers in the bar stay blur-free and rely on the tint. */
+  background: var(--glass-bg-elevated);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--glass-specular), var(--glass-shadow);
   animation: hush-fade-in 100ms ease;
 }
 .popoverLabel {
@@ -209,7 +234,7 @@
   text-align: left;
 }
 .popoverItem:hover {
-  background: var(--surface-3);
+  background: var(--glass-bg-hover);
   color: var(--text);
 }
 .popoverItemActive {
@@ -381,19 +406,24 @@
   word-break: break-word;
 }
 
-/* ---------- Queue panel ---------- */
+/* ---------- Queue panel (floating Liquid Glass drawer) ---------- */
 .queuePanel {
   position: fixed;
-  top: 0;
-  right: 0;
-  bottom: var(--player-h);
+  top: calc(var(--titlebar-h) + 10px);
+  right: 14px;
+  bottom: calc(var(--player-h) + 6px);
   z-index: 45;
   display: flex;
   flex-direction: column;
   width: 390px;
   max-width: 88vw;
-  background: var(--bg-deep);
-  border-left: 1px solid var(--border);
+  border-radius: 20px;
+  background: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-blur-heavy);
+  -webkit-backdrop-filter: var(--glass-blur-heavy);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--glass-specular-strong), var(--glass-shadow-lg);
+  overflow: hidden;
   animation: queue-in 180ms ease;
 }
 @keyframes queue-in {
@@ -443,10 +473,11 @@
   cursor: grabbing;
 }
 .queueItem:hover {
-  background: var(--surface);
+  background: var(--glass-bg-subtle);
 }
 .queueItemActive {
-  background: var(--surface-2);
+  background: var(--glass-bg-active);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
 .queueItemDragOver {
   box-shadow: inset 0 2px 0 var(--accent);
@@ -520,9 +551,10 @@
   gap: 12px;
   margin: 0 10px 10px;
   padding: 12px;
-  border-radius: var(--radius);
-  background: var(--surface);
-  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 .queueNowArt {
   width: 48px;
@@ -720,20 +752,6 @@
     color 380ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 380ms cubic-bezier(0.22, 1, 0.36, 1),
     transform 460ms cubic-bezier(0.18, 1.25, 0.32, 1);
-}
-.lyricKaraokeText {
-  display: inline;
-  background-image: linear-gradient(
-    90deg,
-    #fffdf8 0%,
-    #fffdf8 var(--lyric-progress, 100%),
-    rgba(255, 248, 238, 0.42) calc(var(--lyric-progress, 100%) + 14%),
-    rgba(255, 248, 238, 0.42) 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  text-shadow: 0 0 20px rgba(255, 236, 204, 0.22);
 }
 .interludeDots {
   display: inline-flex;

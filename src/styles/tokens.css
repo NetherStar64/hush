@@ -27,16 +27,44 @@
   --success: #8fe3c4;
   --warning: #f2cf8f;
 
-  --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 20px;
+  /* Liquid Glass tokens */
+  --glass-bg: rgba(20, 20, 24, 0.56);
+  --glass-bg-elevated: rgba(24, 24, 29, 0.72);
+  --glass-bg-chrome: rgba(13, 13, 16, 0.58);
+  --glass-bg-subtle: rgba(255, 255, 255, 0.045);
+  --glass-bg-hover: rgba(255, 255, 255, 0.09);
+  --glass-bg-active: rgba(255, 255, 255, 0.13);
+
+  --glass-border: rgba(255, 255, 255, 0.11);
+  --glass-border-strong: rgba(255, 255, 255, 0.18);
+  --glass-border-subtle: rgba(255, 255, 255, 0.07);
+
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.24);
+  --glass-specular-strong: inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.04),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.28);
+  /* Small surfaces use the tint/sheen only. Keeping backdrop-filter on the
+     repeated cards, rows and buttons was the main paint cost in the old UI. */
+  --glass-blur-sm: none;
+  --glass-blur: blur(20px) saturate(165%);
+  --glass-blur-heavy: blur(30px) saturate(185%);
+
+  --glass-shadow: 0 16px 42px rgba(0, 0, 0, 0.46),
+    0 2px 10px rgba(0, 0, 0, 0.24);
+  --glass-shadow-lg: 0 26px 68px rgba(0, 0, 0, 0.6),
+    0 4px 16px rgba(0, 0, 0, 0.3);
+
+  --radius-xs: 6px;
+  --radius-sm: 9px;
+  --radius: 12px;
+  --radius-lg: 18px;
+  --radius-xl: 26px;
   --radius-pill: 999px;
 
-  --sidebar-w: 252px;
-  --player-h: 118px;
-  --titlebar-h: 42px;
+  --sidebar-w: 244px;
+  --player-h: 128px;
+  --titlebar-h: 54px;
 
   --font: "Montserrat Variable", "Montserrat", system-ui, -apple-system,
     "Segoe UI", sans-serif;
