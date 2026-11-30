@@ -116,7 +116,7 @@ export function GenreView() {
 
   return (
     <div className={styles.page}>
-      <BackButton to="/genres" label="Genres" />
+      <BackButton to="/genres" label="Genres" showLabel={false} />
       {songs.loading || albums.loading ? (
         <Loading label="Loading genre…" />
       ) : songs.error ? (

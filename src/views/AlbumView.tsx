@@ -24,6 +24,13 @@ function AlbumBody({ detail }: { detail: AlbumDetail }) {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const trackParam = searchParams.get("track");
+  const playingId = usePlayer((state) => state.track?.id);
+  // Follow the actually playing song once it belongs to this album, so the
+  // mark stays correct after the user starts another track from the list.
+  const highlightId =
+    playingId && songs.some((song) => song.id === playingId)
+      ? playingId
+      : trackParam;
   const scrolledRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -211,11 +218,21 @@ function AlbumBody({ detail }: { detail: AlbumDetail }) {
         groups.map(([disc, list]) => (
           <div key={disc}>
             <div className={styles.discHead}>Disc {disc}</div>
-            <TrackList songs={list} showAlbum={false} showArtwork={false} />
+            <TrackList
+              songs={list}
+              showAlbum={false}
+              showArtwork={false}
+              highlightId={highlightId}
+            />
           </div>
         ))
       ) : (
-        <TrackList songs={songs} showAlbum={false} showArtwork={false} />
+        <TrackList
+          songs={songs}
+          showAlbum={false}
+          showArtwork={false}
+          highlightId={highlightId}
+        />
       )}
 
       {artistShelf.length || genreShelf.length ? (
@@ -300,7 +317,7 @@ export function AlbumView() {
 
   return (
     <div className={styles.page}>
-      <BackButton to="/albums" label="Albums" />
+      <BackButton to="/albums" label="Albums" showLabel={false} />
       <AsyncContent state={state} loadingLabel="Loading album…">
         {(detail) => (detail ? <AlbumBody detail={detail} /> : null)}
       </AsyncContent>

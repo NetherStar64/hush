@@ -6,15 +6,21 @@ import styles from "../../styles/library.module.css";
 interface BackButtonProps {
   /** Parent view used when there is no in-app history (e.g. "/albums"). */
   to: string;
-  /** Parent name shown on the button (e.g. "Albums"). */
+  /** Parent name used for the accessible label (e.g. "Albums"). */
   label: string;
+  /** Render only the arrow, keeping `label` for screen readers. */
+  showLabel?: boolean;
 }
 
 /**
  * History-aware back button for detail pages: in-app navigation goes back to
  * wherever the user came from, while deep links fall back to the parent view.
  */
-export function BackButton({ to, label }: BackButtonProps) {
+export function BackButton({
+  to,
+  label,
+  showLabel = true,
+}: BackButtonProps) {
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -35,7 +41,7 @@ export function BackButton({ to, label }: BackButtonProps) {
         aria-label={`Back to ${label}`}
       >
         <ArrowLeft size={15} />
-        {label}
+        {showLabel ? label : null}
       </button>
     </div>
   );

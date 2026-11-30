@@ -119,6 +119,8 @@ interface TrackRowProps {
   draggable: boolean;
   dragOver: boolean;
   animate: boolean;
+  /** Visually call out this row (e.g. when linked to from the player bar). */
+  marked: boolean;
   onPlay: () => void;
   onMore: (x: number, y: number) => void;
   onDragStart: () => void;
@@ -136,6 +138,7 @@ const TrackRow = memo(function TrackRow({
   draggable,
   dragOver,
   animate,
+  marked,
   onPlay,
   onMore,
   onDragStart,
@@ -155,8 +158,10 @@ const TrackRow = memo(function TrackRow({
   return (
     <div
       className={`${styles.row} ${columns} ${active ? styles.rowActive : ""} ${
-        dragOver ? styles.rowDragOver : ""
-      } ${animate ? styles.rowAnimated : ""}`}
+        marked ? styles.rowMarked : ""
+      } ${dragOver ? styles.rowDragOver : ""} ${
+        animate ? styles.rowAnimated : ""
+      }`}
       style={
         animate ? { animationDelay: `${Math.min(index * 18, 360)}ms` } : undefined
       }
@@ -317,6 +322,8 @@ interface TrackListProps {
   animate?: boolean;
   /** Render only the visible slice of a long list. Disabled for drag/drop. */
   virtualize?: boolean;
+  /** Highlight the row with this song id without playing it. */
+  highlightId?: string | null;
   /** When provided, rows become draggable and reorderable. */
   onMove?: (from: number, to: number) => void;
   /** Override the context-menu handler (defaults to the global song menu). */
@@ -332,6 +339,7 @@ export function TrackList({
   className = "",
   animate = false,
   virtualize = false,
+  highlightId = null,
   onMove,
   onMore,
 }: TrackListProps) {
@@ -375,6 +383,7 @@ export function TrackList({
         draggable={Boolean(onMove)}
         dragOver={overIndex === index && dragIndex !== index}
         animate={animate}
+        marked={highlightId != null && song.id === highlightId}
         onPlay={() => playSongs(songs, index)}
         onMore={(x, y) =>
           onMore ? onMore(song, x, y, index) : openMenu(song, x, y)
