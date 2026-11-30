@@ -1,16 +1,75 @@
 use std::collections::HashMap;
+use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use futures_util::{SinkExt, StreamExt};
 use hush_session_protocol::{
     ClientMessage, Member, ServerMessage, SessionState, CODE_LEN, MAX_MEMBERS, PROTOCOL_VERSION,
 };
 use rand::Rng;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 
 type Registry = Arc<Mutex<HashMap<String, Room>>>;
+type CoverStore = Arc<Mutex<HashMap<String, StoredCover>>>;
+
+/// A cover uploaded by a hush client. The bytes are kept in memory only so
+/// Discord can fetch an unauthenticated image URL without ever seeing the
+/// music server's credentials.
+struct StoredCover {
+    content_type: String,
+    bytes: Vec<u8>,
+}
+
+/// A TCP stream with a prefix that was already consumed while peeking at the
+/// HTTP request line. This lets the same port serve both the WebSocket relay
+/// and the small cover proxy.
+struct PrefixedStream<S> {
+    prefix: std::io::Cursor<Vec<u8>>,
+    inner: S,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for PrefixedStream<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let position = this.prefix.position() as usize;
+        let data = this.prefix.get_ref();
+        if position < data.len() {
+            let remaining = &data[position..];
+            let count = remaining.len().min(buf.remaining());
+            buf.put_slice(&remaining[..count]);
+            this.prefix.set_position((position + count) as u64);
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut this.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for PrefixedStream<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
 
 struct MemberEntry {
     name: String,
@@ -81,13 +140,15 @@ async fn main() {
 
     eprintln!("[hush-sync] listening on {bind}");
     let registry: Registry = Arc::new(Mutex::new(HashMap::new()));
+    let covers: CoverStore = Arc::new(Mutex::new(HashMap::new()));
 
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
                 let registry = registry.clone();
+                let covers = covers.clone();
                 tokio::spawn(async move {
-                    handle_connection(stream, registry).await;
+                    handle_connection(stream, registry, covers).await;
                 });
             }
             Err(err) => {
@@ -98,7 +159,210 @@ async fn main() {
     }
 }
 
-async fn handle_connection(stream: TcpStream, registry: Registry) {
+fn find_head_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|window| window == b"\r\n\r\n")
+}
+
+async fn read_request_head(
+    mut stream: TcpStream,
+) -> io::Result<(String, Vec<u8>, TcpStream)> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 2048];
+    loop {
+        if let Some(position) = find_head_end(&buf) {
+            let head = String::from_utf8_lossy(&buf[..position + 4]).to_string();
+            return Ok((head, buf, stream));
+        }
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "connection closed before request headers",
+            ));
+        }
+        buf.extend_from_slice(&chunk[..read]);
+        if buf.len() > 128 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "request headers too large",
+            ));
+        }
+    }
+}
+
+fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().skip(1).find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        if key.trim().eq_ignore_ascii_case(name) {
+            Some(value.trim())
+        } else {
+            None
+        }
+    })
+}
+
+fn safe_content_type(value: Option<&str>) -> String {
+    let candidate = value.unwrap_or("image/jpeg");
+    if candidate
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '/' | '+' | '-' | '.'))
+        && candidate.contains('/')
+    {
+        candidate.to_string()
+    } else {
+        "image/jpeg".to_string()
+    }
+}
+
+async fn write_http_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+    include_body: bool,
+) {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: public, max-age=86400\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes()).await;
+    if include_body {
+        let _ = stream.write_all(body).await;
+    }
+    let _ = stream.shutdown().await;
+}
+
+async fn handle_cover_http(
+    mut stream: TcpStream,
+    covers: CoverStore,
+    method: &str,
+    path: &str,
+    head: &str,
+    buffered: &[u8],
+) {
+    let path = path.split('?').next().unwrap_or(path);
+    match method {
+        "POST" => {
+            let length = header_value(head, "content-length")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(0);
+            if length == 0 || length > 8 * 1024 * 1024 {
+                write_http_response(&mut stream, "400 Bad Request", "text/plain", b"bad size", true)
+                    .await;
+                return;
+            }
+
+            let body_start = head.len().min(buffered.len());
+            let mut body = buffered[body_start..].to_vec();
+            if body.len() > length {
+                body.truncate(length);
+            }
+            while body.len() < length {
+                let mut chunk = vec![0u8; (length - body.len()).min(64 * 1024)];
+                match stream.read(&mut chunk).await {
+                    Ok(0) => break,
+                    Ok(read) => body.extend_from_slice(&chunk[..read]),
+                    Err(_) => break,
+                }
+            }
+            if body.len() != length {
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"incomplete body",
+                    true,
+                )
+                .await;
+                return;
+            }
+
+            let token = format!("{:032x}", rand::random::<u128>());
+            let content_type = safe_content_type(header_value(head, "content-type"));
+            {
+                let mut store = covers.lock().await;
+                if store.len() >= 128 {
+                    store.clear();
+                }
+                store.insert(
+                    token.clone(),
+                    StoredCover {
+                        content_type,
+                        bytes: body,
+                    },
+                );
+            }
+            let payload = format!("{{\"token\":\"{token}\"}}");
+            write_http_response(
+                &mut stream,
+                "201 Created",
+                "application/json",
+                payload.as_bytes(),
+                true,
+            )
+            .await;
+        }
+        "GET" | "HEAD" => {
+            let token = path.rsplit('/').next().unwrap_or_default();
+            let cover = {
+                let store = covers.lock().await;
+                store
+                    .get(token)
+                    .map(|cover| (cover.content_type.clone(), cover.bytes.clone()))
+            };
+            let Some((content_type, bytes)) = cover else {
+                write_http_response(&mut stream, "404 Not Found", "text/plain", b"not found", true)
+                    .await;
+                return;
+            };
+            write_http_response(
+                &mut stream,
+                "200 OK",
+                &content_type,
+                &bytes,
+                method == "GET",
+            )
+            .await;
+        }
+        _ => {
+            write_http_response(
+                &mut stream,
+                "405 Method Not Allowed",
+                "text/plain",
+                b"method not allowed",
+                true,
+            )
+            .await;
+        }
+    }
+}
+
+async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverStore) {
+    let (head, buffered, stream) = match read_request_head(stream).await {
+        Ok(parts) => parts,
+        Err(err) => {
+            eprintln!("[hush-sync] read error: {err}");
+            return;
+        }
+    };
+
+    let first_line = head.lines().next().unwrap_or_default();
+    let mut request = first_line.split_whitespace();
+    let method = request.next().unwrap_or_default();
+    let path = request.next().unwrap_or_default();
+    let is_cover_path = path == "/cover"
+        || path.ends_with("/cover")
+        || path.starts_with("/cover/")
+        || path.contains("/cover/");
+    if is_cover_path {
+        handle_cover_http(stream, covers, method, path, &head, &buffered).await;
+        return;
+    }
+
+    let stream = PrefixedStream {
+        prefix: std::io::Cursor::new(buffered),
+        inner: stream,
+    };
     let ws = match tokio_tungstenite::accept_async(stream).await {
         Ok(ws) => ws,
         Err(err) => {

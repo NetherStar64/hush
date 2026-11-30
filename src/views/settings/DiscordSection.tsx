@@ -120,9 +120,10 @@ export function DiscordSection({ form, update }: DiscordSectionProps) {
         <div>
           <div className={styles.rowLabel}>Use album art as the large image</div>
           <div className={styles.rowHint}>
-            Uses public, unauthenticated HTTPS cover art URLs when available.
-            Authenticated Subsonic URLs are never sent to Discord and fall back
-            to the static asset key.
+            Public HTTPS covers are used directly. Authenticated Subsonic
+            covers are uploaded through your Listen Together relay (wss://) so
+            server credentials never reach Discord. Without a public relay the
+            static asset key is used.
           </div>
         </div>
         <Switch
@@ -142,10 +143,13 @@ export function DiscordSection({ form, update }: DiscordSectionProps) {
           ))}
         </div>
         <p style={{ marginTop: 8 }}>
-          With album art enabled, hush passes the track's HTTPS cover URL to
-          Discord. Otherwise it uses the static asset key. To set up the
-          static asset, create a Discord application, upload an image under
-          Rich Presence → Art Assets, and paste the client ID above.
+          With album art enabled, hush sends Discord either the track&apos;s
+          public HTTPS cover URL or a temporary copy hosted by your Listen
+          Together relay. To use the relay proxy, configure a public wss://
+          relay URL under Listen together. Otherwise the static asset key is
+          used. To set up the static asset, create a Discord application,
+          upload an image under Rich Presence → Art Assets, and paste the
+          client ID above.
         </p>
       </div>
     </div>

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -14,6 +15,9 @@ pub struct DiscordConfig {
     pub large_image: String,
     pub timestamps: bool,
     pub use_cover: bool,
+    /// Optional public HTTPS relay endpoint (`…/cover`) used to publish a
+    /// credential-free copy of the current cover art for Discord.
+    pub cover_proxy: Option<String>,
 }
 
 impl From<&Settings> for DiscordConfig {
@@ -26,8 +30,29 @@ impl From<&Settings> for DiscordConfig {
             large_image: settings.discord_large_image.clone(),
             timestamps: settings.discord_timestamps,
             use_cover: settings.discord_use_cover,
+            cover_proxy: cover_proxy_endpoint(&settings.session_relay_url),
         }
     }
+}
+
+/// Build the public cover-proxy endpoint from the Listen Together relay URL.
+/// Only TLS (`wss://`) relays are usable: Discord must be able to fetch the
+/// image over the public internet, and the relay must not be a local address.
+fn cover_proxy_endpoint(relay: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(relay.trim()).ok()?;
+    if url.scheme() != "wss" {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "0.0.0.0") {
+        return None;
+    }
+    url.set_scheme("https").ok()?;
+    let path = url.path().trim_end_matches('/');
+    url.set_path(&format!("{path}/cover"));
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.to_string())
 }
 
 #[derive(Clone, Debug, Default)]
@@ -82,6 +107,8 @@ struct ClientState {
     client: Option<DiscordIpcClient>,
     presence: Option<PresenceData>,
     last_attempt: Option<Instant>,
+    /// Cover source URL → public relay URL (or `None` after a failed upload).
+    cover_cache: HashMap<String, Option<String>>,
 }
 
 fn run(rx: Receiver<DiscordCommand>) {
@@ -90,6 +117,7 @@ fn run(rx: Receiver<DiscordCommand>) {
         client: None,
         presence: None,
         last_attempt: None,
+        cover_cache: HashMap::new(),
     };
 
     loop {
@@ -146,10 +174,11 @@ fn sync(state: &mut ClientState) {
         return;
     }
 
-    let Some(presence) = state.presence.as_ref() else {
+    let Some(presence) = state.presence.clone() else {
         return;
     };
-    let activity = build_activity(&state.config, presence);
+    let presence = resolve_cover(state, presence);
+    let activity = build_activity(&state.config, &presence);
 
     let failed = match state.client.as_mut() {
         Some(client) => client.set_activity(activity).is_err(),
@@ -187,6 +216,83 @@ fn ensure_client(state: &mut ClientState) -> bool {
     } else {
         false
     }
+}
+
+/// Replace a credentialed music-server cover URL with a public relay URL.
+/// The relay receives only the image bytes, so Navidrome credentials never
+/// appear in Discord's presence payload.
+fn resolve_cover(state: &mut ClientState, mut data: PresenceData) -> PresenceData {
+    if !state.config.use_cover {
+        return data;
+    }
+    let Some(source) = data.cover_url.clone() else {
+        return data;
+    };
+    if is_safe_public_cover_url(&source) {
+        return data;
+    }
+    if let Some(cached) = state.cover_cache.get(&source) {
+        data.cover_url = cached.clone();
+        return data;
+    }
+
+    let Some(proxy) = state.config.cover_proxy.clone() else {
+        data.cover_url = None;
+        return data;
+    };
+
+    let resolved = match publish_cover(&source, &proxy) {
+        Ok(url) => Some(url),
+        Err(err) => {
+            eprintln!("[hush] discord cover proxy: {err}");
+            None
+        }
+    };
+
+    if state.cover_cache.len() >= 64 {
+        state.cover_cache.clear();
+    }
+    state.cover_cache.insert(source, resolved.clone());
+    data.cover_url = resolved;
+    data
+}
+
+fn publish_cover(source: &str, proxy: &str) -> Result<String, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|err| err.to_string())?;
+
+    let response = client.get(source).send().map_err(|err| err.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("cover fetch failed: {}", response.status()));
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .to_string();
+    let bytes = response.bytes().map_err(|err| err.to_string())?;
+    if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
+        return Err("cover has an unsupported size".to_string());
+    }
+
+    let upload = client
+        .post(proxy)
+        .header(reqwest::header::CONTENT_TYPE, content_type)
+        .body(bytes)
+        .send()
+        .map_err(|err| err.to_string())?;
+    if !upload.status().is_success() {
+        return Err(format!("cover upload failed: {}", upload.status()));
+    }
+    let payload: serde_json::Value = upload.json().map_err(|err| err.to_string())?;
+    let token = payload
+        .get("token")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| "relay did not return a cover token".to_string())?;
+    Ok(format!("{}/{}", proxy.trim_end_matches('/'), token))
 }
 
 fn build_activity(config: &DiscordConfig, data: &PresenceData) -> activity::Activity<'static> {
@@ -333,7 +439,7 @@ fn is_safe_public_cover_url(raw: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_safe_public_cover_url;
+    use super::{cover_proxy_endpoint, is_safe_public_cover_url};
 
     #[test]
     fn rejects_subsonic_credentialed_cover_urls() {
@@ -356,5 +462,20 @@ mod tests {
         assert!(is_safe_public_cover_url(
             "https://cdn.example.com/covers/album-123.jpg?size=500"
         ));
+    }
+
+    #[test]
+    fn builds_cover_proxy_only_for_public_tls_relays() {
+        assert_eq!(
+            cover_proxy_endpoint("wss://sync.example.com").as_deref(),
+            Some("https://sync.example.com/cover")
+        );
+        assert_eq!(
+            cover_proxy_endpoint("wss://sync.example.com/relay/").as_deref(),
+            Some("https://sync.example.com/relay/cover")
+        );
+        assert!(cover_proxy_endpoint("ws://sync.example.com").is_none());
+        assert!(cover_proxy_endpoint("wss://127.0.0.1:8787").is_none());
+        assert!(cover_proxy_endpoint("wss://localhost:8787").is_none());
     }
 }

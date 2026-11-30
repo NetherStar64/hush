@@ -88,6 +88,15 @@ Then set the hush relay URL to `wss://sync.example.com`.
 - Use `wss://` and a firewall for anything beyond a trusted LAN.
 - Rooms are capped at 16 members.
 
+### Discord cover proxy
+
+The relay also exposes a tiny in-memory cover cache on the same port:
+
+- `POST /cover` — hush uploads the current cover bytes; the relay returns a random `token`.
+- `GET /cover/<token>` — Discord fetches the image from a credential-free URL.
+
+Images live only in memory, are capped at 8 MB each, and the cache keeps at most 128 entries. hush only uses this proxy when the relay URL is a public `wss://` URL, so Discord can reach it over HTTPS.
+
 ## Protocol
 
 Types live in [`protocol/src/lib.rs`](./protocol/src/lib.rs) and are shared by hush and the relay.
