@@ -48,10 +48,9 @@ interface LyricsPanelProps {
   className?: string;
 }
 
-/** Ambient karaoke lyrics for the current track. */
+/** Ambient synced lyrics for the current track. */
 export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   const duration = usePlayer((state) => state.duration);
-  const status = usePlayer((state) => state.status);
   const track = usePlayer((state) => state.track);
   const seek = usePlayer((state) => state.seek);
 
@@ -134,83 +133,6 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
     lines.length ? lineIndexAt(lines, state.position * 1000) : -1,
   );
 
-  const posRef = useRef({
-    position: usePlayer.getState().position,
-    at: performance.now(),
-  });
-  const syncProgressRef = useRef<() => void>(() => {});
-
-  // Track position without subscribing the component to it. When paused, a
-  // seek inside the same line still needs to repaint the karaoke sweep.
-  useEffect(() => {
-    return usePlayer.subscribe((state, prev) => {
-      if (state.position === prev.position && state.status === prev.status) {
-        return;
-      }
-      posRef.current = { position: state.position, at: performance.now() };
-      if (state.status !== "playing") syncProgressRef.current();
-    });
-  }, []);
-
-  // Karaoke progress sweep on the active line. Throttled to ~30fps: updating
-  // a gradient-clipped text run every display frame is pure paint overhead.
-  useEffect(() => {
-    if (activeIndex < 0) return;
-    const el = activeRef.current;
-    if (!el) return;
-    const lineStart = lines[activeIndex].startMs;
-    const nextStart =
-      lines[activeIndex + 1]?.startMs ??
-      (duration > 0 ? duration * 1000 : lineStart + 4000);
-    const span = Math.max(400, nextStart - lineStart);
-    const playing = status === "playing";
-
-    let rafId = 0;
-    let lastPct = -1;
-    let lastFrame = 0;
-
-    const sync = () => {
-      const elapsedSec = playing
-        ? posRef.current.position +
-          Math.min(0.6, (performance.now() - posRef.current.at) / 1000)
-        : posRef.current.position;
-      const pct = Math.max(
-        0,
-        Math.min(100, ((elapsedSec * 1000 - lineStart) / span) * 100),
-      );
-      const rounded = Math.round(pct * 10) / 10;
-      if (rounded !== lastPct) {
-        lastPct = rounded;
-        el.style.setProperty("--lyric-progress", `${rounded}%`);
-      }
-    };
-
-    syncProgressRef.current = sync;
-    sync();
-
-    if (!playing || lastPct >= 100) {
-      return () => {
-        syncProgressRef.current = () => {};
-      };
-    }
-
-    const tick = (now: number) => {
-      if (now - lastFrame >= 33) {
-        lastFrame = now;
-        sync();
-      }
-      if (lastPct < 100) {
-        rafId = requestAnimationFrame(tick);
-      }
-    };
-    rafId = requestAnimationFrame(tick);
-
-    return () => {
-      cancelAnimationFrame(rafId);
-      syncProgressRef.current = () => {};
-    };
-  }, [activeIndex, lines, duration, status]);
-
   useEffect(() => {
     const scroller = scrollerRef.current;
     const active = activeRef.current;
@@ -255,10 +177,6 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
                     <span />
                     <span />
                     <span />
-                  </span>
-                ) : isActive ? (
-                  <span className={styles.lyricKaraokeText}>
-                    {line.text || "…"}
                   </span>
                 ) : (
                   line.text || "…"

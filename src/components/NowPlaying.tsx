@@ -1,12 +1,12 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ChevronDown,
   Heart,
-  Maximize2,
-  Minimize2,
   Pause,
   PictureInPicture2,
   Play,
+  Repeat,
+  Repeat1,
+  Shuffle,
   SkipBack,
   SkipForward,
 } from "lucide-react";
@@ -26,7 +26,7 @@ import { Artwork } from "./ui/Artwork";
 import { ExplicitBadge } from "./ui/ExplicitBadge";
 import { JamReactButton } from "./ui/JamReactions";
 import { LyricsPanel } from "./ui/LyricsPanel";
-import { WaveformSeek } from "./ui/WaveformSeek";
+import { TimelineSeek } from "./ui/TimelineSeek";
 import { WindowControls } from "./ui/WindowControls";
 
 export function NowPlaying() {
@@ -44,28 +44,10 @@ export function NowPlaying() {
   const toggle = usePlayer((state) => state.toggle);
   const next = usePlayer((state) => state.next);
   const prev = usePlayer((state) => state.prev);
-
-  const [osFullscreen, setOsFullscreen] = useState(false);
-
-  const toggleOsFullscreen = async () => {
-    const win = getCurrentWindow();
-    const next = !osFullscreen;
-    try {
-      await win.setFullscreen(next);
-      setOsFullscreen(next);
-    } catch {
-      /* ignore fullscreen errors */
-    }
-  };
-
-  useEffect(() => {
-    if (!open && osFullscreen) {
-      setOsFullscreen(false);
-      void getCurrentWindow()
-        .setFullscreen(false)
-        .catch(() => {});
-    }
-  }, [open, osFullscreen]);
+  const shuffle = usePlayer((state) => state.shuffle);
+  const setShuffle = usePlayer((state) => state.setShuffle);
+  const repeat = usePlayer((state) => state.repeat);
+  const cycleRepeat = usePlayer((state) => state.cycleRepeat);
 
   useEffect(() => {
     if (!open) return;
@@ -106,17 +88,6 @@ export function NowPlaying() {
       <div className={fullscreen.top} data-tauri-drag-region>
         <div className={fullscreen.topActions}>
           <JamReactButton className={fullscreen.ctrlBtn} placement="down" />
-
-          <button
-            type="button"
-            className={`${fullscreen.ctrlBtn} ${osFullscreen ? fullscreen.ctrlActive : ""}`}
-            onClick={() => void toggleOsFullscreen()}
-            aria-label={osFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-            aria-pressed={osFullscreen}
-            title={osFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-          >
-            {osFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-          </button>
 
           <button
             type="button"
@@ -171,10 +142,15 @@ export function NowPlaying() {
           <div className={fullscreen.ambientControls}>
             <FullscreenProgress track={track} hasTrack={hasTrack} />
             <div className={fullscreen.controlRow}>
-              <span
-                className={fullscreen.ambientCtrlSpacer}
-                aria-hidden="true"
-              />
+              <button
+                type="button"
+                className={`${fullscreen.ctrlBtn} ${shuffle ? fullscreen.ctrlActive : ""}`}
+                onClick={() => setShuffle(!shuffle)}
+                aria-label="Shuffle"
+                aria-pressed={shuffle}
+              >
+                <Shuffle size={18} />
+              </button>
               <button
                 type="button"
                 className={fullscreen.ctrlBtn}
@@ -210,6 +186,21 @@ export function NowPlaying() {
                 disabled={!hasTrack}
               >
                 <SkipForward size={20} fill="currentColor" strokeWidth={0} />
+              </button>
+              <button
+                type="button"
+                className={`${fullscreen.ctrlBtn} ${repeat !== "off" ? fullscreen.ctrlActive : ""}`}
+                onClick={() => cycleRepeat()}
+                aria-label={
+                  repeat === "one"
+                    ? "Repeat one"
+                    : repeat === "all"
+                      ? "Repeat all"
+                      : "Repeat off"
+                }
+                aria-pressed={repeat !== "off"}
+              >
+                {repeat === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}
               </button>
               <button
                 type="button"
@@ -391,7 +382,7 @@ function FullscreenProgress({
   return (
     <div className={fullscreen.progressRow}>
       <span className={fullscreen.time}>{formatTime(elapsed)}</span>
-      <WaveformSeek
+      <TimelineSeek
         className={fullscreen.seek}
         value={elapsed}
         max={total}
