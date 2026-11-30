@@ -1,4 +1,4 @@
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, State};
 
 use crate::config::{RepeatMode, Settings};
 use crate::discord::DiscordConfig;
@@ -517,16 +517,6 @@ pub fn player_fade_out(state: State<'_, AppState>, seconds: f64, pause_after: bo
 }
 
 #[tauri::command]
-pub fn player_sleep_at_end(state: State<'_, AppState>, fade_seconds: f64) {
-    state.player.send(Command::SleepAtTrackEnd { fade_seconds });
-}
-
-#[tauri::command]
-pub fn player_cancel_sleep(state: State<'_, AppState>) {
-    state.player.send(Command::CancelSleep);
-}
-
-#[tauri::command]
 pub fn player_set_replaygain(state: State<'_, AppState>, mode: crate::config::ReplayGainMode) {
     let mut settings = state.config.get();
     settings.replaygain = mode;
@@ -667,48 +657,6 @@ pub fn updater_supported() -> bool {
 // Window / app control
 // ---------------------------------------------------------------------------
 
-/// Open or close the floating mini player window.
-///
-/// Must be `async`: on Windows, calling `WebviewWindowBuilder::build()` from a
-/// synchronous Tauri command deadlocks the WebView2 UI thread and leaves a
-/// frozen blank white window.
-#[tauri::command]
-pub async fn toggle_mini_player(app: AppHandle, open: bool) -> Result<()> {
-    if open {
-        if let Some(window) = app.get_webview_window("mini") {
-            let _ = window.show();
-            let _ = window.set_focus();
-            return Ok(());
-        }
-
-        let window = WebviewWindowBuilder::new(&app, "mini", WebviewUrl::App("index.html".into()))
-            .title("hush")
-            .inner_size(380.0, 140.0)
-            .min_inner_size(340.0, 124.0)
-            .decorations(false)
-            .resizable(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .background_color(tauri::window::Color(10, 15, 30, 255))
-            .visible(true)
-            .initialization_script("window.__HUSH_MINI__ = true;")
-            .build()
-            .map_err(|err| HushError::Other(format!("Could not open mini player: {err}")))?;
-
-        let app_for_close = app.clone();
-        window.on_window_event(move |event| {
-            if matches!(event, tauri::WindowEvent::Destroyed) {
-                crate::events::emit(&app_for_close, "miniClosed", None);
-            }
-        });
-
-        let _ = window.set_focus();
-    } else if let Some(window) = app.get_webview_window("mini") {
-        let _ = window.close();
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub fn quit_app(app: AppHandle) {
     app.exit(0);
@@ -728,9 +676,3 @@ pub fn emit_ui_command(app: AppHandle, action: String, value: Option<String>) {
     crate::events::emit(&app, &action, value);
 }
 
-/// Broadcast helper so the main window can mirror the current track to the
-/// mini player (which fetches initial state but also listens for updates).
-#[tauri::command]
-pub fn broadcast_track(app: AppHandle, track: Option<TrackInfo>) {
-    let _ = app.emit("hush://track", track);
-}

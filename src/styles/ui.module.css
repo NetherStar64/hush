@@ -192,6 +192,11 @@
   border-color: var(--accent-dim);
   background: var(--accent-ghost);
 }
+/* Same filled surface and text colour as .badgeAccent. */
+.badgeSurface {
+  background: var(--accent-ghost);
+  color: var(--accent);
+}
 
 .explicitBadge {
   display: inline-flex;
@@ -609,6 +614,7 @@
   justify-content: center;
   padding: 24px;
   background: rgba(6, 6, 9, 0.56);
+  border-radius: var(--window-radius);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   animation: hush-fade-in 120ms ease;

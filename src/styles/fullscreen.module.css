@@ -8,6 +8,7 @@
   flex-direction: column;
   overflow: hidden;
   background: var(--bg);
+  border-radius: var(--window-radius);
   animation: fs-in 220ms ease;
 }
 
@@ -75,9 +76,13 @@
 }
 .ctrlActive {
   color: var(--accent);
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.3);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
 }
 .ctrlActive:hover {
   color: var(--accent-strong);
+  border-color: rgba(255, 255, 255, 0.4);
 }
 
 /* ---------- Ambient body ---------- */
@@ -93,6 +98,12 @@
   align-items: center;
   justify-content: center;
   gap: 14px;
+}
+.likeRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 10px;
 }
 .playBtn {
   display: flex;
@@ -266,6 +277,17 @@
   color: rgba(255, 248, 238, 0.42);
 }
 
+/* Title/artist doubles as navigation, matching the player bar links. */
+.ambientMetaLink {
+  text-decoration: none;
+  transition: color var(--t), opacity var(--t);
+}
+.ambientMetaLink:hover {
+  color: #fff;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .ambientVisualizerCanvas {
   width: 100%;
   max-width: 390px;
@@ -276,10 +298,14 @@
 
 .likeActive {
   color: var(--accent-strong);
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.3);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
 }
 
 .likeActive:hover {
   color: #fff;
+  border-color: rgba(255, 255, 255, 0.4);
 }
 
 .ambientControls {

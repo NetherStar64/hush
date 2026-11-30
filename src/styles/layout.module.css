@@ -6,12 +6,15 @@
   height: 100vh;
   height: 100dvh;
   background: var(--bg-deep);
+  border-radius: var(--window-radius);
+  box-shadow: inset 0 0 0 1px var(--glass-border-subtle);
   overflow: hidden;
 }
 
 /* Subtle ambient album-art glow behind the liquid glass chrome. */
 .shellAmbient {
-  position: fixed;
+  /* `absolute`, not `fixed`: it must be clipped by .app's rounded corners. */
+  position: absolute;
   inset: 0;
   z-index: 0;
   pointer-events: none;
@@ -420,7 +423,18 @@
   overscroll-behavior: contain;
 }
 .viewTransition {
-  animation: hush-view-in 180ms ease-out both;
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease;
+}
+.viewIn {
+  opacity: 1;
+  transform: none;
+}
+.viewOut {
+  opacity: 0;
+  transform: translateY(-6px);
+  pointer-events: none;
 }
 
 .playerSlot {
@@ -441,6 +455,7 @@
   height: 100vh;
   height: 100dvh;
   background: var(--bg);
+  border-radius: var(--window-radius);
 }
 .splashMark {
   display: flex;

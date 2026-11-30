@@ -6,7 +6,6 @@ export type PlaybackStatus = "stopped" | "playing" | "paused";
 export type StarKind = "song" | "album";
 export type TransitionMode = "gapless" | "fade";
 export type TimelineStyle = "normal" | "waveform";
-export type SleepMode = "minutes" | "endOfTrack" | "endOfQueue";
 export type ArtistImageMode = "off" | "server" | "auto";
 
 export interface ArtistImageInfo {

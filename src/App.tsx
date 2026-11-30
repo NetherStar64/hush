@@ -1,5 +1,5 @@
 import { AlertCircle, X } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { HashRouter, Route, Routes, useLocation } from "react-router-dom";
 
 import { NowPlaying } from "./components/NowPlaying";
@@ -83,9 +83,6 @@ function handleUiCommand(action: string, value?: string) {
       if (value === "off" || value === "one" || value === "all") {
         player.setRepeat(value as RepeatMode);
       }
-      break;
-    case "miniClosed":
-      usePlayer.setState({ miniOpen: false });
       break;
     default:
       break;
@@ -324,16 +321,42 @@ function AmbientShellBackdrop() {
   );
 }
 
+/** How long the outgoing view fades before the incoming one mounts. */
+const VIEW_FADE_OUT_MS = 110;
+
 function AppShell() {
   const location = useLocation();
   const nowPlayingOpen = usePlayer((state) => state.nowPlayingOpen);
   const error = usePlayer((state) => state.error);
   const clearError = usePlayer((state) => state.clearError);
 
+  // Route crossfade: fade the current view out, swap routes, fade the new one
+  // in. Rendering from `displayLocation` keeps the old view mounted (and
+  // visible) for the duration of the fade-out.
+  const [displayLocation, setDisplayLocation] = useState(location);
+  const [viewPhase, setViewPhase] = useState<"in" | "out">("in");
+
   useEffect(() => {
-    const main = document.querySelector("[data-main]");
-    if (main) main.scrollTop = 0;
-  }, [location.pathname]);
+    if (location.pathname === displayLocation.pathname) {
+      // Query/state-only navigation (e.g. ?track=…): no transition needed.
+      if (
+        location.key !== displayLocation.key ||
+        location.search !== displayLocation.search
+      ) {
+        setDisplayLocation(location);
+      }
+      return;
+    }
+
+    setViewPhase("out");
+    const timer = window.setTimeout(() => {
+      const main = document.querySelector("[data-main]");
+      if (main) main.scrollTop = 0;
+      setDisplayLocation(location);
+      setViewPhase("in");
+    }, VIEW_FADE_OUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [location, displayLocation]);
 
   return (
     <>
@@ -345,10 +368,11 @@ function AppShell() {
         <Sidebar />
         <main className={styles.main} data-main>
           <div
-            key={location.pathname}
-            className={styles.viewTransition}
+            className={`${styles.viewTransition} ${
+              viewPhase === "out" ? styles.viewOut : styles.viewIn
+            }`}
           >
-            <Routes>
+            <Routes location={displayLocation}>
               <Route path="/" element={<Home />} />
               <Route path="/songs" element={<SongsView />} />
               <Route path="/together" element={<TogetherView />} />

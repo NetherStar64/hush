@@ -211,7 +211,11 @@
   align-items: center;
   gap: 14px;
   padding: 10px 12px 9px;
-  background: rgba(8, 8, 12, 0.84);
+  /* Tinted by the ambient album-art wash behind the app instead of a fixed
+     near-black slab, so the header blends with whatever colour the shell has. */
+  background: color-mix(in srgb, var(--bg-deep) 76%, transparent);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   border-bottom: 1px solid var(--glass-border-subtle);
   color: var(--text-faint);
   font-size: 11px;
@@ -460,31 +464,6 @@
 }
 
 /* ---------- Detail hero ---------- */
-.backRow {
-  display: flex;
-  margin-bottom: 14px;
-}
-.backBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 13px 0 9px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--glass-border);
-  background: var(--glass-bg-subtle);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  font-weight: 560;
-  transition: background var(--t), color var(--t), border-color var(--t);
-}
-.backBtn:hover {
-  background: var(--glass-bg-hover);
-  color: var(--text);
-  border-color: var(--glass-border-strong);
-}
-
 .hero {
   display: flex;
   align-items: flex-end;

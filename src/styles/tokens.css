@@ -55,6 +55,9 @@
   --glass-shadow-lg: 0 26px 68px rgba(0, 0, 0, 0.6),
     0 4px 16px rgba(0, 0, 0, 0.3);
 
+  /* Radius of the OS window itself (the window is transparent). */
+  --window-radius: 14px;
+
   --radius-xs: 6px;
   --radius-sm: 9px;
   --radius: 12px;

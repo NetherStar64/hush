@@ -140,7 +140,7 @@ fn make_branch_fakesink(sync: bool) -> Result<gst::Element, String> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FadeGoal {
-    /// Fade out, then pause (sleep timer / manual fade-out).
+    /// Fade out, then pause (manual fade-out).
     Pause,
     /// Fade out, then advance to the preloaded track (fade transitions).
     Advance,
@@ -187,7 +187,6 @@ struct Engine {
     next: Arc<Mutex<Option<(String, TrackInfo)>>>,
     pending_advance: Arc<Mutex<Option<(String, TrackInfo)>>>,
     gapless_enabled: Arc<AtomicBool>,
-    prevent_advance: Arc<AtomicBool>,
 
     /// Preloaded track that playbin has queued; the bookkeeping advance waits
     /// for the stream-start / end-of-track switch.
@@ -202,7 +201,6 @@ struct Engine {
     audio_device: Option<String>,
     fade_level: f64,
     fade_ramp: Option<FadeRamp>,
-    sleep_anchor: Option<f64>,
     boundary_ticks: u32,
 
     levels_enabled: bool,
@@ -266,7 +264,6 @@ pub fn run(
         next: Arc::new(Mutex::new(None)),
         pending_advance: Arc::new(Mutex::new(None)),
         gapless_enabled: Arc::new(AtomicBool::new(transition_mode == TransitionMode::Gapless)),
-        prevent_advance: Arc::new(AtomicBool::new(false)),
         awaiting_advance: None,
         advance_deadline: Instant::now(),
         awaiting_wrap_hits: 0,
@@ -277,7 +274,6 @@ pub fn run(
         audio_device,
         fade_level: 1.0,
         fade_ramp: None,
-        sleep_anchor: None,
         boundary_ticks: 0,
         levels_enabled: false,
         last_levels: None,
@@ -401,11 +397,6 @@ impl Engine {
                 };
                 self.start_fade(0.0, seconds, goal);
             }
-            Command::SleepAtTrackEnd { fade_seconds } => {
-                self.sleep_anchor = Some(fade_seconds.clamp(1.0, 60.0));
-                self.prevent_advance.store(true, Ordering::Relaxed);
-            }
-            Command::CancelSleep => self.cancel_sleep(),
             Command::QueryPosition(reply) => {
                 let position = self
                     .playback_position()
@@ -420,7 +411,7 @@ impl Engine {
         self.awaiting_advance = None;
         self.awaiting_wrap_hits = 0;
         self.clear_preload();
-        self.cancel_sleep();
+        self.reset_fade();
         self.fade_ramp = None;
         self.boundary_ticks = 0;
         self.fade_level = 1.0;
@@ -709,11 +700,8 @@ impl Engine {
         let next_for_signal = self.next.clone();
         let pending_for_signal = self.pending_advance.clone();
         let gapless_for_signal = self.gapless_enabled.clone();
-        let prevent_for_signal = self.prevent_advance.clone();
         let _ = playbin.connect("about-to-finish", false, move |_| {
-            if prevent_for_signal.load(Ordering::Relaxed)
-                || !gapless_for_signal.load(Ordering::Relaxed)
-            {
+            if !gapless_for_signal.load(Ordering::Relaxed) {
                 return None;
             }
             let Some(playbin_for_signal) = playbin_for_signal.upgrade() else {
@@ -799,8 +787,6 @@ impl Engine {
             }
         }
         self.mutate(|snapshot| snapshot.status = PlaybackStatus::Paused);
-        self.prevent_advance.store(false, Ordering::Relaxed);
-        self.sleep_anchor = None;
         self.fade_ramp = None;
         self.boundary_ticks = 0;
         self.emit_state();
@@ -813,7 +799,7 @@ impl Engine {
         self.awaiting_advance = None;
         self.awaiting_wrap_hits = 0;
         self.clear_preload();
-        self.cancel_sleep();
+        self.reset_fade();
         self.fade_ramp = None;
         self.boundary_ticks = 0;
         self.fade_level = 1.0;
@@ -838,8 +824,8 @@ impl Engine {
         if !position.is_finite() {
             return;
         }
-        // Seeking overrides a pending sleep/transition fade.
-        self.cancel_sleep();
+        // Seeking overrides a pending transition fade.
+        self.reset_fade();
         if let Some(ramp) = self.fade_ramp {
             if ramp.goal != FadeGoal::FadeIn {
                 self.fade_ramp = None;
@@ -1042,9 +1028,7 @@ impl Engine {
         });
     }
 
-    fn cancel_sleep(&mut self) {
-        self.sleep_anchor = None;
-        self.prevent_advance.store(false, Ordering::Relaxed);
+    fn reset_fade(&mut self) {
         if let Some(ramp) = self.fade_ramp {
             if ramp.goal == FadeGoal::Pause {
                 self.fade_ramp = None;
@@ -1105,34 +1089,20 @@ impl Engine {
             return;
         }
 
-        let sleep_ready = self
-            .sleep_anchor
-            .map(|seconds| remaining <= seconds.max(0.3) + 0.2)
-            .unwrap_or(false);
         let transition_ready = self.transition_mode == TransitionMode::Fade
             && self.has_next()
             && remaining <= self.fade_seconds + 0.2;
 
-        if sleep_ready || transition_ready {
+        if transition_ready {
             self.boundary_ticks = self.boundary_ticks.saturating_add(1);
             if self.boundary_ticks < BOUNDARY_DEBOUNCE_TICKS {
                 return;
             }
             self.boundary_ticks = 0;
-            let seconds = remaining.max(0.3);
-            if sleep_ready {
-                self.sleep_anchor = None;
-                self.prevent_advance.store(true, Ordering::Relaxed);
-                log_line(&format!(
-                    "boundary: sleep fade trigger remaining={remaining:.2}s"
-                ));
-                self.start_fade(0.0, seconds, FadeGoal::Pause);
-            } else {
-                log_line(&format!(
-                    "boundary: fade transition trigger remaining={remaining:.2}s"
-                ));
-                self.start_fade(0.0, seconds, FadeGoal::Advance);
-            }
+            log_line(&format!(
+                "boundary: fade transition trigger remaining={remaining:.2}s"
+            ));
+            self.start_fade(0.0, remaining.max(0.3), FadeGoal::Advance);
         } else {
             self.boundary_ticks = 0;
         }
@@ -1491,19 +1461,20 @@ impl Engine {
     }
 
     fn on_eos(&mut self) {
-        // A sleep fade may still be ramping when the stream ends; finish it as
+        // A fade-out may still be ramping when the stream ends; finish it as
         // a pause instead of advancing.
-        let pausing = self.sleep_anchor.is_some()
-            || matches!(self.fade_ramp.map(|ramp| ramp.goal), Some(FadeGoal::Pause));
+        let pausing = matches!(
+            self.fade_ramp.map(|ramp| ramp.goal),
+            Some(FadeGoal::Pause)
+        );
         if pausing {
-            self.sleep_anchor = None;
             self.fade_ramp = None;
             self.boundary_ticks = 0;
             self.fade_level = 0.0;
             if let Some(element) = self.fade_el.clone() {
                 element.set_property("volume", 0.0);
             }
-            log_line("boundary: eos during sleep fade, pausing");
+            log_line("boundary: eos during fade-out, pausing");
             self.pause_internal();
             return;
         }
@@ -1554,7 +1525,7 @@ impl Engine {
         self.awaiting_advance = None;
         self.awaiting_wrap_hits = 0;
         self.clear_preload();
-        self.cancel_sleep();
+        self.reset_fade();
         self.teardown();
         self.mutate(|snapshot| {
             snapshot.status = PlaybackStatus::Stopped;

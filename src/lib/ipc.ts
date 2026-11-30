@@ -147,9 +147,6 @@ export const api = {
     invoke<void>("player_set_transition", { mode, seconds }),
   playerFadeOut: (seconds: number, pauseAfter = true) =>
     invoke<void>("player_fade_out", { seconds, pauseAfter }),
-  playerSleepAtEnd: (fadeSeconds: number) =>
-    invoke<void>("player_sleep_at_end", { fadeSeconds }),
-  playerCancelSleep: () => invoke<void>("player_cancel_sleep"),
   playerSetReplayGain: (mode: ReplayGainMode) =>
     invoke<void>("player_set_replaygain", { mode }),
   listAudioDevices: () => invoke<AudioDevice[]>("list_audio_devices"),
@@ -164,14 +161,10 @@ export const api = {
   setPlaybackModes: (shuffle: boolean, repeat: RepeatMode) =>
     invoke<void>("set_playback_modes", { shuffle, repeat }),
 
-  toggleMiniPlayer: (open: boolean) =>
-    invoke<void>("toggle_mini_player", { open }),
   quitApp: () => invoke<void>("quit_app"),
   showMain: () => invoke<void>("show_main"),
   emitUiCommand: (action: string, value: string | null = null) =>
     invoke<void>("emit_ui_command", { action, value }),
-  broadcastTrack: (track: TrackInfo | null) =>
-    invoke<void>("broadcast_track", { track }),
 
   sessionCreate: () => invoke<void>("session_create"),
   sessionJoin: (code: string) => invoke<void>("session_join", { code }),

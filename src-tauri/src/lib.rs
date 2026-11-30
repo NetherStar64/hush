@@ -135,8 +135,7 @@ pub fn run() {
                 http,
             });
 
-            // Persist volume + window size when the main window is closed, even
-            // if another window (the mini player) is still open.
+            // Persist volume + window size when the main window is closed.
             if let Some(window) = app.get_webview_window("main") {
                 let handle = app.handle().clone();
                 window.on_window_event(move |event| {
@@ -201,18 +200,14 @@ pub fn run() {
             commands::player_set_levels_enabled,
             commands::player_set_transition,
             commands::player_fade_out,
-            commands::player_sleep_at_end,
-            commands::player_cancel_sleep,
             commands::player_set_replaygain,
             commands::get_player_state,
             commands::get_current_track,
             commands::set_playback_modes,
             commands::updater_supported,
-            commands::toggle_mini_player,
             commands::quit_app,
             commands::show_main,
             commands::emit_ui_command,
-            commands::broadcast_track,
             commands::session_create,
             commands::session_join,
             commands::session_leave,

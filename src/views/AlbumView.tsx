@@ -5,7 +5,6 @@ import { Link, useLocation, useParams, useSearchParams } from "react-router-dom"
 import { AlbumCard } from "../components/library/AlbumCard";
 import { AsyncContent } from "../components/ui/AsyncContent";
 import { Artwork } from "../components/ui/Artwork";
-import { BackButton } from "../components/ui/BackButton";
 import { ExplicitBadge } from "../components/ui/ExplicitBadge";
 import { NotConfigured } from "../components/ui/NotConfigured";
 import { TrackList } from "../components/library/TrackList";
@@ -317,7 +316,6 @@ export function AlbumView() {
 
   return (
     <div className={styles.page}>
-      <BackButton to="/albums" label="Albums" showLabel={false} />
       <AsyncContent state={state} loadingLabel="Loading album…">
         {(detail) => (detail ? <AlbumBody detail={detail} /> : null)}
       </AsyncContent>

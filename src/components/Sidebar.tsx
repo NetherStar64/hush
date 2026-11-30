@@ -24,7 +24,7 @@ interface NavEntry {
 }
 
 const listenItems: NavEntry[] = [
-  { to: "/", label: "Listen Now", icon: Home, end: true },
+  { to: "/", label: "Home", icon: Home, end: true },
   { to: "/together", label: "Listen Together", icon: Handshake },
 ];
 

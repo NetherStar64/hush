@@ -2,7 +2,6 @@ import {
   ChevronDown,
   Heart,
   Pause,
-  PictureInPicture2,
   Play,
   Repeat,
   Repeat1,
@@ -11,6 +10,7 @@ import {
   SkipForward,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { formatTime, isExplicit } from "../lib/format";
 import {
@@ -32,7 +32,6 @@ import { WindowControls } from "./ui/WindowControls";
 export function NowPlaying() {
   const open = usePlayer((state) => state.nowPlayingOpen);
   const setOpen = usePlayer((state) => state.setNowPlayingOpen);
-  const toggleMini = usePlayer((state) => state.toggleMini);
   const stars = useLibrary((state) => state.stars);
   const toggleStar = useLibrary((state) => state.toggleStar);
 
@@ -72,7 +71,7 @@ export function NowPlaying() {
   return (
     <section
       className={`${fullscreen.overlay} ${fullscreen.overlayAmbient}`}
-      aria-label="Ambient lyrics"
+      aria-label="Fullscreen player"
     >
       <div className={fullscreen.ambientBackdrop} aria-hidden="true">
         <Artwork
@@ -92,16 +91,8 @@ export function NowPlaying() {
           <button
             type="button"
             className={fullscreen.ctrlBtn}
-            onClick={() => void toggleMini()}
-            aria-label="Mini player"
-          >
-            <PictureInPicture2 size={16} />
-          </button>
-          <button
-            type="button"
-            className={fullscreen.ctrlBtn}
             onClick={() => setOpen(false)}
-            aria-label="Close ambient lyrics"
+            aria-label="Close fullscreen"
           >
             <ChevronDown size={20} />
           </button>
@@ -126,13 +117,38 @@ export function NowPlaying() {
 
           <div className={fullscreen.ambientMeta}>
             <div className={fullscreen.titleRow}>
-              <span className={fullscreen.ambientTitle}>
-                {track?.title ?? "Nothing playing"}
-              </span>
+              {track?.albumId ? (
+                <Link
+                  to={{
+                    pathname: `/albums/${track.albumId}`,
+                    search: `?track=${track.id}`,
+                  }}
+                  className={`${fullscreen.ambientTitle} ${fullscreen.ambientMetaLink}`}
+                  title={track.title}
+                  onClick={() => setOpen(false)}
+                >
+                  {track.title || "Unknown title"}
+                </Link>
+              ) : (
+                <span className={fullscreen.ambientTitle}>
+                  {track?.title ?? "Nothing playing"}
+                </span>
+              )}
               {isExplicit(track) ? <ExplicitBadge /> : null}
             </div>
             <div className={fullscreen.ambientArtist}>
-              {track?.artist ?? "—"}
+              {track?.artistId && track.artist ? (
+                <Link
+                  to={`/artists/${track.artistId}`}
+                  className={fullscreen.ambientMetaLink}
+                  title={track.artist}
+                  onClick={() => setOpen(false)}
+                >
+                  {track.artist}
+                </Link>
+              ) : (
+                (track?.artist ?? "—")
+              )}
             </div>
             {track?.album ? (
               <div className={fullscreen.ambientAlbum}>{track.album}</div>
@@ -202,6 +218,8 @@ export function NowPlaying() {
               >
                 {repeat === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}
               </button>
+            </div>
+            <div className={fullscreen.likeRow}>
               <button
                 type="button"
                 className={`${fullscreen.ctrlBtn} ${isLiked ? fullscreen.likeActive : ""}`}

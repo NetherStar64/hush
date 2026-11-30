@@ -7,7 +7,6 @@ import type {
   PlayerSnapshot,
   RepeatMode,
   ReplayGainMode,
-  SleepMode,
   Song,
   TrackInfo,
   WaveformData,
@@ -21,8 +20,6 @@ const SESSION_SAVE_HEARTBEAT_MS = 5_000;
 // Module-scoped scrobble bookkeeping (not reactive).
 let scrobbleId: string | null = null;
 let scrobbleStartedAt = 0;
-let sleepTimeout: number | null = null;
-let sleepFadeTimeout: number | null = null;
 
 // Persistent-session bookkeeping (not reactive).
 let sessionSaveTimer: number | null = null;
@@ -114,36 +111,6 @@ function heartbeatSessionSave(get: () => PlayerStore): void {
   }
 }
 
-function clearSleepTimers(): void {
-  if (sleepTimeout != null) {
-    window.clearTimeout(sleepTimeout);
-    sleepTimeout = null;
-  }
-  if (sleepFadeTimeout != null) {
-    window.clearTimeout(sleepFadeTimeout);
-    sleepFadeTimeout = null;
-  }
-}
-
-function armSleepQueueEnd(get: () => PlayerStore): void {
-  const state = get();
-  if (state.sleepMode !== "endOfQueue" || !state.queue.length) return;
-  if (state.currentIndex >= state.queue.length - 1) {
-    void api.playerSleepAtEnd(20).catch(() => {});
-  } else {
-    void api.playerCancelSleep().catch(() => {});
-  }
-}
-
-function armSleepOnNewTrack(get: () => PlayerStore): void {
-  const state = get();
-  if (state.sleepMode === "endOfTrack") {
-    void api.playerSleepAtEnd(20).catch(() => {});
-  } else if (state.sleepMode === "endOfQueue") {
-    armSleepQueueEnd(get);
-  }
-}
-
 interface PlayerStore {
   status: PlaybackStatus;
   position: number;
@@ -165,10 +132,6 @@ interface PlayerStore {
   error: string | null;
   nowPlayingOpen: boolean;
   queueOpen: boolean;
-  miniOpen: boolean;
-  sleepTimerEndsAt: number | null;
-  sleepTimerMinutes: number | null;
-  sleepMode: SleepMode | null;
   /** Set when a queue was restored from disk and playback has not started yet. */
   restoredPosition: number | null;
 
@@ -176,7 +139,6 @@ interface PlayerStore {
   resumeRestored: () => void;
   preloadNext: () => void;
   onAdvanced: (trackId: string) => void;
-  setSleepMode: (mode: SleepMode | null) => void;
 
   applySnapshot: (snapshot: PlayerSnapshot) => void;
   applyPosition: (position: number, duration: number) => void;
@@ -213,8 +175,6 @@ interface PlayerStore {
 
   setNowPlayingOpen: (open: boolean) => void;
   setQueueOpen: (open: boolean) => void;
-  toggleMini: () => Promise<void>;
-  setSleepTimer: (minutes: number | null) => void;
   clearError: () => void;
   init: () => Promise<void>;
 }
@@ -259,8 +219,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         set({ error: String(err), status: "stopped", buffering: false });
       });
 
-    armSleepOnNewTrack(get);
-
     void api
       .getWaveform(song.id)
       .then((data) => {
@@ -292,10 +250,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     error: null,
     nowPlayingOpen: false,
     queueOpen: false,
-    miniOpen: false,
-    sleepTimerEndsAt: null,
-    sleepTimerMinutes: null,
-    sleepMode: null,
     restoredPosition: null,
 
     restoreSession: async () => {
@@ -377,7 +331,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
           if (token !== loadToken) return;
           set({ error: String(err), status: "stopped", buffering: false });
         });
-      armSleepOnNewTrack(get);
     },
 
     preloadNext: () => {
@@ -463,7 +416,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
       scheduleSessionSave(get);
       get().preloadNext();
-      armSleepOnNewTrack(get);
     },
 
     applySnapshot: (snapshot) => {
@@ -484,25 +436,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         buffering: snapshot.buffering,
         track: snapshot.track,
       }));
-
-      // The engine pauses itself when a sleep fade completes; clear the mode.
-      const current = get();
-      if (current.sleepMode != null && snapshot.status === "paused") {
-        const totalDuration = snapshot.duration || current.duration;
-        const reachedEnd =
-          current.sleepMode === "minutes"
-            ? current.sleepTimerEndsAt != null &&
-              Date.now() >= current.sleepTimerEndsAt - 25_000
-            : totalDuration > 0 && snapshot.position >= totalDuration - 25;
-        if (reachedEnd) {
-          clearSleepTimers();
-          set({
-            sleepMode: null,
-            sleepTimerEndsAt: null,
-            sleepTimerMinutes: null,
-          });
-        }
-      }
     },
 
     applyPosition: (position, duration) => {
@@ -674,7 +607,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
           : { position: target },
       );
       scheduleSessionSave(get);
-      armSleepOnNewTrack(get);
     },
 
     seekRelative: (delta) => {
@@ -804,7 +736,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       set({ queue: nextQueue, baseQueue: nextBase });
       scheduleSessionSave(get);
       get().preloadNext();
-      armSleepQueueEnd(get);
     },
 
     addToQueue: (song) => {
@@ -815,7 +746,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       });
       scheduleSessionSave(get);
       get().preloadNext();
-      armSleepQueueEnd(get);
     },
 
     removeFromQueue: (index) => {
@@ -856,8 +786,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
       if (index === currentIndex) {
         loadIndex(Math.min(index, nextQueue.length - 1));
-      } else {
-        armSleepQueueEnd(get);
       }
     },
 
@@ -889,7 +817,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       }
       scheduleSessionSave(get);
       get().preloadNext();
-      armSleepQueueEnd(get);
     },
 
     clearQueue: () => {
@@ -899,7 +826,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       cancelScheduledSessionSave();
       void api.clearPlayerSession().catch(() => {});
       void api.playerClearPreload().catch(() => {});
-      void api.playerCancelSleep().catch(() => {});
       set({
         queue: [],
         baseQueue: [],
@@ -909,11 +835,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         position: 0,
         duration: 0,
         restoredPosition: null,
-        sleepMode: null,
-        sleepTimerEndsAt: null,
-        sleepTimerMinutes: null,
       });
-      clearSleepTimers();
       void api.playerStop();
     },
 
@@ -924,85 +846,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
           : { nowPlayingOpen: false },
       ),
     setQueueOpen: (open) => set({ queueOpen: open }),
-
-    toggleMini: async () => {
-      const open = !get().miniOpen;
-      set({ miniOpen: open });
-      try {
-        await api.toggleMiniPlayer(open);
-      } catch {
-        set({ miniOpen: !open });
-      }
-    },
-
-    setSleepTimer: (minutes) => {
-      clearSleepTimers();
-      void api.playerCancelSleep().catch(() => {});
-
-      if (minutes == null || minutes <= 0) {
-        set({ sleepTimerEndsAt: null, sleepTimerMinutes: null, sleepMode: null });
-        return;
-      }
-
-      const endsAt = Date.now() + minutes * 60_000;
-      set({
-        sleepTimerEndsAt: endsAt,
-        sleepTimerMinutes: minutes,
-        sleepMode: "minutes",
-      });
-
-      // Start a gentle 20 s fade slightly before the deadline; the engine
-      // pauses itself when the ramp completes.
-      const fadeDelay = Math.max(0, endsAt - Date.now() - 20_000);
-      sleepFadeTimeout = window.setTimeout(() => {
-        sleepFadeTimeout = null;
-        if (get().sleepTimerEndsAt === endsAt) {
-          void api.playerFadeOut(20, true).catch(() => {});
-        }
-      }, fadeDelay);
-
-      sleepTimeout = window.setTimeout(
-        () => {
-          sleepTimeout = null;
-          const state = get();
-          if (state.sleepTimerEndsAt === endsAt) {
-            set({
-              sleepTimerEndsAt: null,
-              sleepTimerMinutes: null,
-              sleepMode: null,
-            });
-            state.pause();
-          }
-        },
-        Math.max(0, endsAt - Date.now()),
-      );
-    },
-
-    setSleepMode: (mode) => {
-      clearSleepTimers();
-      void api.playerCancelSleep().catch(() => {});
-
-      if (mode == null) {
-        set({
-          sleepMode: null,
-          sleepTimerEndsAt: null,
-          sleepTimerMinutes: null,
-        });
-        return;
-      }
-
-      set({
-        sleepMode: mode,
-        sleepTimerEndsAt: null,
-        sleepTimerMinutes: null,
-      });
-
-      if (mode === "endOfTrack") {
-        void api.playerSleepAtEnd(20).catch(() => {});
-      } else if (mode === "endOfQueue") {
-        armSleepQueueEnd(get);
-      }
-    },
 
     clearError: () => set({ error: null }),
 

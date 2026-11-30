@@ -12,7 +12,8 @@ body,
 
 body {
   margin: 0;
-  background: var(--bg-deep);
+  /* The native window is transparent so the app shell's rounded corners show. */
+  background: transparent;
   color: var(--text);
   font-family: var(--font);
   font-size: 15px;
@@ -115,18 +116,6 @@ textarea {
   }
   to {
     opacity: 1;
-  }
-}
-
-/* Routed view fade-in. */
-@keyframes hush-view-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
   }
 }
 

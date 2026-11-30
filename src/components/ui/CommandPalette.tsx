@@ -5,8 +5,8 @@ import {
   Home,
   ListMusic,
   Mic2,
+  Maximize2,
   Music,
-  PictureInPicture2,
   Play,
   Repeat,
   Search,
@@ -14,7 +14,6 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
-  Sparkles,
   Tag,
   Users,
   Volume2,
@@ -222,23 +221,12 @@ export function CommandPalette() {
         },
       },
       {
-        id: "act:mini",
+        id: "act:fullscreen",
         section: "Actions",
-        title: "Toggle mini player",
-        keywords: "mini pip floating window",
-        icon: <PictureInPicture2 size={15} />,
-        run: () => {
-          void usePlayer.getState().toggleMini();
-          close();
-        },
-      },
-      {
-        id: "act:ambient",
-        section: "Actions",
-        title: "Toggle Ambient Lyrics",
+        title: "Toggle Fullscreen",
         keywords:
-          "ambient lyrics cozy cinema visualizer fullscreen now playing",
-        icon: <Sparkles size={15} />,
+          "fullscreen ambient lyrics cozy cinema visualizer now playing",
+        icon: <Maximize2 size={15} />,
         run: () => {
           const p = usePlayer.getState();
           p.setNowPlayingOpen(!p.nowPlayingOpen);

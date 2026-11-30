@@ -114,10 +114,6 @@ pub enum Command {
         seconds: f64,
         pause_after: bool,
     },
-    SleepAtTrackEnd {
-        fade_seconds: f64,
-    },
-    CancelSleep,
     /// Ask the engine for the pipeline's exact position (used for lyric tap-sync).
     QueryPosition(Sender<f64>),
 }

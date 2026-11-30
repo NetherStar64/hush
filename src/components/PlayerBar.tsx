@@ -1,17 +1,16 @@
 import {
+  Heart,
   ListMusic,
-  Moon,
+  Maximize2,
   Pause,
-  PictureInPicture2,
   Play,
   Repeat,
   Repeat1,
   Shuffle,
   SkipBack,
   SkipForward,
-  Sparkles,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import {
@@ -21,6 +20,7 @@ import {
   formatTime,
 } from "../lib/format";
 import type { TrackInfo } from "../lib/types";
+import { useLibrary } from "../store/library";
 import { usePlayer } from "../store/player";
 import styles from "../styles/player.module.css";
 import ui from "../styles/ui.module.css";
@@ -28,8 +28,6 @@ import { Artwork } from "./ui/Artwork";
 import { JamReactButton } from "./ui/JamReactions";
 import { TimelineSeek } from "./ui/TimelineSeek";
 import { VolumeControl } from "./ui/VolumeControl";
-
-const SLEEP_MINUTES = [15, 30, 45, 60, 90];
 
 export function PlayerBar() {
   const track = usePlayer((state) => state.track);
@@ -47,41 +45,9 @@ export function PlayerBar() {
   const setNowPlayingOpen = usePlayer((state) => state.setNowPlayingOpen);
   const queueOpen = usePlayer((state) => state.queueOpen);
   const setQueueOpen = usePlayer((state) => state.setQueueOpen);
-  const miniOpen = usePlayer((state) => state.miniOpen);
-  const toggleMini = usePlayer((state) => state.toggleMini);
-  const sleepTimerEndsAt = usePlayer((state) => state.sleepTimerEndsAt);
-  const sleepTimerMinutes = usePlayer((state) => state.sleepTimerMinutes);
-  const sleepMode = usePlayer((state) => state.sleepMode);
-  const setSleepTimer = usePlayer((state) => state.setSleepTimer);
-  const setSleepMode = usePlayer((state) => state.setSleepMode);
-
-  const [sleepOpen, setSleepOpen] = useState(false);
-  const sleepRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!sleepOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (sleepRef.current && !sleepRef.current.contains(event.target as Node)) {
-        setSleepOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onPointerDown, true);
-    return () => window.removeEventListener("mousedown", onPointerDown, true);
-  }, [sleepOpen]);
-
-  const sleepActive = sleepMode != null;
-  const sleepRemaining =
-    sleepTimerEndsAt != null
-      ? Math.max(0, Math.ceil((sleepTimerEndsAt - Date.now()) / 60000))
-      : 0;
-  const sleepTitle =
-    sleepMode === "endOfTrack"
-      ? "Sleep timer: end of this track"
-      : sleepMode === "endOfQueue"
-        ? "Sleep timer: end of queue"
-        : sleepActive
-          ? `Sleep timer: ${sleepRemaining} min left`
-          : "Sleep timer";
+  const currentSong = usePlayer((state) => state.queue[state.currentIndex]);
+  const stars = useLibrary((state) => state.stars);
+  const toggleStar = useLibrary((state) => state.toggleStar);
 
   const quality = useMemo(() => {
     if (!track) return null;
@@ -104,6 +70,12 @@ export function PlayerBar() {
         ? `RG ${replaygain} · ${gainApplied > 0 ? "+" : ""}${gainApplied.toFixed(1)} dB`
         : `RG ${replaygain}`;
 
+  const isLiked = Boolean(
+    track &&
+      (stars[`song:${track.id}`] ??
+        Boolean(currentSong?.id === track.id && currentSong.starred)),
+  );
+
   return (
     <footer className={styles.bar}>
       <div className={styles.left}>
@@ -111,7 +83,7 @@ export function PlayerBar() {
           type="button"
           className={styles.artWrap}
           onClick={() => hasTrack && setNowPlayingOpen(true)}
-          aria-label="Open ambient lyrics"
+          aria-label="Open fullscreen"
           disabled={!hasTrack}
         >
           <Artwork
@@ -156,7 +128,9 @@ export function PlayerBar() {
           {(quality || rgLabel) && (
             <span className={styles.metaBadges}>
               {quality ? (
-                <span className={ui.badge}>{quality}</span>
+                <span className={`${ui.badge} ${ui.badgeSurface}`}>
+                  {quality}
+                </span>
               ) : null}
               {rgLabel ? (
                 <span className={`${ui.badge} ${ui.badgeAccent}`}>{rgLabel}</span>
@@ -235,85 +209,20 @@ export function PlayerBar() {
 
       <div className={styles.right}>
         <JamReactButton className={styles.ctrlBtn} placement="up" />
-        <div className={styles.popoverWrap} ref={sleepRef}>
-          <button
-            type="button"
-            className={`${styles.ctrlBtn} ${sleepActive ? styles.sleepActive : ""}`}
-            onClick={() => setSleepOpen((open) => !open)}
-            aria-label="Sleep timer"
-            aria-haspopup="menu"
-            aria-expanded={sleepOpen}
-            title={sleepTitle}
-          >
-            <Moon size={16} />
-          </button>
-          {sleepOpen ? (
-            <div className={styles.popover} role="menu">
-              <div className={styles.popoverLabel}>Sleep timer</div>
-              <button
-                type="button"
-                role="menuitemradio"
-                aria-checked={sleepMode == null}
-                className={`${styles.popoverItem} ${sleepMode == null ? styles.popoverItemActive : ""}`}
-                onClick={() => {
-                  setSleepMode(null);
-                  setSleepOpen(false);
-                }}
-              >
-                <span>Off</span>
-              </button>
-              {SLEEP_MINUTES.map((minutes) => {
-                const selected =
-                  sleepMode === "minutes" && sleepTimerMinutes === minutes;
-                return (
-                  <button
-                    key={minutes}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={selected}
-                    className={`${styles.popoverItem} ${selected ? styles.popoverItemActive : ""}`}
-                    onClick={() => {
-                      setSleepTimer(minutes);
-                      setSleepOpen(false);
-                    }}
-                  >
-                    <span>{minutes} minutes</span>
-                    {selected ? (
-                      <span className={styles.popoverHint}>
-                        {sleepRemaining} min
-                      </span>
-                    ) : null}
-                  </button>
-                );
-              })}
-              <div className={styles.popoverLabel}>Or at the end</div>
-              <button
-                type="button"
-                role="menuitemradio"
-                aria-checked={sleepMode === "endOfTrack"}
-                className={`${styles.popoverItem} ${sleepMode === "endOfTrack" ? styles.popoverItemActive : ""}`}
-                onClick={() => {
-                  setSleepMode("endOfTrack");
-                  setSleepOpen(false);
-                }}
-              >
-                <span>End of this track</span>
-              </button>
-              <button
-                type="button"
-                role="menuitemradio"
-                aria-checked={sleepMode === "endOfQueue"}
-                className={`${styles.popoverItem} ${sleepMode === "endOfQueue" ? styles.popoverItemActive : ""}`}
-                onClick={() => {
-                  setSleepMode("endOfQueue");
-                  setSleepOpen(false);
-                }}
-              >
-                <span>End of queue</span>
-              </button>
-            </div>
-          ) : null}
-        </div>
+        <button
+          type="button"
+          className={`${styles.ctrlBtn} ${isLiked ? styles.likeActive : ""}`}
+          onClick={() => {
+            if (!track) return;
+            toggleStar("song", track.id, isLiked);
+          }}
+          aria-label={isLiked ? "Remove from liked songs" : "Like song"}
+          aria-pressed={isLiked}
+          title={isLiked ? "Liked" : "Like song"}
+          disabled={!hasTrack}
+        >
+          <Heart size={16} fill={isLiked ? "currentColor" : "none"} />
+        </button>
 
         <button
           type="button"
@@ -335,21 +244,11 @@ export function PlayerBar() {
           type="button"
           className={`${styles.ctrlBtn} ${nowPlayingOpen ? styles.queueActive : ""}`}
           onClick={() => setNowPlayingOpen(!nowPlayingOpen)}
-          aria-label="Ambient lyrics"
+          aria-label="Fullscreen"
           aria-pressed={nowPlayingOpen}
-          title="Ambient lyrics"
+          title="Fullscreen"
         >
-          <Sparkles size={16} />
-        </button>
-
-        <button
-          type="button"
-          className={`${styles.ctrlBtn} ${miniOpen ? styles.queueActive : ""}`}
-          onClick={() => void toggleMini()}
-          aria-label="Mini player"
-          aria-pressed={miniOpen}
-        >
-          <PictureInPicture2 size={16} />
+          <Maximize2 size={16} />
         </button>
       </div>
     </footer>
