@@ -6,7 +6,6 @@ import {
   Home,
   ListMusic,
   Music,
-  Music2,
   Settings,
   Users,
 } from "lucide-react";
@@ -32,7 +31,6 @@ const libraryItems: NavEntry[] = [
   { to: "/artists", label: "Artists", icon: Users },
   { to: "/albums", label: "Albums", icon: Disc3 },
   { to: "/songs", label: "Songs", icon: Music },
-  { to: "/genres", label: "Genres", icon: Music2 },
   { to: "/playlists", label: "Playlists", icon: ListMusic },
   { to: "/liked", label: "Liked Songs", icon: Heart },
   { to: "/lyrics", label: "Lyrics", icon: FileText },

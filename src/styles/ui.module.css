@@ -192,9 +192,10 @@
   border-color: var(--accent-dim);
   background: var(--accent-ghost);
 }
-/* Same filled surface and text colour as .badgeAccent. */
+/* Same filled surface, text colour and outline as .badgeAccent. */
 .badgeSurface {
   background: var(--accent-ghost);
+  border-color: var(--accent-dim);
   color: var(--accent);
 }
 

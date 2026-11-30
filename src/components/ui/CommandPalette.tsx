@@ -14,7 +14,6 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
-  Tag,
   Users,
   Volume2,
   VolumeX,
@@ -272,13 +271,6 @@ export function CommandPalette() {
         title: "Artists",
         icon: <Mic2 size={15} />,
         run: go("/artists"),
-      },
-      {
-        id: "nav:genres",
-        section: "Navigate",
-        title: "Genres",
-        icon: <Tag size={15} />,
-        run: go("/genres"),
       },
       {
         id: "nav:playlists",

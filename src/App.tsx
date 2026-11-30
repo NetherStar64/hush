@@ -30,7 +30,6 @@ import { AlbumsView } from "./views/AlbumsView";
 import { ArtistView } from "./views/ArtistView";
 import { ArtistsView } from "./views/ArtistsView";
 import { GenreView } from "./views/GenreView";
-import { GenresView } from "./views/GenresView";
 import { Home } from "./views/Home";
 import { LikedView } from "./views/LikedView";
 import { LyricsEditorView } from "./views/LyricsEditorView";
@@ -380,7 +379,6 @@ function AppShell() {
               <Route path="/artists/:id" element={<ArtistView />} />
               <Route path="/albums" element={<AlbumsView />} />
               <Route path="/albums/:id" element={<AlbumView />} />
-              <Route path="/genres" element={<GenresView />} />
               <Route path="/genres/:name" element={<GenreView />} />
               <Route path="/playlists" element={<PlaylistsView />} />
               <Route path="/playlists/:id" element={<PlaylistView />} />

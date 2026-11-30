@@ -7,6 +7,7 @@ import {
   type DragEvent,
   type MouseEvent,
 } from "react";
+import { Link } from "react-router-dom";
 
 import { formatTime, isExplicit } from "../../lib/format";
 import { getSpectrumBands, SPECTRUM_BANDS } from "../../lib/spectrum";
@@ -214,21 +215,55 @@ const TrackRow = memo(function TrackRow({
 
       <div className={styles.main}>
         <div className={styles.titleRow}>
-          <span className={styles.title} title={song.title}>
-            {song.title || "Unknown title"}
-          </span>
+          {song.albumId ? (
+            <Link
+              to={{
+                pathname: `/albums/${song.albumId}`,
+                search: `?track=${song.id}`,
+              }}
+              className={`${styles.title} ${styles.titleLink}`}
+              title={song.title}
+              draggable={false}
+            >
+              {song.title || "Unknown title"}
+            </Link>
+          ) : (
+            <span className={styles.title} title={song.title}>
+              {song.title || "Unknown title"}
+            </span>
+          )}
           {isExplicit(song) ? <ExplicitBadge /> : null}
         </div>
         {song.artist ? (
           <div className={styles.sub} title={song.artist}>
-            {song.artist}
+            {song.artistId ? (
+              <Link
+                to={`/artists/${song.artistId}`}
+                className={styles.subLink}
+                draggable={false}
+              >
+                {song.artist}
+              </Link>
+            ) : (
+              song.artist
+            )}
           </div>
         ) : null}
       </div>
 
       {showAlbum ? (
         <div className={styles.albumCell} title={song.album ?? ""}>
-          {song.album ?? "—"}
+          {song.album && song.albumId ? (
+            <Link
+              to={`/albums/${song.albumId}`}
+              className={styles.albumLink}
+              draggable={false}
+            >
+              {song.album}
+            </Link>
+          ) : (
+            (song.album ?? "—")
+          )}
         </div>
       ) : null}
 

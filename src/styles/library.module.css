@@ -345,6 +345,21 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.titleLink,
+.subLink,
+.albumLink {
+  text-decoration: none;
+  transition: color var(--t);
+}
+.titleLink:hover,
+.albumLink:hover {
+  color: var(--accent);
+}
+.subLink:hover {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .albumCell {
   min-width: 0;
   font-size: 13.5px;
