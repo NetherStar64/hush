@@ -8,6 +8,7 @@ import type {
   AudioDevice,
   ReplayGainMode,
   Settings,
+  TimelineStyle,
   TransitionMode,
 } from "../../lib/types";
 import ui from "../../styles/ui.module.css";
@@ -133,6 +134,27 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
             update({ replaygainPreamp: Math.round(value - 12) })
           }
         />
+      </div>
+
+      <div className={styles.rowBetween}>
+        <div>
+          <div className={styles.rowLabel}>Timeline</div>
+          <div className={styles.rowHint}>
+            A plain progress bar, or a waveform drawn from the track's peaks.
+          </div>
+        </div>
+        <div className={ui.segmented}>
+          {(["normal", "waveform"] as TimelineStyle[]).map((style) => (
+            <button
+              key={style}
+              type="button"
+              className={`${ui.segment} ${form.timelineStyle === style ? ui.segmentActive : ""}`}
+              onClick={() => update({ timelineStyle: style })}
+            >
+              {style === "normal" ? "Normal" : "Waveform"}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div>

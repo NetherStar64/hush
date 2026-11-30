@@ -5,6 +5,7 @@ export type RepeatMode = "off" | "one" | "all";
 export type PlaybackStatus = "stopped" | "playing" | "paused";
 export type StarKind = "song" | "album";
 export type TransitionMode = "gapless" | "fade";
+export type TimelineStyle = "normal" | "waveform";
 export type SleepMode = "minutes" | "endOfTrack" | "endOfQueue";
 export type ArtistImageMode = "off" | "server" | "auto";
 
@@ -198,6 +199,7 @@ export interface Settings {
   transitionMode: TransitionMode;
   fadeSeconds: number;
   spectrumBoost: number;
+  timelineStyle: TimelineStyle;
   audioDevice?: string | null;
   discordEnabled: boolean;
   discordClientId: string;

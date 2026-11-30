@@ -34,6 +34,16 @@ pub enum TransitionMode {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum TimelineStyle {
+    /// Plain progress bar.
+    #[default]
+    Normal,
+    /// Analysed peak waveform.
+    Waveform,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ArtistImageMode {
     Off,
     /// Only use images provided by the music server (`artistImageUrl`).
@@ -89,6 +99,8 @@ pub struct Settings {
     pub discord_use_cover: bool,
 
     // --- appearance / misc ---
+    /// Seek bar style: plain progress bar or analysed waveform.
+    pub timeline_style: TimelineStyle,
     /// Artist artwork: off, server-only, or automatic external fetch.
     pub artist_images: ArtistImageMode,
 
@@ -135,6 +147,7 @@ impl Default for Settings {
             discord_timestamps: true,
             discord_use_cover: true,
 
+            timeline_style: TimelineStyle::Normal,
             artist_images: ArtistImageMode::Auto,
 
             auto_update: true,

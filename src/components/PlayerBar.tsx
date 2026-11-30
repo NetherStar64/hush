@@ -26,8 +26,8 @@ import styles from "../styles/player.module.css";
 import ui from "../styles/ui.module.css";
 import { Artwork } from "./ui/Artwork";
 import { JamReactButton } from "./ui/JamReactions";
+import { TimelineSeek } from "./ui/TimelineSeek";
 import { VolumeControl } from "./ui/VolumeControl";
-import { WaveformSeek } from "./ui/WaveformSeek";
 
 const SLEEP_MINUTES = [15, 30, 45, 60, 90];
 
@@ -376,7 +376,7 @@ function PlayerProgress({
   return (
     <div className={styles.progressRow}>
       <span className={styles.time}>{formatTime(elapsed)}</span>
-      <WaveformSeek
+      <TimelineSeek
         className={styles.seek}
         value={elapsed}
         max={total}

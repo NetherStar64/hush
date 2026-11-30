@@ -112,6 +112,7 @@ function sectionPatch(key: SectionKey, form: Settings): Partial<Settings> {
         transitionMode: form.transitionMode,
         fadeSeconds: form.fadeSeconds,
         spectrumBoost: form.spectrumBoost,
+        timelineStyle: form.timelineStyle,
         audioDevice: form.audioDevice ?? null,
         resumePlayback: form.resumePlayback,
         lrclibLyrics: form.lrclibLyrics,
