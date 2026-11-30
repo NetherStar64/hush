@@ -323,6 +323,10 @@ jobs:
             echo "::error::No pacman package was produced."
             exit 1
           fi
+          # The build step chowns the workspace to `builder`, but this step runs
+          # as root, so git refuses to operate on the repo ("dubious ownership")
+          # and `gh` fails while resolving the repository.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           gh release upload "$RELEASE_TAG" "${packages[@]}" --clobber
 
   relay:
