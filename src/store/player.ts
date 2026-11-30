@@ -439,6 +439,10 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
       set({
         currentIndex: nextIndex,
+        // Update the displayed track immediately from the queue. The engine's
+        // `hush://track` event carries the enriched cover URL, but waiting for
+        // it made the UI lag behind gapless transitions.
+        track: song ? toTrack(song) : state.track,
         position: 0,
         duration: song?.duration ?? state.duration,
         status: "playing",

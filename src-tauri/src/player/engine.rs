@@ -34,7 +34,10 @@ const BOUNDARY_DEBOUNCE_TICKS: u32 = 5;
 /// The window at the end of a track where the gapless switch is expected.
 const WRAP_WINDOW: f64 = 3.0;
 /// Extra slack on top of the remaining duration before the fallback advance.
-const ADVANCE_DEADLINE_MARGIN: f64 = 10.0;
+/// Keep this small: if the position-wrap heuristic misses a gapless switch,
+/// the UI must not keep showing the old track for several seconds while the
+/// new one is already audible.
+const ADVANCE_DEADLINE_MARGIN: f64 = 0.75;
 /// After an advance, ignore pipeline position updates while things settle.
 const POSITION_SETTLE: Duration = Duration::from_millis(1500);
 
