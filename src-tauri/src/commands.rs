@@ -474,7 +474,10 @@ pub fn get_cover_art_url(
     id: String,
     size: Option<u32>,
 ) -> Result<String> {
-    Ok(build_server(&state)?.cover_url(&id, size.unwrap_or(600)))
+    if !state.config.get().is_configured() {
+        return Err(HushError::NotConfigured);
+    }
+    Ok(crate::playback::cover_proxy_url(&id, size.unwrap_or(600)))
 }
 
 #[tauri::command]
@@ -559,15 +562,25 @@ pub async fn download_track(
             response.status().as_u16()
         )));
     }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_string());
+    if let Some(ct) = content_type.as_deref() {
+        let mime = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        if matches!(
+            mime.as_str(),
+            "application/json" | "text/xml" | "application/xml" | "text/html" | "text/plain"
+        ) {
+            return Err(HushError::Server(format!(
+                "The server returned an unexpected response ({mime}) instead of audio."
+            )));
+        }
+    }
     let total = response.content_length().unwrap_or(0);
-    let extension = offline_extension(
-        &track,
-        response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok()),
-    );
-    let (tmp, target, file) = state.offline.target_paths(&track.id, &extension);
+    let extension = offline_extension(&track, content_type.as_deref());
+    let (tmp, _target, file) = state.offline.target_paths(&track.id, &extension);
     if let Some(parent) = tmp.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
@@ -576,18 +589,24 @@ pub async fn download_track(
         let mut handle = tokio::fs::File::create(&tmp).await?;
         let mut stream = response.bytes_stream();
         let mut downloaded = 0u64;
+        let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
         while let Some(chunk) = stream.next().await {
             let chunk = chunk?;
             tokio::io::AsyncWriteExt::write_all(&mut handle, &chunk).await?;
             downloaded += chunk.len() as u64;
-            let _ = app.emit(
-                "offline://progress",
-                OfflineProgress {
-                    track_id: track.id.clone(),
-                    downloaded,
-                    total,
-                },
-            );
+            if last_emit.elapsed() >= std::time::Duration::from_millis(100)
+                || (total > 0 && downloaded >= total)
+            {
+                last_emit = std::time::Instant::now();
+                let _ = app.emit(
+                    "offline://progress",
+                    OfflineProgress {
+                        track_id: track.id.clone(),
+                        downloaded,
+                        total,
+                    },
+                );
+            }
         }
         tokio::io::AsyncWriteExt::flush(&mut handle).await?;
         Ok(downloaded)
@@ -607,9 +626,7 @@ pub async fn download_track(
             "The downloaded track was empty.".into(),
         ));
     }
-    let _ = tokio::fs::remove_file(&target).await;
-    tokio::fs::rename(&tmp, &target).await?;
-    state.offline.commit(&track, file, bytes)
+    state.offline.commit_from_part(&track, &tmp, file, bytes)
 }
 
 #[tauri::command]
@@ -760,7 +777,10 @@ pub fn ensure_waveform(
     if id.is_empty() {
         return None;
     }
-    let url = build_server(&state).ok()?.stream_url(&id);
+    let url = state
+        .offline
+        .local_url(&id)
+        .or_else(|| build_server(&state).ok().map(|client| client.stream_url(&id)))?;
     if url.is_empty() {
         return None;
     }

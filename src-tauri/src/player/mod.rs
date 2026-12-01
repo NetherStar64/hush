@@ -43,6 +43,10 @@ pub struct TrackInfo {
     pub cover_art: Option<String>,
     #[serde(default)]
     pub cover_url: Option<String>,
+    /// Internal authenticated Subsonic cover URL used by Discord cover proxy.
+    /// Never serialized to the WebView or external IPC.
+    #[serde(skip)]
+    pub cover_source_url: Option<String>,
     #[serde(default)]
     pub server: Option<String>,
     #[serde(default)]

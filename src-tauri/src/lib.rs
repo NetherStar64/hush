@@ -55,22 +55,103 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .register_uri_scheme_protocol("hushimg", |ctx, request| {
-            let state = ctx.app_handle().state::<AppState>();
-            let file = request.uri().path().trim_start_matches('/');
-            match state.artist_images.read_cached(file) {
-                Some((bytes, content_type)) => tauri::http::Response::builder()
-                    .header(tauri::http::header::CONTENT_TYPE, content_type)
-                    .header(
-                        tauri::http::header::CACHE_CONTROL,
-                        "public, max-age=604800, immutable",
-                    )
-                    .body(bytes)
-                    .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
-                None => tauri::http::Response::builder()
-                    .status(tauri::http::StatusCode::NOT_FOUND)
-                    .body(Vec::new())
-                    .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+        .register_asynchronous_uri_scheme_protocol("hushimg", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let path = request.uri().path().trim_start_matches('/').to_string();
+
+            let Some(state) = app.try_state::<AppState>() else {
+                responder.respond(
+                    tauri::http::Response::builder()
+                        .status(tauri::http::StatusCode::SERVICE_UNAVAILABLE)
+                        .body(Vec::new())
+                        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+                );
+                return;
+            };
+
+            // `/cover/{size}/{hex_id}` proxies Subsonic cover art without
+            // exposing server credentials to the WebView.
+            if let Some(rest) = path.strip_prefix("cover/") {
+                let mut parts = rest.splitn(2, '/');
+                let size = parts
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .map(|s| s.clamp(32, 2048));
+                let cover_id = parts.next().and_then(playback::decode_cover_id);
+
+                let (Some(size), Some(cover_id)) = (size, cover_id) else {
+                    responder.respond(
+                        tauri::http::Response::builder()
+                            .status(tauri::http::StatusCode::BAD_REQUEST)
+                            .body(Vec::new())
+                            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+                    );
+                    return;
+                };
+
+                let settings = state.config.get();
+                let http = state.http.clone();
+                tauri::async_runtime::spawn(async move {
+                    let response = async {
+                        let client = server::build(&settings, http.clone()).ok()?;
+                        let url = client.cover_url(&cover_id, size);
+                        let res = http.get(url).send().await.ok()?;
+                        if !res.status().is_success() {
+                            return None;
+                        }
+                        let content_type = res
+                            .headers()
+                            .get(reqwest::header::CONTENT_TYPE)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("image/jpeg")
+                            .to_string();
+                        if !content_type.to_ascii_lowercase().starts_with("image/") {
+                            return None;
+                        }
+                        let bytes = res.bytes().await.ok()?.to_vec();
+                        Some((bytes, content_type))
+                    }
+                    .await;
+
+                    match response {
+                        Some((bytes, content_type)) => responder.respond(
+                            tauri::http::Response::builder()
+                                .header(tauri::http::header::CONTENT_TYPE, content_type)
+                                .header(
+                                    tauri::http::header::CACHE_CONTROL,
+                                    "private, max-age=86400",
+                                )
+                                .body(bytes)
+                                .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+                        ),
+                        None => responder.respond(
+                            tauri::http::Response::builder()
+                                .status(tauri::http::StatusCode::NOT_FOUND)
+                                .body(Vec::new())
+                                .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+                        ),
+                    }
+                });
+                return;
+            }
+
+            match state.artist_images.read_cached(&path) {
+                Some((bytes, content_type)) => responder.respond(
+                    tauri::http::Response::builder()
+                        .header(tauri::http::header::CONTENT_TYPE, content_type)
+                        .header(
+                            tauri::http::header::CACHE_CONTROL,
+                            "public, max-age=604800, immutable",
+                        )
+                        .body(bytes)
+                        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+                ),
+                None => responder.respond(
+                    tauri::http::Response::builder()
+                        .status(tauri::http::StatusCode::NOT_FOUND)
+                        .body(Vec::new())
+                        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+                ),
             }
         })
         .setup(|app| {
@@ -141,12 +222,16 @@ pub fn run() {
                 http,
             });
 
-            // Persist volume + window size when the main window is closed.
+            // Persist volume + window size and close the mini player when the
+            // main window closes so the mini player isn't left orphaned.
             if let Some(window) = app.get_webview_window("main") {
                 let handle = app.handle().clone();
                 window.on_window_event(move |event| {
                     if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
                         persist_state(&handle);
+                        if let Some(mini) = handle.get_webview_window("mini") {
+                            let _ = mini.close();
+                        }
                     }
                 });
             }
@@ -500,7 +585,14 @@ mod windows_gstreamer {
 fn configure_webkitgtk_rendering() {
     #[cfg(target_os = "linux")]
     {
-        if std::env::var_os("HUSH_SOFTWARE_RENDERING").is_some() {
+        let software = std::env::var("HUSH_SOFTWARE_RENDERING")
+            .ok()
+            .map(|value| {
+                let v = value.trim().to_ascii_lowercase();
+                !v.is_empty() && v != "0" && v != "false" && v != "no"
+            })
+            .unwrap_or(false);
+        if software {
             std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
             std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
             return;

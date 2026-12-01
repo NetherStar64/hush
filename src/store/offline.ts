@@ -72,10 +72,12 @@ export const useOffline = create<OfflineStore>((set, get) => ({
 
   downloadMany: async (tracks, label) => {
     const offlineIds = new Set(get().tracks.map((track) => track.id));
-    const pending = tracks.filter(
-      (track) =>
-        !get().downloading[track.id] && !offlineIds.has(track.id),
-    );
+    const seen = new Set<string>();
+    const pending = tracks.filter((track) => {
+      if (seen.has(track.id)) return false;
+      seen.add(track.id);
+      return !get().downloading[track.id] && !offlineIds.has(track.id);
+    });
     if (!pending.length) return;
     set((state) => {
       const downloading = { ...state.downloading };
@@ -89,6 +91,11 @@ export const useOffline = create<OfflineStore>((set, get) => ({
       for (const track of pending) {
         await api.downloadTrack(track);
         completed += 1;
+        set((state) => {
+          const downloading = { ...state.downloading };
+          delete downloading[track.id];
+          return { downloading };
+        });
       }
       await get().load();
       useToast
@@ -141,14 +148,17 @@ export const useOffline = create<OfflineStore>((set, get) => ({
   },
 
   setProgress: (event) => {
-    set((state) => ({
-      downloading: {
-        ...state.downloading,
-        [event.trackId]: {
-          downloaded: event.downloaded,
-          total: event.total,
+    set((state) => {
+      if (!(event.trackId in state.downloading)) return state;
+      return {
+        downloading: {
+          ...state.downloading,
+          [event.trackId]: {
+            downloaded: event.downloaded,
+            total: event.total,
+          },
         },
-      },
-    }));
+      };
+    });
   },
 }));

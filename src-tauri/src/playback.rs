@@ -3,6 +3,34 @@ use crate::error::{HushError, Result};
 use crate::player::{Command, PlayerHandle, TrackInfo};
 use crate::server;
 
+/// Build a credential-free `hushimg://` URL for a Subsonic cover art id.
+/// The custom URI scheme handler in `lib.rs` fetches the image in Rust using
+/// the configured credentials so secrets never reach the WebView.
+pub fn cover_proxy_url(cover_id: &str, size: u32) -> String {
+    let mut encoded = String::with_capacity(cover_id.len() * 2);
+    for byte in cover_id.as_bytes() {
+        encoded.push_str(&format!("{byte:02x}"));
+    }
+    if cfg!(windows) {
+        format!("http://hushimg.localhost/cover/{size}/{encoded}")
+    } else {
+        format!("hushimg://localhost/cover/{size}/{encoded}")
+    }
+}
+
+/// Decode a hex-encoded cover art id produced by `cover_proxy_url`.
+pub fn decode_cover_id(hex: &str) -> Option<String> {
+    if hex.is_empty() || hex.len() % 2 != 0 || hex.len() > 1024 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(hex.len() / 2);
+    for chunk in hex.as_bytes().chunks_exact(2) {
+        let s = std::str::from_utf8(chunk).ok()?;
+        bytes.push(u8::from_str_radix(s, 16).ok()?);
+    }
+    String::from_utf8(bytes).ok()
+}
+
 /// Resolve a track to an authenticated stream URL and hand it to the player.
 /// Shared by the `player_load` command, the preload path and the Listen
 /// Together guest path.
@@ -50,7 +78,8 @@ pub fn load_track_with_play(
 
     if let Some(client) = client.as_ref() {
         if let Some(cover) = track.cover_art.clone() {
-            track.cover_url = Some(client.cover_url(&cover, 600));
+            track.cover_url = Some(cover_proxy_url(&cover, 600));
+            track.cover_source_url = Some(client.cover_url(&cover, 600));
         }
         track.server = Some(settings.display_server_name());
     }
@@ -88,7 +117,8 @@ pub fn preload_track(
 
     if let Some(client) = client.as_ref() {
         if let Some(cover) = track.cover_art.clone() {
-            track.cover_url = Some(client.cover_url(&cover, 600));
+            track.cover_url = Some(cover_proxy_url(&cover, 600));
+            track.cover_source_url = Some(client.cover_url(&cover, 600));
         }
         track.server = Some(settings.display_server_name());
     }

@@ -13,6 +13,9 @@ if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
 function updateJson(path) {
   const data = JSON.parse(readFileSync(path, "utf8"));
   data.version = version;
+  if (path === "package-lock.json" && data.packages?.[""]) {
+    data.packages[""].version = version;
+  }
   writeFileSync(path, `${JSON.stringify(data, null, 2)}\n`);
 }
 

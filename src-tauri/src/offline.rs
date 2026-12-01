@@ -67,6 +67,21 @@ impl OfflineStore {
             .unwrap_or_default();
         // Drop entries whose file disappeared outside hush.
         tracks.retain(|_, track| dir.join(&track.file).is_file());
+        // Clean up any orphaned `.part` files left behind by interrupted downloads.
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file()
+                    && path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .map(|ext| ext == "part")
+                        .unwrap_or(false)
+                {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
         Self {
             dir,
             tracks: Arc::new(Mutex::new(tracks)),
@@ -114,28 +129,48 @@ impl OfflineStore {
             .map(|url| url.to_string())
     }
 
-    /// Paths used while streaming a download. The caller renames `tmp` to
-    /// `final_path` and then calls `commit`.
+    /// Paths used while streaming a download. Uses a unique `.part` filename
+    /// so concurrent downloads for the same track never clobber each other.
     pub fn target_paths(&self, id: &str, extension: &str) -> (PathBuf, PathBuf, String) {
         let file = format!("{}.{}", file_stem(id), sanitize_extension(extension));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         (
-            self.dir.join(format!("{file}.part")),
+            self.dir.join(format!("{file}.{nonce:x}.part")),
             self.dir.join(&file),
             file,
         )
     }
 
-    pub fn commit(&self, track: &TrackInfo, file: String, bytes: u64) -> Result<OfflineTrack> {
+    /// Atomically move a completed `.part` file into place and record it in
+    /// `index.json` while holding the store lock so `clear()` cannot race.
+    pub fn commit_from_part(
+        &self,
+        track: &TrackInfo,
+        tmp: &std::path::Path,
+        file: String,
+        bytes: u64,
+    ) -> Result<OfflineTrack> {
         let mut tracks = self
             .tracks
             .lock()
             .map_err(|_| HushError::Other("Offline download store lock poisoned.".into()))?;
 
-        if let Some(previous) = tracks.get(&track.id) {
-            if previous.file != file {
-                let _ = std::fs::remove_file(self.dir.join(&previous.file));
-            }
+        let target = self.dir.join(&file);
+        if target.exists() {
+            let _ = std::fs::remove_file(&target);
         }
+        if let Err(err) = std::fs::rename(tmp, &target) {
+            let _ = std::fs::remove_file(tmp);
+            return Err(err.into());
+        }
+
+        let previous_file = tracks
+            .get(&track.id)
+            .filter(|prev| prev.file != file)
+            .map(|prev| prev.file.clone());
 
         let entry = OfflineTrack {
             id: track.id.clone(),
@@ -149,8 +184,51 @@ impl OfflineStore {
             downloaded_at: now_secs(),
             file,
         };
-        tracks.insert(entry.id.clone(), entry.clone());
-        self.write_index(&tracks)?;
+        let mut next = tracks.clone();
+        next.insert(entry.id.clone(), entry.clone());
+        if let Err(err) = self.write_index(&next) {
+            let _ = std::fs::remove_file(&target);
+            return Err(err);
+        }
+        *tracks = next;
+
+        if let Some(old_file) = previous_file {
+            let _ = std::fs::remove_file(self.dir.join(old_file));
+        }
+        Ok(entry)
+    }
+
+    pub fn commit(&self, track: &TrackInfo, file: String, bytes: u64) -> Result<OfflineTrack> {
+        let mut tracks = self
+            .tracks
+            .lock()
+            .map_err(|_| HushError::Other("Offline download store lock poisoned.".into()))?;
+
+        let previous_file = tracks
+            .get(&track.id)
+            .filter(|prev| prev.file != file)
+            .map(|prev| prev.file.clone());
+
+        let entry = OfflineTrack {
+            id: track.id.clone(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            cover_art: track.cover_art.clone(),
+            duration: track.duration.map(|value| value as f64),
+            format: track.format.clone(),
+            bytes,
+            downloaded_at: now_secs(),
+            file,
+        };
+        let mut next = tracks.clone();
+        next.insert(entry.id.clone(), entry.clone());
+        self.write_index(&next)?;
+        *tracks = next;
+
+        if let Some(old_file) = previous_file {
+            let _ = std::fs::remove_file(self.dir.join(old_file));
+        }
         Ok(entry)
     }
 
@@ -159,9 +237,12 @@ impl OfflineStore {
             .tracks
             .lock()
             .map_err(|_| HushError::Other("Offline download store lock poisoned.".into()))?;
-        if let Some(track) = tracks.remove(id) {
+        if let Some(track) = tracks.get(id).cloned() {
+            let mut next = tracks.clone();
+            next.remove(id);
+            self.write_index(&next)?;
+            *tracks = next;
             let _ = std::fs::remove_file(self.dir.join(&track.file));
-            self.write_index(&tracks)?;
         }
         Ok(())
     }
@@ -172,10 +253,19 @@ impl OfflineStore {
             .tracks
             .lock()
             .map_err(|_| HushError::Other("Offline download store lock poisoned.".into()))?;
+        let empty = HashMap::new();
+        self.write_index(&empty)?;
+        tracks.clear();
         if let Ok(entries) = std::fs::read_dir(&self.dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
+                let is_part = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(|ext| ext == "part")
+                    .unwrap_or(false);
                 if path.is_file()
+                    && !is_part
                     && path
                         .file_name()
                         .map(|name| name != "index.json")
@@ -185,8 +275,6 @@ impl OfflineStore {
                 }
             }
         }
-        tracks.clear();
-        self.write_index(&tracks)?;
         Ok(before)
     }
 

@@ -469,11 +469,17 @@ impl Controller {
                 let Some(t0) = self.pending_sync.remove(&nonce) else {
                     return;
                 };
+                if !t1.is_finite() || !t2.is_finite() {
+                    return;
+                }
                 let t3 = now_secs();
                 let offset = ((t1 - t0) + (t2 - t3)) / 2.0;
+                if !offset.is_finite() {
+                    return;
+                }
                 self.offset = Some(match self.offset {
-                    Some(existing) => existing * 0.7 + offset * 0.3,
-                    None => offset,
+                    Some(existing) if existing.is_finite() => existing * 0.7 + offset * 0.3,
+                    _ => offset,
                 });
             }
             ServerMessage::QueueAdded {
@@ -559,6 +565,7 @@ impl Controller {
                 album_artist: None,
                 cover_art: track.cover_art.clone(),
                 cover_url: None,
+                cover_source_url: None,
                 server: None,
                 duration: Some(track.duration.max(0.0).round() as u32),
                 format: None,
@@ -748,12 +755,19 @@ impl Controller {
         }
 
         self.last_state_sent = now;
+        let now_s = now_secs();
+        let position = if local.playing && local.updated_at > 0.0 {
+            let elapsed = (now_s - local.updated_at).clamp(0.0, 2.0);
+            local.position + elapsed
+        } else {
+            local.position
+        };
         self.send(ClientMessage::State {
             state: SessionState {
                 track: local.track,
-                position: local.position,
+                position,
                 playing: local.playing,
-                host_clock: now_secs(),
+                host_clock: now_s,
             },
         });
     }

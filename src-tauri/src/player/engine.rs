@@ -849,12 +849,16 @@ impl Engine {
         }
         self.settle_until = None;
         self.boundary_ticks = 0;
+        self.awaiting_advance = None;
+        self.awaiting_wrap_hits = 0;
 
         let duration = self.snap().duration;
-        let target = if duration > 0.0 {
+        let target = if !position.is_finite() {
+            0.0
+        } else if duration > 0.0 {
             position.clamp(0.0, duration)
         } else {
-            position.max(0.0)
+            position.clamp(0.0, 86_400.0 * 365.0)
         };
 
         if let Some(pipeline) = self.pipeline.clone() {
@@ -971,18 +975,20 @@ impl Engine {
         if was_off || now_off {
             // The gain stage must be added/removed, so rebuild while keeping
             // the current position and transport state.
-            if let Some(uri) = self.uri.clone() {
-                let snapshot = self.snap();
-                self.awaiting_advance = None;
-                self.awaiting_wrap_hits = 0;
-                self.fade_ramp = None;
-                self.teardown();
-                match self.build(&uri) {
-                    Ok(()) => {
-                        let play = snapshot.status == PlaybackStatus::Playing;
-                        self.start_playback(snapshot.position, play);
+            let snapshot = self.snap();
+            if snapshot.status != PlaybackStatus::Stopped {
+                if let Some(uri) = self.uri.clone() {
+                    self.awaiting_advance = None;
+                    self.awaiting_wrap_hits = 0;
+                    self.fade_ramp = None;
+                    self.teardown();
+                    match self.build(&uri) {
+                        Ok(()) => {
+                            let play = snapshot.status == PlaybackStatus::Playing;
+                            self.start_playback(snapshot.position, play);
+                        }
+                        Err(err) => self.fail(&err),
                     }
-                    Err(err) => self.fail(&err),
                 }
             }
         } else if let Some(element) = self.rg_el.clone() {
@@ -999,18 +1005,20 @@ impl Engine {
             return;
         }
         self.audio_device = normalized;
-        if let Some(uri) = self.uri.clone() {
-            let snapshot = self.snap();
-            self.awaiting_advance = None;
-            self.awaiting_wrap_hits = 0;
-            self.fade_ramp = None;
-            self.teardown();
-            match self.build(&uri) {
-                Ok(()) => {
-                    let play = snapshot.status == PlaybackStatus::Playing;
-                    self.start_playback(snapshot.position, play);
+        let snapshot = self.snap();
+        if snapshot.status != PlaybackStatus::Stopped {
+            if let Some(uri) = self.uri.clone() {
+                self.awaiting_advance = None;
+                self.awaiting_wrap_hits = 0;
+                self.fade_ramp = None;
+                self.teardown();
+                match self.build(&uri) {
+                    Ok(()) => {
+                        let play = snapshot.status == PlaybackStatus::Playing;
+                        self.start_playback(snapshot.position, play);
+                    }
+                    Err(err) => self.fail(&err),
                 }
-                Err(err) => self.fail(&err),
             }
         }
     }
@@ -1208,11 +1216,15 @@ impl Engine {
             return;
         };
         let snapshot = self.snap();
-        if snapshot.status != PlaybackStatus::Playing {
+        let remaining = (snapshot.duration - snapshot.position).max(0.0);
+        if snapshot.status != PlaybackStatus::Playing || snapshot.buffering {
+            // Keep the deadline tracking remaining playback time while paused
+            // or buffering so resuming never triggers a premature advance.
+            self.advance_deadline =
+                Instant::now() + Duration::from_secs_f64(remaining + ADVANCE_DEADLINE_MARGIN);
             return;
         }
 
-        let remaining = (snapshot.duration - snapshot.position).max(0.0);
         let near_end = remaining <= WRAP_WINDOW;
         let query = self.playback_position();
 
@@ -1559,7 +1571,10 @@ impl Engine {
                         .unwrap_or_else(|| "Navidrome".to_string()),
                     format: track.format.clone().unwrap_or_default(),
                     bitrate: track.bit_rate,
-                    cover_url: track.cover_url.clone(),
+                    cover_url: track
+                        .cover_source_url
+                        .clone()
+                        .or_else(|| track.cover_url.clone()),
                     elapsed: snapshot.position.max(0.0) as u64,
                     duration: snapshot.duration.max(0.0) as u64,
                 });

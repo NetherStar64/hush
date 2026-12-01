@@ -94,6 +94,13 @@ function LinearSeek({
     onCommit?.(next);
   };
 
+  const cancel = () => {
+    if (!dragging) return;
+    setDragging(false);
+    setDraft(null);
+    setHover(null);
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (disabled || safeMax <= 0) return;
     const increment = safeMax / 100;
@@ -154,7 +161,7 @@ function LinearSeek({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finish}
-      onPointerCancel={finish}
+      onPointerCancel={cancel}
       onPointerLeave={handlePointerLeave}
       onKeyDown={handleKeyDown}
     >

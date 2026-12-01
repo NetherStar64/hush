@@ -30,6 +30,9 @@ export function ServerSection({
 
   const publicSettings = (): Settings => {
     const { password: _password, token: _token, ...settings } = form;
+    if (authMode === "password") {
+      settings.salt = "";
+    }
     return settings;
   };
 
