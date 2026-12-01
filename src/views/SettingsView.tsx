@@ -15,7 +15,6 @@ import { Loading } from "../components/ui/States";
 import { dataCache } from "../lib/cache";
 import { formatBytes } from "../lib/format";
 import { api } from "../lib/ipc";
-import { notifyLyricsChanged } from "../lib/lyrics";
 import type {
   ArtistImageCacheInfo,
   Settings,
@@ -60,8 +59,14 @@ const SECTIONS: SectionMeta[] = [
   {
     key: "playback",
     title: "Playback",
-    description: "ReplayGain, transitions, resume and lyrics source.",
+    description: "Audio output, ReplayGain, transitions and resume.",
     icon: <Disc3 size={18} />,
+  },
+  {
+    key: "artistImages",
+    title: "Artist images",
+    description: "Server, automatic or off; manage the local cache.",
+    icon: <Users size={18} />,
   },
   {
     key: "discord",
@@ -74,12 +79,6 @@ const SECTIONS: SectionMeta[] = [
     title: "Listen together",
     description: "Self-host the hush-sync relay and listen with friends.",
     icon: <Handshake size={18} />,
-  },
-  {
-    key: "artistImages",
-    title: "Artist images",
-    description: "Server, automatic or off; manage the local cache.",
-    icon: <Users size={18} />,
   },
   {
     key: "updates",
@@ -111,11 +110,9 @@ function sectionPatch(key: SectionKey, form: Settings): Partial<Settings> {
         replaygainPreamp: form.replaygainPreamp,
         transitionMode: form.transitionMode,
         fadeSeconds: form.fadeSeconds,
-        spectrumBoost: form.spectrumBoost,
         timelineStyle: form.timelineStyle,
         audioDevice: form.audioDevice ?? null,
         resumePlayback: form.resumePlayback,
-        lrclibLyrics: form.lrclibLyrics,
       };
     case "discord":
       return {
@@ -233,13 +230,6 @@ export function SettingsView() {
           saved.password !== settings.password;
         if (serverChanged) dataCache.clear();
       }
-      if (
-        key === "playback" &&
-        saved.lrclibLyrics !== settings.lrclibLyrics
-      ) {
-        notifyLyricsChanged();
-      }
-
       useToast.getState().show("Saved");
       closeSection();
     } catch (err) {

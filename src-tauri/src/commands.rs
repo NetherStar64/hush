@@ -37,9 +37,6 @@ async fn lrclib_lyrics(
     id: &str,
     meta: Option<&crate::lrclib::LyricsMeta>,
 ) -> Option<Lyrics> {
-    if !state.config.get().lrclib_lyrics {
-        return None;
-    }
     let meta = meta?;
     state.lrclib.lyrics(id, meta).await
 }
@@ -76,9 +73,6 @@ pub async fn update_settings(state: State<'_, AppState>, settings: Settings) -> 
         saved.transition_mode,
         saved.fade_seconds as f64,
     ));
-    state
-        .player
-        .send(Command::SetSpectrumBoost(saved.spectrum_boost));
     state
         .player
         .send(Command::SetAudioDevice(saved.audio_device.clone()));

@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import ui from "../../styles/ui.module.css";
 import styles from "../../styles/settings.module.css";
@@ -36,9 +37,9 @@ export function SettingsModal({
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div
-      className={ui.modalOverlay}
+      className={`${ui.modalOverlay} ${styles.settingsOverlay}`}
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !saving) onClose();
@@ -80,6 +81,7 @@ export function SettingsModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -110,7 +110,8 @@ pub fn run() {
                 settings.replaygain_preamp,
                 settings.transition_mode,
                 settings.fade_seconds as f64,
-                settings.spectrum_boost,
+                // Fixed high-frequency emphasis for the spectrum visualizer.
+                24.0,
                 settings.audio_device.clone(),
             );
 

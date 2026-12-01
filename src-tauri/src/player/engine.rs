@@ -368,9 +368,6 @@ impl Engine {
                     rg.set_property("pre-amp", db);
                 }
             }
-            Command::SetSpectrumBoost(db) => {
-                self.spectrum_boost = db.clamp(0.0, SPECTRUM_MAX_BOOST_DB);
-            }
             Command::SetAudioDevice(device) => self.set_audio_device(device),
             Command::Preload { url, track } => self.preload(url, track),
             Command::ClearPreload => self.clear_preload(),

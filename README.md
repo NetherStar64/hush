@@ -429,7 +429,6 @@ Everything is editable in **Settings**. A representative `settings.json`:
   "volume": 0.8,
   "muted": false,
   "resumePlayback": false,
-  "lrclibLyrics": true,
   "transitionMode": "gapless",
   "fadeSeconds": 3,
   "discordEnabled": true,
@@ -543,7 +542,7 @@ Set the relay URL in **Settings → Listen together** (`ws://host:8787`). For re
 
 hush can pull lyrics from multiple providers and keeps its own editable layer on top:
 
-- **Provider order** — local lyrics always win in **Auto** mode. Without a local file, hush prefers synced lyrics from the music server, then **LRCLIB** (lrclib.net). Plain lyrics are used only when neither provider has a synced version. LRCLIB can be disabled in **Settings → Playback**, in which case Auto uses only the server. Provider lookups are cached for the session (including misses) and never written to the local layer.
+- **Provider order** — local lyrics always win in **Auto** mode. Without a local file, hush prefers synced lyrics from the music server, then **LRCLIB** (lrclib.net). Plain lyrics are used only when neither provider has a synced version. Provider lookups are cached for the session (including misses) and never written to the local layer.
 - **Provider switcher** — the fullscreen ambient view has a small provider button that cycles **Auto → LRCLIB → Server**. The choice is remembered across restarts, and explicitly choosing a provider bypasses local lyrics so you can compare sources.
 - **Local storage** — edited lyrics live in `<app data>/lyrics/<track-id>.lrc` (on Linux `~/.local/share/app.hush.desktop/lyrics/`; track IDs are hex-encoded in the filename so they are always filesystem-safe). Writes are atomic.
 - **Precedence** — a local file always overrides provider lyrics in Auto mode. Provider lyrics remain visible and editable: saving creates a local copy without touching any provider.
@@ -717,7 +716,6 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 - [ ] An album page shows "More by …" and "More <genre> albums" when data exists, with no duplicates or empty headings; "See all" links open the artist/genre pages.
 - [ ] Clicking the player bar title opens that track's album and smoothly scrolls the playing row into the center of the view.
 - [ ] The active row in any track list shows a live 5-bar spectrum visualizer while playing; it pauses to a short static bar when paused and respects reduced motion.
-- [ ] Settings → Playback has a "Visualizer high boost" slider (0–36 dB); raising it makes the right-hand spectrum bars taller, lowering it makes them more linear/flat.
 - [ ] Scrolling over the player-bar volume slider steps the volume; the percentage chip appears for drag/wheel/keyboard changes; the page does not scroll.
 - [ ] Hovering a waveform shows a marker line, a highlighted skip region and the target time; dragging keeps the indicator on the commit target.
 - [ ] Genres list loads with counts; a genre page plays its songs (and albums when the server supports `byGenre`).

@@ -101,7 +101,6 @@ pub enum Command {
     SetMute(bool),
     SetReplayGain(ReplayGainMode),
     SetPreamp(f64),
-    SetSpectrumBoost(f64),
     SetAudioDevice(Option<String>),
     Preload {
         url: String,

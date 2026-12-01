@@ -197,10 +197,8 @@ export interface Settings {
   volume: number;
   muted: boolean;
   resumePlayback: boolean;
-  lrclibLyrics: boolean;
   transitionMode: TransitionMode;
   fadeSeconds: number;
-  spectrumBoost: number;
   timelineStyle: TimelineStyle;
   audioDevice?: string | null;
   discordEnabled: boolean;
