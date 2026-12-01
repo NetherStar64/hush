@@ -16,6 +16,7 @@ import { Link } from "react-router-dom";
 
 import { formatTime, isExplicit } from "../lib/format";
 import type { TrackInfo } from "../lib/types";
+import { usePresence } from "../lib/usePresence";
 import { useLibrary } from "../store/library";
 import {
   PROVIDER_HINTS,
@@ -62,6 +63,8 @@ export function NowPlaying() {
   const repeat = usePlayer((state) => state.repeat);
   const cycleRepeat = usePlayer((state) => state.cycleRepeat);
 
+  const { mounted, closing } = usePresence(open, 220);
+
   useEffect(() => {
     try {
       localStorage.setItem(LYRICS_VISIBLE_KEY, lyricsVisible ? "1" : "0");
@@ -79,7 +82,7 @@ export function NowPlaying() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, setOpen]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const playing = status === "playing";
   const hasTrack = Boolean(track);
@@ -92,7 +95,9 @@ export function NowPlaying() {
 
   return (
     <section
-      className={`${fullscreen.overlay} ${fullscreen.overlayAmbient}`}
+      className={`${fullscreen.overlay} ${fullscreen.overlayAmbient} ${
+        closing ? fullscreen.overlayClosing : ""
+      }`}
       aria-label="Fullscreen player"
     >
       <div className={fullscreen.ambientBackdrop} aria-hidden="true">

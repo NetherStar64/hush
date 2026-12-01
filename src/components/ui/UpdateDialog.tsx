@@ -27,8 +27,6 @@ export function UpdateDialog() {
   const installing = status === "installing";
   const busy = downloading || installing;
 
-  if (!open) return null;
-
   const title =
     status === "ready"
       ? "Update ready"

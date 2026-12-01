@@ -226,6 +226,20 @@
     transform: none;
   }
 }
+.npOverlayClosing {
+  animation: np-out 220ms ease both;
+  pointer-events: none;
+}
+@keyframes np-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
 .npTop {
   display: flex;
   align-items: center;
@@ -392,6 +406,20 @@
   to {
     opacity: 1;
     transform: none;
+  }
+}
+.queuePanelClosing {
+  animation: queue-out 180ms ease both;
+  pointer-events: none;
+}
+@keyframes queue-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateX(22px);
   }
 }
 .queueHead {

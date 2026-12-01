@@ -1,6 +1,7 @@
 import { Volume1, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { usePresence } from "../../lib/usePresence";
 import { usePlayer } from "../../store/player";
 import ui from "../../styles/ui.module.css";
 import { Slider } from "./Slider";
@@ -35,6 +36,10 @@ export function VolumeControl({
   const hideTimer = useRef<number | null>(null);
   const firstRender = useRef(true);
   const [showPercent, setShowPercent] = useState(false);
+  const { mounted: percentMounted, closing: percentClosing } = usePresence(
+    showPercent,
+    100,
+  );
 
   const flash = () => {
     setShowPercent(true);
@@ -115,8 +120,14 @@ export function VolumeControl({
           ariaLabel={`Volume ${percent}%`}
           onChange={(value) => setVolume(value)}
         />
-        {showPercent ? (
-          <span className={ui.volumePercent}>{percent}%</span>
+        {percentMounted ? (
+          <span
+            className={`${ui.volumePercent} ${
+              percentClosing ? ui.volumePercentClosing : ""
+            }`}
+          >
+            {percent}%
+          </span>
         ) : null}
       </div>
     </div>

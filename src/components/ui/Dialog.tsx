@@ -5,18 +5,20 @@ import ui from "../../styles/ui.module.css";
 import { Modal } from "./Modal";
 
 function Dialog({
+  open,
   title,
   busy = false,
   onClose,
   children,
 }: {
+  open: boolean;
   title: string;
   busy?: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
   return (
-    <Modal open title={title} busy={busy} onClose={onClose}>
+    <Modal open={open} title={title} busy={busy} onClose={onClose}>
       <div className={ui.modalTitle}>{title}</div>
       {children}
     </Modal>
@@ -50,8 +52,6 @@ export function PromptDialog({
     if (open) setValue(initialValue);
   }, [open, initialValue]);
 
-  if (!open) return null;
-
   const submit = () => {
     const trimmed = value.trim();
     if (!trimmed || busy) return;
@@ -59,7 +59,7 @@ export function PromptDialog({
   };
 
   return (
-    <Dialog title={title} busy={busy} onClose={onCancel}>
+    <Dialog open={open} title={title} busy={busy} onClose={onCancel}>
       <label className={ui.label} htmlFor="hush-dialog-input">
         {label}
       </label>
@@ -119,10 +119,8 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  if (!open) return null;
-
   return (
-    <Dialog title={title} busy={busy} onClose={onCancel}>
+    <Dialog open={open} title={title} busy={busy} onClose={onCancel}>
       <p className={ui.modalMessage}>{message}</p>
       <div className={ui.modalActions}>
         <button

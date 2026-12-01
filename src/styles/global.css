@@ -119,6 +119,16 @@ textarea {
   }
 }
 
+/* The matching exit used when an overlay or popover closes. */
+@keyframes hush-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
 /* Grid cards: staggered top-left → bottom-right entrance. */
 @keyframes hush-card-in {
   from {

@@ -15,8 +15,12 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api } from "../../lib/ipc";
-import type { Playlist } from "../../lib/types";
-import { useContextMenu } from "../../store/contextMenu";
+import type { Playlist, Song } from "../../lib/types";
+import { usePresence } from "../../lib/usePresence";
+import {
+  useContextMenu,
+  type ContextMenuPlaylistContext,
+} from "../../store/contextMenu";
 import { useLibrary } from "../../store/library";
 import { usePlayer } from "../../store/player";
 import { useSession } from "../../store/session";
@@ -25,8 +29,8 @@ import ui from "../../styles/ui.module.css";
 import { PromptDialog } from "./Dialog";
 
 export function SongContextMenu() {
-  const song = useContextMenu((state) => state.song);
-  const playlist = useContextMenu((state) => state.playlist);
+  const contextSong = useContextMenu((state) => state.song);
+  const contextPlaylist = useContextMenu((state) => state.playlist);
   const x = useContextMenu((state) => state.x);
   const y = useContextMenu((state) => state.y);
   const close = useContextMenu((state) => state.close);
@@ -41,8 +45,21 @@ export function SongContextMenu() {
     session.guestQueueEnabled !== false;
   const navigate = useNavigate();
   const ref = useRef<HTMLDivElement>(null);
+  const lastMenuRef = useRef<{
+    song: Song;
+    playlist: ContextMenuPlaylistContext | null;
+  } | null>(null);
+  if (contextSong) {
+    lastMenuRef.current = { song: contextSong, playlist: contextPlaylist };
+  }
+  const shownMenu = contextSong
+    ? { song: contextSong, playlist: contextPlaylist }
+    : lastMenuRef.current;
+  const { mounted, closing } = usePresence(Boolean(contextSong), 100);
   const starred = useLibrary((state) =>
-    song ? state.isStarred("song", song.id, song.starred) : false,
+    shownMenu
+      ? state.isStarred("song", shownMenu.song.id, shownMenu.song.starred)
+      : false,
   );
   const toggleStar = useLibrary((state) => state.toggleStar);
 
@@ -60,10 +77,10 @@ export function SongContextMenu() {
     setLoadingPlaylists(false);
     setPromptOpen(false);
     setBusy(false);
-  }, [song?.id]);
+  }, [contextSong?.id]);
 
   useEffect(() => {
-    if (!song || promptOpen) return;
+    if (!contextSong || promptOpen) return;
     const onPointerDown = (event: MouseEvent) => {
       if (ref.current && !ref.current.contains(event.target as Node)) close();
     };
@@ -78,7 +95,7 @@ export function SongContextMenu() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", close);
     };
-  }, [song, promptOpen, close]);
+  }, [contextSong, promptOpen, close]);
 
   const openPlaylists = () => {
     setView("playlists");
@@ -100,10 +117,10 @@ export function SongContextMenu() {
   };
 
   const addToPlaylist = async (target: Playlist) => {
-    if (!song || busy) return;
+    if (!contextSong || busy) return;
     setBusy(true);
     try {
-      await api.updatePlaylist(target.id, { songIdsToAdd: [song.id] });
+      await api.updatePlaylist(target.id, { songIdsToAdd: [contextSong.id] });
       useToast.getState().show(`Added to ${target.name || "playlist"}`);
       close();
     } catch (err) {
@@ -114,10 +131,10 @@ export function SongContextMenu() {
   };
 
   const createAndAdd = async (name: string) => {
-    if (!song || busy) return;
+    if (!contextSong || busy) return;
     setBusy(true);
     try {
-      await api.createPlaylist(name, [song.id]);
+      await api.createPlaylist(name, [contextSong.id]);
       useToast.getState().show(`Created “${name}”`);
       setPromptOpen(false);
       close();
@@ -129,14 +146,14 @@ export function SongContextMenu() {
   };
 
   const removeFromPlaylist = async () => {
-    if (!playlist || busy) return;
+    if (!contextPlaylist || busy) return;
     setBusy(true);
     try {
-      await api.updatePlaylist(playlist.playlistId, {
-        songIndexesToRemove: [playlist.index],
+      await api.updatePlaylist(contextPlaylist.playlistId, {
+        songIndexesToRemove: [contextPlaylist.index],
       });
       useToast.getState().show("Removed from playlist");
-      playlist.onChanged?.();
+      contextPlaylist.onChanged?.();
       close();
     } catch (err) {
       usePlayer.getState().reportError(String(err));
@@ -145,8 +162,10 @@ export function SongContextMenu() {
     }
   };
 
-  if (!song) return null;
+  if (!mounted || !shownMenu) return null;
 
+  const song = shownMenu.song;
+  const playlist = shownMenu.playlist;
   const left = Math.max(8, Math.min(x, window.innerWidth - 250));
   const top = Math.max(8, Math.min(y, window.innerHeight - 430));
 
@@ -154,7 +173,7 @@ export function SongContextMenu() {
     <>
       <div
         ref={ref}
-        className={ui.menu}
+        className={`${ui.menu} ${closing ? ui.menuClosing : ""}`}
         style={{ left, top }}
         role="menu"
         onContextMenu={(event) => event.preventDefault()}

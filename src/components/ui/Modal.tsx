@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+import { usePresence } from "../../lib/usePresence";
 import ui from "../../styles/ui.module.css";
 
 const FOCUSABLE =
@@ -35,6 +36,8 @@ export function Modal({
   const busyRef = useRef(busy);
   onCloseRef.current = onClose;
   busyRef.current = busy;
+
+  const { mounted, closing } = usePresence(open, 120);
 
   useEffect(() => {
     if (!open) return;
@@ -101,11 +104,13 @@ export function Modal({
     };
   }, [open]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   return createPortal(
     <div
-      className={`${ui.modalOverlay} ${overlayClassName}`.trim()}
+      className={`${ui.modalOverlay} ${
+        closing ? ui.modalOverlayClosing : ""
+      } ${overlayClassName}`.trim()}
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !busy) onClose();

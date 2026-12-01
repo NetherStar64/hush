@@ -23,6 +23,22 @@
   }
 }
 
+.overlayClosing {
+  animation: fs-out 220ms ease both;
+  pointer-events: none;
+}
+
+@keyframes fs-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+
 /* ---------- Top bar ---------- */
 .top {
   position: relative;

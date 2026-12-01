@@ -4,6 +4,7 @@ import type { DragEvent } from "react";
 
 import { isExplicit } from "../lib/format";
 import { api } from "../lib/ipc";
+import { usePresence } from "../lib/usePresence";
 import { usePlayer } from "../store/player";
 import { useToast } from "../store/toast";
 import styles from "../styles/player.module.css";
@@ -31,6 +32,8 @@ export function QueuePanel() {
   const [saveOpen, setSaveOpen] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  const { mounted, closing } = usePresence(open, 180);
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -40,7 +43,7 @@ export function QueuePanel() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, saveOpen, setOpen]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const playing = status === "playing";
 
@@ -70,7 +73,12 @@ export function QueuePanel() {
 
   return (
     <>
-    <aside className={styles.queuePanel} aria-label="Play queue">
+    <aside
+      className={`${styles.queuePanel} ${
+        closing ? styles.queuePanelClosing : ""
+      }`}
+      aria-label="Play queue"
+    >
       <div className={styles.queueHead}>
         <div>
           <div className={styles.queueTitle}>Queue</div>

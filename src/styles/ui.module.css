@@ -421,6 +421,9 @@
   pointer-events: none;
   animation: hush-fade-in 100ms ease;
 }
+.volumePercentClosing {
+  animation: hush-fade-out 100ms ease both;
+}
 
 /* ---------- Plain timeline seek ---------- */
 .timeline {
@@ -558,6 +561,10 @@
   box-shadow: var(--glass-specular-strong), var(--glass-shadow-lg);
   animation: hush-fade-in 100ms ease;
 }
+.menuClosing {
+  animation: hush-fade-out 100ms ease both;
+  pointer-events: none;
+}
 .menuItem {
   display: flex;
   align-items: center;
@@ -619,6 +626,10 @@
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   animation: hush-fade-in 120ms ease;
+}
+.modalOverlayClosing {
+  animation: hush-fade-out 120ms ease both;
+  pointer-events: none;
 }
 .modal {
   display: flex;
