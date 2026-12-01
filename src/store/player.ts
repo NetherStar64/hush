@@ -211,6 +211,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       })
       .catch((err: unknown) => {
         if (token !== loadToken) return;
+        pauseScrobbleClock();
         set({ error: String(err), status: "stopped", buffering: false });
       });
 
@@ -322,6 +323,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         })
         .catch((err: unknown) => {
           if (token !== loadToken) return;
+          pauseScrobbleClock();
           set({ error: String(err), status: "stopped", buffering: false });
         });
     },
@@ -411,30 +413,49 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     applySnapshot: (snapshot) => {
       if (snapshot.status === "playing") resumeScrobbleClock();
       else pauseScrobbleClock();
-      set((state) => ({
-        status: snapshot.status,
-        position: Number.isFinite(snapshot.position)
-          ? snapshot.position
-          : state.position,
-        duration:
-          snapshot.duration > 0
-            ? snapshot.duration
-            : snapshot.track
-              ? state.duration
-              : 0,
-        volume: snapshot.volume,
-        muted: snapshot.muted,
-        replaygain: snapshot.replaygain,
-        buffering: snapshot.buffering,
-        track: snapshot.track,
-      }));
+      set((state) => {
+        // Keep a restored paused session intact when Rust emits unrelated
+        // state updates (volume, mute, ReplayGain) before playback starts.
+        if (
+          state.restoredPosition != null &&
+          snapshot.status === "stopped" &&
+          !snapshot.track
+        ) {
+          return {
+            volume: snapshot.volume,
+            muted: snapshot.muted,
+            replaygain: snapshot.replaygain,
+            buffering: snapshot.buffering,
+          };
+        }
+        return {
+          status: snapshot.status,
+          position: Number.isFinite(snapshot.position)
+            ? snapshot.position
+            : state.position,
+          duration:
+            snapshot.duration > 0
+              ? snapshot.duration
+              : snapshot.track
+                ? state.duration
+                : 0,
+          volume: snapshot.volume,
+          muted: snapshot.muted,
+          replaygain: snapshot.replaygain,
+          buffering: snapshot.buffering,
+          track: snapshot.track,
+        };
+      });
     },
 
     applyPosition: (position, duration) => {
-      set((state) => ({
-        position: Number.isFinite(position) ? position : state.position,
-        duration: duration > 0 ? duration : state.duration,
-      }));
+      set((state) => {
+        if (state.restoredPosition != null) return state;
+        return {
+          position: Number.isFinite(position) ? position : state.position,
+          duration: duration > 0 ? duration : state.duration,
+        };
+      });
       if (get().status === "playing") heartbeatSessionSave(get);
     },
 
@@ -447,7 +468,10 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       get().next(true);
     },
 
-    onError: (message) => set({ error: message, status: "stopped", buffering: false }),
+    onError: (message) => {
+      pauseScrobbleClock();
+      set({ error: message, status: "stopped", buffering: false });
+    },
 
     reportError: (message) => set({ error: message }),
 

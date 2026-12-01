@@ -159,7 +159,7 @@ impl Default for Settings {
 
 /// Settings safe to expose to the WebView. Credentials stay in the Rust
 /// process and are only reported as presence flags.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PublicSettings {
     pub server_url: String,
@@ -197,6 +197,12 @@ pub struct PublicSettings {
 
     pub has_password: bool,
     pub has_token: bool,
+}
+
+impl Default for PublicSettings {
+    fn default() -> Self {
+        Self::from_settings(&Settings::default())
+    }
 }
 
 impl PublicSettings {
@@ -281,7 +287,14 @@ pub struct SettingsUpdate {
 
 impl SettingsUpdate {
     pub fn into_settings(self, mut current: Settings) -> Settings {
+        let server_changed = !current.server_url.trim().is_empty()
+            && self.settings.server_url.trim() != current.server_url.trim();
         self.settings.apply_to(&mut current);
+        if server_changed {
+            // Never carry stored credentials over to a different server URL.
+            current.password.clear();
+            current.token.clear();
+        }
         if let Some(password) = self.password {
             current.password = password;
         }
@@ -700,6 +713,7 @@ mod tests {
     #[test]
     fn settings_update_keeps_omitted_credentials() {
         let current = Settings {
+            server_url: "https://music.example.com".into(),
             password: "old-password".into(),
             token: "old-token".into(),
             ..Settings::default()
@@ -712,5 +726,23 @@ mod tests {
         assert_eq!(next.token, "old-token");
         assert_eq!(next.server_url, "https://music.example.com");
         assert_eq!(next.username, "alice");
+        assert_eq!(next.volume, Settings::default().volume);
+    }
+
+    #[test]
+    fn settings_update_clears_credentials_when_server_changes() {
+        let current = Settings {
+            server_url: "https://music.example.com".into(),
+            password: "old-password".into(),
+            token: "old-token".into(),
+            ..Settings::default()
+        };
+        let update: SettingsUpdate =
+            serde_json::from_str(r#"{"serverUrl":"https://other.example.com","username":"alice"}"#)
+                .unwrap();
+        let next = update.into_settings(current);
+        assert!(next.password.is_empty());
+        assert!(next.token.is_empty());
+        assert_eq!(next.server_url, "https://other.example.com");
     }
 }

@@ -16,6 +16,7 @@ import { Loading } from "../components/ui/States";
 import { dataCache } from "../lib/cache";
 import { formatBytes } from "../lib/format";
 import { api } from "../lib/ipc";
+import { notifyLyricsChanged } from "../lib/lyrics";
 import type {
   ArtistImageCacheInfo,
   CredentialsUpdate,
@@ -108,18 +109,20 @@ function normalizedServer(
   form: SettingsForm,
   authMode: "token" | "password",
 ): { settings: Settings; credentials: CredentialsUpdate } {
+  const settings = publicSettings(form);
   const credentials: CredentialsUpdate = {};
   if (authMode === "token") {
     // Switching away from password auth clears the stored password.
     credentials.password = "";
     if (form.token.trim()) credentials.token = form.token;
   } else {
-    // Switching away from token auth clears the token; a blank password field
-    // means "keep the existing password".
+    // Switching away from token auth clears the token and salt; a blank
+    // password field means "keep the existing password".
+    settings.salt = "";
     credentials.token = "";
     if (form.password) credentials.password = form.password;
   }
-  return { settings: publicSettings(form), credentials };
+  return { settings, credentials };
 }
 
 function sectionPatch(key: SectionKey, form: Settings): Partial<Settings> {
@@ -257,7 +260,10 @@ export function SettingsView() {
           saved.hasPassword !== settings.hasPassword ||
           draftForm.token !== "" ||
           draftForm.password !== "";
-        if (serverChanged) dataCache.clear();
+        if (serverChanged) {
+          dataCache.clear();
+          notifyLyricsChanged();
+        }
       }
       useToast.getState().show("Saved");
       closeSection();

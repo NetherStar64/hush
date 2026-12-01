@@ -3,7 +3,6 @@
 //! Uses `souvlaki` for the platform integration but keeps the same handle API
 //! as the Linux MPRIS implementation so the player and commands stay agnostic.
 
-use std::ffi::c_void;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
@@ -71,7 +70,7 @@ fn run(app: AppHandle, rx: Receiver<SmtcCommand>) {
         return;
     };
     let hwnd = match window.hwnd() {
-        Ok(hwnd) => hwnd.0 as *mut c_void,
+        Ok(hwnd) => hwnd.0,
         Err(err) => {
             eprintln!("[hush] could not resolve the window handle for SMTC: {err}");
             return;
@@ -126,7 +125,12 @@ fn apply_playback(
     status: PlaybackStatus,
     position: f64,
 ) -> Result<(), souvlaki::Error> {
-    let progress = Some(MediaPosition(Duration::from_secs_f64(position.max(0.0))));
+    let clamped = if position.is_finite() {
+        position.clamp(0.0, 86_400.0 * 365.0)
+    } else {
+        0.0
+    };
+    let progress = Some(MediaPosition(Duration::from_secs_f64(clamped)));
     controls.set_playback(match status {
         PlaybackStatus::Playing => MediaPlayback::Playing { progress },
         PlaybackStatus::Paused => MediaPlayback::Paused { progress },
@@ -135,12 +139,12 @@ fn apply_playback(
 }
 
 fn metadata_for(track: &TrackInfo) -> MediaMetadata<'_> {
-    // SMTC fetches remote thumbnail URLs itself; only pass HTTPS covers so a
-    // token-bearing query string is never sent over plain HTTP.
+    // SMTC fetches remote thumbnail URLs out-of-process; only pass public
+    // HTTPS covers without query parameters so credentials are never exposed.
     let cover = track
         .cover_url
         .as_deref()
-        .filter(|url| url.starts_with("https://"));
+        .filter(|url| url.starts_with("https://") && !url.contains('?'));
 
     MediaMetadata {
         title: Some(track.title.as_str()),

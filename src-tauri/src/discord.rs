@@ -44,8 +44,14 @@ fn cover_proxy_endpoint(relay: &str) -> Option<String> {
         return None;
     }
     let host = url.host_str()?.to_ascii_lowercase();
-    if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "0.0.0.0") {
+    let bare_host = host.trim_matches(['[', ']']);
+    if bare_host == "localhost" {
         return None;
+    }
+    if let Ok(ip) = bare_host.parse::<std::net::IpAddr>() {
+        if ip.is_loopback() || ip.is_unspecified() {
+            return None;
+        }
     }
     url.set_scheme("https").ok()?;
     let path = url.path().trim_end_matches('/');
@@ -129,6 +135,9 @@ fn run(rx: Receiver<DiscordCommand>) {
                         let _ = client.close();
                     }
                     state.last_attempt = None;
+                }
+                if state.config.cover_proxy != config.cover_proxy {
+                    state.cover_cache.clear();
                 }
                 state.config = config;
                 sync(&mut state);
@@ -242,17 +251,18 @@ fn resolve_cover(state: &mut ClientState, mut data: PresenceData) -> PresenceDat
     };
 
     let resolved = match publish_cover(&source, &proxy) {
-        Ok(url) => Some(url),
+        Ok(url) => {
+            if state.cover_cache.len() >= 64 {
+                state.cover_cache.clear();
+            }
+            state.cover_cache.insert(source, Some(url.clone()));
+            Some(url)
+        }
         Err(err) => {
             eprintln!("[hush] discord cover proxy: {err}");
             None
         }
     };
-
-    if state.cover_cache.len() >= 64 {
-        state.cover_cache.clear();
-    }
-    state.cover_cache.insert(source, resolved.clone());
     data.cover_url = resolved;
     data
 }
@@ -261,9 +271,12 @@ fn publish_cover(source: &str, proxy: &str) -> Result<String, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| err.without_url().to_string())?;
 
-    let response = client.get(source).send().map_err(|err| err.to_string())?;
+    let response = client
+        .get(source)
+        .send()
+        .map_err(|err| err.without_url().to_string())?;
     if !response.status().is_success() {
         return Err(format!("cover fetch failed: {}", response.status()));
     }

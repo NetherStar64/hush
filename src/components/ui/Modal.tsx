@@ -7,6 +7,8 @@ import ui from "../../styles/ui.module.css";
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+const openModalStack: symbol[] = [];
+
 interface ModalProps {
   open: boolean;
   title: string;
@@ -57,7 +59,11 @@ export function Modal({
       target.focus();
     }, 0);
 
+    const modalId = Symbol("modal");
+    openModalStack.push(modalId);
+
     const onKeyDown = (event: KeyboardEvent) => {
+      if (openModalStack[openModalStack.length - 1] !== modalId) return;
       const panel = panelRef.current;
       if (!panel) return;
 
@@ -98,6 +104,8 @@ export function Modal({
 
     document.addEventListener("keydown", onKeyDown, true);
     return () => {
+      const idx = openModalStack.lastIndexOf(modalId);
+      if (idx !== -1) openModalStack.splice(idx, 1);
       window.clearTimeout(focusTimer);
       document.removeEventListener("keydown", onKeyDown, true);
       restoreRef.current?.focus?.();

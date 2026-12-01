@@ -77,6 +77,7 @@ export function SongContextMenu() {
   const playlistsReqRef = useRef(0);
 
   useEffect(() => {
+    if (!contextSong) return;
     playlistsReqRef.current += 1;
     setView("main");
     setPlaylists(null);

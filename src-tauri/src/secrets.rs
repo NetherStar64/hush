@@ -115,11 +115,24 @@ impl FileSecretStore {
         }
         let json = serde_json::to_string_pretty(map)?;
         let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, json)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use std::io::Write;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            // Ensure permissions are 0o600 even if the temp file already existed.
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+            file.write_all(json.as_bytes())?;
+            file.sync_all()?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&tmp, json)?;
         }
         std::fs::rename(&tmp, &self.path)?;
         Ok(())
@@ -138,8 +151,13 @@ impl SecretStore for FileSecretStore {
     }
 
     fn delete(&self, key: &str) -> Result<()> {
+        if !self.path.exists() {
+            return Ok(());
+        }
         let mut map = self.read_map()?;
-        map.remove(key);
+        if map.remove(key).is_none() {
+            return Ok(());
+        }
         self.write_map(&map)
     }
 }

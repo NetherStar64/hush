@@ -163,13 +163,16 @@ fn find_head_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
-async fn read_request_head(mut stream: TcpStream) -> io::Result<(String, Vec<u8>, TcpStream)> {
+async fn read_request_head(
+    mut stream: TcpStream,
+) -> io::Result<(String, usize, Vec<u8>, TcpStream)> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 2048];
     loop {
         if let Some(position) = find_head_end(&buf) {
-            let head = String::from_utf8_lossy(&buf[..position + 4]).to_string();
-            return Ok((head, buf, stream));
+            let head_len = position + 4;
+            let head = String::from_utf8_lossy(&buf[..head_len]).to_string();
+            return Ok((head, head_len, buf, stream));
         }
         let read = stream.read(&mut chunk).await?;
         if read == 0 {
@@ -200,15 +203,15 @@ fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 }
 
 fn safe_content_type(value: Option<&str>) -> String {
-    let candidate = value.unwrap_or("image/jpeg");
-    if candidate
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '/' | '+' | '-' | '.'))
-        && candidate.contains('/')
-    {
-        candidate.to_string()
-    } else {
-        "image/jpeg".to_string()
+    let mime = value
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase());
+    match mime.as_deref() {
+        Some("image/jpeg" | "image/jpg") => "image/jpeg".to_string(),
+        Some("image/png") => "image/png".to_string(),
+        Some("image/webp") => "image/webp".to_string(),
+        Some("image/gif") => "image/gif".to_string(),
+        _ => "image/jpeg".to_string(),
     }
 }
 
@@ -220,7 +223,7 @@ async fn write_http_response(
     include_body: bool,
 ) {
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: public, max-age=86400\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nCache-Control: public, max-age=86400\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(head.as_bytes()).await;
@@ -236,6 +239,7 @@ async fn handle_cover_http(
     method: &str,
     path: &str,
     head: &str,
+    head_len: usize,
     buffered: &[u8],
 ) {
     let path = path.split('?').next().unwrap_or(path);
@@ -256,7 +260,7 @@ async fn handle_cover_http(
                 return;
             }
 
-            let body_start = head.len().min(buffered.len());
+            let body_start = head_len.min(buffered.len());
             let mut body = buffered[body_start..].to_vec();
             if body.len() > length {
                 body.truncate(length);
@@ -320,7 +324,7 @@ async fn handle_cover_http(
                     "404 Not Found",
                     "text/plain",
                     b"not found",
-                    true,
+                    method == "GET",
                 )
                 .await;
                 return;
@@ -348,7 +352,7 @@ async fn handle_cover_http(
 }
 
 async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverStore) {
-    let (head, buffered, stream) = match read_request_head(stream).await {
+    let (head, head_len, buffered, stream) = match read_request_head(stream).await {
         Ok(parts) => parts,
         Err(err) => {
             eprintln!("[hush-sync] read error: {err}");
@@ -365,7 +369,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
         || path.starts_with("/cover/")
         || path.contains("/cover/");
     if is_cover_path {
-        handle_cover_http(stream, covers, method, path, &head, &buffered).await;
+        handle_cover_http(stream, covers, method, path, &head, head_len, &buffered).await;
         return;
     }
 
@@ -743,6 +747,12 @@ mod tests {
     #[test]
     fn content_types_are_sanitized() {
         assert_eq!(safe_content_type(Some("image/png")), "image/png");
+        assert_eq!(
+            safe_content_type(Some("image/webp; charset=utf-8")),
+            "image/webp"
+        );
+        assert_eq!(safe_content_type(Some("text/html")), "image/jpeg");
+        assert_eq!(safe_content_type(Some("image/svg+xml")), "image/jpeg");
         assert_eq!(safe_content_type(Some("text/html\r\nX: y")), "image/jpeg");
         assert_eq!(safe_content_type(None), "image/jpeg");
     }

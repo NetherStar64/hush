@@ -13,6 +13,7 @@ import { TimelineSeek } from "./components/ui/TimelineSeek";
 import { formatTime } from "./lib/format";
 import { api, subscribePlayerEvents } from "./lib/ipc";
 import { usePlayer } from "./store/player";
+import { useSettings } from "./store/settings";
 import styles from "./styles/mini.module.css";
 
 /** Compact always-on-top window. Playback stays in the Rust engine. */
@@ -25,6 +26,7 @@ export function MiniApp() {
   const seek = usePlayer((state) => state.seek);
 
   useEffect(() => {
+    void useSettings.getState().load();
     void usePlayer.getState().init();
     return subscribePlayerEvents({
       state: (snapshot) => usePlayer.getState().applySnapshot(snapshot),

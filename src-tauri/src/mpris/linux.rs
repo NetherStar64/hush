@@ -205,7 +205,7 @@ fn build_metadata(track: &TrackInfo) -> Metadata {
         }
     }
     if let Some(cover) = &track.cover_url {
-        if !cover.is_empty() {
+        if cover.starts_with("https://") && !cover.contains('?') {
             builder = builder.art_url(cover.clone());
         }
     }
