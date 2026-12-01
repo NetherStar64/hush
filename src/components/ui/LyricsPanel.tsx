@@ -8,6 +8,7 @@ import {
   rememberLyrics,
 } from "../../lib/lyrics";
 import type { LyricLine, Lyrics } from "../../lib/types";
+import { useLyricsProvider } from "../../store/lyrics";
 import { usePlayer } from "../../store/player";
 import styles from "../../styles/player.module.css";
 
@@ -53,6 +54,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   const duration = usePlayer((state) => state.duration);
   const track = usePlayer((state) => state.track);
   const seek = usePlayer((state) => state.seek);
+  const provider = useLyricsProvider((state) => state.provider);
 
   const trackTitle = track?.id === trackId ? track.title : undefined;
   const trackArtist = track?.id === trackId ? track.artist : undefined;
@@ -71,9 +73,9 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
 
   const [reloadKey, setReloadKey] = useState(0);
   const [lyrics, setLyrics] = useState<Lyrics | null>(
-    () => cachedLyrics(trackId) ?? null,
+    () => cachedLyrics(trackId, provider) ?? null,
   );
-  const [loading, setLoading] = useState(!cachedLyrics(trackId));
+  const [loading, setLoading] = useState(!cachedLyrics(trackId, provider));
   const [error, setError] = useState<string | null>(null);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -91,7 +93,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
 
   useEffect(() => {
     let cancelled = false;
-    const cached = cachedLyrics(trackId);
+    const cached = cachedLyrics(trackId, provider);
     if (cached) {
       setLyrics(cached);
       setLoading(false);
@@ -104,10 +106,10 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
     setError(null);
 
     api
-      .getLyrics(trackId, meta)
+      .getLyrics(trackId, meta, provider)
       .then((value) => {
         if (cancelled) return;
-        rememberLyrics(trackId, value);
+        rememberLyrics(trackId, value, provider);
         setLyrics(value);
       })
       .catch((err: unknown) => {
@@ -120,7 +122,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
     return () => {
       cancelled = true;
     };
-  }, [trackId, reloadKey, meta]);
+  }, [trackId, reloadKey, meta, provider]);
 
   const lines = useMemo(
     () => normalizeLines(lyrics, duration),

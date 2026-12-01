@@ -12,6 +12,38 @@ fn build_server(state: &AppState) -> Result<std::sync::Arc<dyn MusicServer>> {
     server::build(&state.config.get(), state.http.clone())
 }
 
+fn has_synced(lyrics: &Lyrics) -> bool {
+    lyrics
+        .synced
+        .as_ref()
+        .map(|lines| !lines.is_empty())
+        .unwrap_or(false)
+}
+
+fn has_content(lyrics: &Lyrics) -> bool {
+    has_synced(lyrics) || lyrics.plain.as_deref().is_some_and(|text| !text.trim().is_empty())
+}
+
+async fn server_lyrics(state: &AppState, id: &str) -> Result<Lyrics> {
+    let mut lyrics = build_server(state)?.lyrics(id).await?;
+    if !has_content(&lyrics) {
+        lyrics.source = LyricsSource::None;
+    }
+    Ok(lyrics)
+}
+
+async fn lrclib_lyrics(
+    state: &AppState,
+    id: &str,
+    meta: Option<&crate::lrclib::LyricsMeta>,
+) -> Option<Lyrics> {
+    if !state.config.get().lrclib_lyrics {
+        return None;
+    }
+    let meta = meta?;
+    state.lrclib.lyrics(id, meta).await
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
@@ -176,41 +208,60 @@ pub async fn get_lyrics(
     state: State<'_, AppState>,
     id: String,
     meta: Option<crate::lrclib::LyricsMeta>,
+    provider: Option<LyricsProvider>,
 ) -> Result<Lyrics> {
-    // hush's editable local layer always wins over provider lyrics.
-    if let Some(local) = state.lyrics.get(&id) {
-        let has_synced = local
-            .synced
-            .as_ref()
-            .map(|lines| !lines.is_empty())
-            .unwrap_or(false);
-        let parsed = crate::lyrics::ParsedLrc {
-            lines: local.lines,
-            meta: local.meta,
-            plain: local.plain,
-            synced: local.synced,
-            has_synced,
-        };
-        return Ok(crate::lyrics::to_lyrics(
-            &parsed,
-            crate::server::types::LyricsSource::Local,
-        ));
-    }
+    let provider = provider.unwrap_or_default();
 
-    // LRCLIB is the default provider; the music server is the fallback.
-    if state.config.get().lrclib_lyrics {
-        if let Some(meta) = meta.as_ref() {
-            if let Some(lyrics) = state.lrclib.lyrics(&id, meta).await {
-                return Ok(lyrics);
-            }
+    // hush's editable local layer wins in automatic mode. Explicitly choosing
+    // a provider lets the fullscreen switcher compare providers instead.
+    if provider == LyricsProvider::Auto {
+        if let Some(local) = state.lyrics.get(&id) {
+            let has_synced = local
+                .synced
+                .as_ref()
+                .map(|lines| !lines.is_empty())
+                .unwrap_or(false);
+            let parsed = crate::lyrics::ParsedLrc {
+                lines: local.lines,
+                meta: local.meta,
+                plain: local.plain,
+                synced: local.synced,
+                has_synced,
+            };
+            return Ok(crate::lyrics::to_lyrics(
+                &parsed,
+                crate::server::types::LyricsSource::Local,
+            ));
         }
     }
 
-    let mut lyrics = build_server(&state)?.lyrics(&id).await?;
-    if lyrics.plain.is_none() && lyrics.synced.is_none() {
-        lyrics.source = crate::server::types::LyricsSource::None;
+    match provider {
+        LyricsProvider::Server => server_lyrics(&state, &id).await,
+        LyricsProvider::Lrclib => Ok(lrclib_lyrics(&state, &id, meta.as_ref())
+            .await
+            .unwrap_or_default()),
+        LyricsProvider::Auto => {
+            // Automatic order: synced server lyrics win, then LRCLIB. Plain
+            // lyrics are only used when neither provider has a synced version.
+            // A missing/unconfigured server is not fatal.
+            let server = server_lyrics(&state, &id).await.ok();
+            if let Some(lyrics) = server.as_ref().filter(|lyrics| has_synced(lyrics)) {
+                return Ok(lyrics.clone());
+            }
+
+            let lrclib = lrclib_lyrics(&state, &id, meta.as_ref()).await;
+            if let Some(lyrics) = lrclib.as_ref().filter(|lyrics| has_synced(lyrics)) {
+                return Ok(lyrics.clone());
+            }
+
+            for candidate in [server, lrclib].into_iter().flatten() {
+                if has_content(&candidate) {
+                    return Ok(candidate);
+                }
+            }
+            Ok(Lyrics::default())
+        }
     }
-    Ok(lyrics)
 }
 
 #[tauri::command]

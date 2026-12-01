@@ -2,6 +2,7 @@ import {
   Captions,
   ChevronDown,
   Heart,
+  Music2,
   Pause,
   Play,
   Repeat,
@@ -16,6 +17,11 @@ import { Link } from "react-router-dom";
 import { formatTime, isExplicit } from "../lib/format";
 import type { TrackInfo } from "../lib/types";
 import { useLibrary } from "../store/library";
+import {
+  PROVIDER_HINTS,
+  PROVIDER_LABELS,
+  useLyricsProvider,
+} from "../store/lyrics";
 import { usePlayer } from "../store/player";
 import fullscreen from "../styles/fullscreen.module.css";
 import { Artwork } from "./ui/Artwork";
@@ -33,6 +39,8 @@ export function NowPlaying() {
   const setOpen = usePlayer((state) => state.setNowPlayingOpen);
   const stars = useLibrary((state) => state.stars);
   const toggleStar = useLibrary((state) => state.toggleStar);
+  const provider = useLyricsProvider((state) => state.provider);
+  const cycleProvider = useLyricsProvider((state) => state.cycleProvider);
   const [lyricsVisible, setLyricsVisible] = useState(() => {
     try {
       return localStorage.getItem(LYRICS_VISIBLE_KEY) !== "0";
@@ -286,13 +294,27 @@ export function NowPlaying() {
 
         {lyricsVisible ? (
           <div className={fullscreen.ambientLyrics}>
-            {track ? (
-              <LyricsPanel trackId={track.id} />
-            ) : (
-              <div className={fullscreen.queueEmpty}>
-                Play a track to see synced lyrics.
-              </div>
-            )}
+            <div className={fullscreen.lyricsProviderBar}>
+              <button
+                type="button"
+                className={fullscreen.providerBtn}
+                onClick={cycleProvider}
+                title={`Lyrics provider: ${PROVIDER_LABELS[provider]} (${PROVIDER_HINTS[provider]}). Click to switch.`}
+                aria-label={`Lyrics provider: ${PROVIDER_LABELS[provider]}. Click to switch.`}
+              >
+                <Music2 size={13} />
+                {PROVIDER_LABELS[provider]}
+              </button>
+            </div>
+            <div className={fullscreen.ambientLyricsBody}>
+              {track ? (
+                <LyricsPanel trackId={track.id} />
+              ) : (
+                <div className={fullscreen.queueEmpty}>
+                  Play a track to see synced lyrics.
+                </div>
+              )}
+            </div>
           </div>
         ) : null}
       </div>

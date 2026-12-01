@@ -25,7 +25,7 @@ The visual language is a flat, dark gothic-greyscale theme with off-white text, 
 - Fullscreen ambient lyrics view with a calm blurred backdrop, a spectrum visualizer, and inline playback controls.
 - Click the player bar title to open the current track's album and scroll directly to the playing song.
 - Live 5-bar spectrum visualizer next to the active track in every list, driven by the GStreamer audio pipeline.
-- Synced or plain lyrics from LRCLIB (default) or the music server (OpenSubsonic `getLyricsBySongId`), with click-to-seek lines.
+- Synced or plain lyrics from the music server (OpenSubsonic `getLyricsBySongId`) or LRCLIB, with click-to-seek lines and a provider switcher in the fullscreen view.
 - Local lyrics layer and editor: tap-sync lines to playback, nudge/distribute timings, import and export `.lrc` files, and manage every edited track from a dedicated Lyrics view. Local lyrics always take priority.
 - Track quality information (format, bit depth, sample rate, bitrate) in the player bar, plus an explicit-content badge.
 - Artist pictures in artist cards and the artist page: server-provided images first, then an automatic, locally cached Deezer lookup with an iTunes fallback (can be limited to server-only or turned off in Settings).
@@ -543,9 +543,10 @@ Set the relay URL in **Settings → Listen together** (`ws://host:8787`). For re
 
 hush can pull lyrics from multiple providers and keeps its own editable layer on top:
 
-- **Provider order** — local lyrics always win. Without a local file, hush asks **LRCLIB** (lrclib.net) first and falls back to the music server's OpenSubsonic lyrics. LRCLIB can be disabled in **Settings → Playback**, in which case the server is used directly. Provider lookups are cached for the session (including misses) and never written to the local layer.
+- **Provider order** — local lyrics always win in **Auto** mode. Without a local file, hush prefers synced lyrics from the music server, then **LRCLIB** (lrclib.net). Plain lyrics are used only when neither provider has a synced version. LRCLIB can be disabled in **Settings → Playback**, in which case Auto uses only the server. Provider lookups are cached for the session (including misses) and never written to the local layer.
+- **Provider switcher** — the fullscreen ambient view has a small provider button that cycles **Auto → LRCLIB → Server**. The choice is remembered across restarts, and explicitly choosing a provider bypasses local lyrics so you can compare sources.
 - **Local storage** — edited lyrics live in `<app data>/lyrics/<track-id>.lrc` (on Linux `~/.local/share/app.hush.desktop/lyrics/`; track IDs are hex-encoded in the filename so they are always filesystem-safe). Writes are atomic.
-- **Precedence** — a local file always overrides LRCLIB and server lyrics inside hush. Provider lyrics remain visible and editable: saving creates a local copy without touching any provider.
+- **Precedence** — a local file always overrides provider lyrics in Auto mode. Provider lyrics remain visible and editable: saving creates a local copy without touching any provider.
 - **Editor route** — open **Lyrics** in the sidebar, or use the song context menu. The editor (`#/lyrics/:trackId`) includes:
   - a real waveform timeline and transport for the track;
   - **Tap** sync (button or `T`) that stamps the selected — or next untimed — line with the *exact* pipeline position, then advances;
@@ -732,7 +733,7 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 - [ ] ReplayGain Off/Track/Album applies gain; pre-amp changes loudness.
 - [ ] Album playback is gapless; fade mode ramps at boundaries; changing the mode applies immediately.
 - [ ] Fullscreen: the ambient lyrics view opens from the player bar, shows synced lyrics and controls, and `Esc` closes it.
-- [ ] Synced lyrics highlight and auto-scroll; clicking a line seeks; plain lyrics render; missing lyrics show an empty state. LRCLIB is used before the server and a saved local file overrides both.
+- [ ] Synced lyrics highlight and auto-scroll; clicking a line seeks; plain lyrics render; missing lyrics show an empty state. Auto prefers server synced lyrics, then LRCLIB; the fullscreen provider button cycles sources and a saved local file overrides Auto.
 - [ ] Artist images appear in the artist grid and artist page; obscure artists keep the initial-letter avatar; no request burst when opening the full artist grid; images still show offline after they were cached.
 - [ ] Discord presence appears while playing, hides on pause/stop; templates update; album art and the progress timeline show.
 - [ ] Tray play/pause/next/previous/show/quit.

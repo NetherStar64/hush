@@ -238,6 +238,17 @@ pub enum LyricsSource {
     Server,
 }
 
+/// Which provider `get_lyrics` should consult.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LyricsProvider {
+    /// Server synced lyrics, then LRCLIB.
+    #[default]
+    Auto,
+    Server,
+    Lrclib,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Lyrics {
@@ -251,7 +262,7 @@ pub struct Lyrics {
     pub artist: Option<String>,
     #[serde(default)]
     pub album: Option<String>,
-    /// Where the lyrics came from: `local` (hush's editable layer) or `server`.
+    /// Where the lyrics came from: hush's editable layer or a provider.
     #[serde(default)]
     pub source: LyricsSource,
 }

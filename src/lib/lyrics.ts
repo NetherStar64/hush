@@ -1,4 +1,9 @@
-import type { LrcLine, Lyrics, LyricsMeta } from "./types";
+import type {
+  LrcLine,
+  Lyrics,
+  LyricsMeta,
+  LyricsProvider,
+} from "./types";
 
 /** Build the provider lookup metadata from a song or the current track. */
 export function lyricsMeta(song: {
@@ -20,20 +25,38 @@ export const LYRICS_CHANGED_EVENT = "hush:lyrics-changed";
 
 // Shared cache for the read-only lyrics panel. Kept here (rather than inside
 // the component) so saving from any route invalidates it even when the panel
-// is not mounted.
+// is not mounted. Each provider is cached separately so switching providers is
+// instant after the first lookup.
 const lyricsCache = new Map<string, Lyrics>();
 
-export function cachedLyrics(trackId: string): Lyrics | undefined {
-  return lyricsCache.get(trackId);
+function cacheKey(trackId: string, provider: LyricsProvider): string {
+  return `${provider}:${trackId}`;
 }
 
-export function rememberLyrics(trackId: string, lyrics: Lyrics): void {
-  lyricsCache.set(trackId, lyrics);
+export function cachedLyrics(
+  trackId: string,
+  provider: LyricsProvider = "auto",
+): Lyrics | undefined {
+  return lyricsCache.get(cacheKey(trackId, provider));
+}
+
+export function rememberLyrics(
+  trackId: string,
+  lyrics: Lyrics,
+  provider: LyricsProvider = "auto",
+): void {
+  lyricsCache.set(cacheKey(trackId, provider), lyrics);
 }
 
 export function invalidateLyrics(trackId?: string): void {
-  if (trackId) lyricsCache.delete(trackId);
-  else lyricsCache.clear();
+  if (!trackId) {
+    lyricsCache.clear();
+    return;
+  }
+  const suffix = `:${trackId}`;
+  for (const key of lyricsCache.keys()) {
+    if (key.endsWith(suffix)) lyricsCache.delete(key);
+  }
 }
 
 export function notifyLyricsChanged(trackId?: string): void {
