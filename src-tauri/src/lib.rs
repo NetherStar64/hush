@@ -6,6 +6,7 @@ pub mod error;
 pub mod events;
 pub mod lrclib;
 pub mod lyrics;
+pub mod lyricsplus;
 pub mod mpris;
 pub mod offline;
 pub mod playback;
@@ -15,6 +16,7 @@ pub mod server;
 pub mod session;
 pub mod session_state;
 mod tray;
+pub mod ttml;
 
 use std::sync::Arc;
 
@@ -41,6 +43,7 @@ pub struct AppState {
     pub offline: offline::OfflineStore,
     pub lyrics: Arc<lyrics::LyricsStore>,
     pub lrclib: lrclib::Lrclib,
+    pub lyricsplus: lyricsplus::LyricsPlus,
     pub artist_images: ArtistImageStore,
     pub http: reqwest::Client,
 }
@@ -117,6 +120,7 @@ pub fn run() {
                         Some((bytes, content_type)) => responder.respond(
                             tauri::http::Response::builder()
                                 .header(tauri::http::header::CONTENT_TYPE, content_type)
+                                .header(tauri::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                                 .header(
                                     tauri::http::header::CACHE_CONTROL,
                                     "private, max-age=86400",
@@ -170,6 +174,7 @@ pub fn run() {
             let lyrics = Arc::new(lyrics::LyricsStore::load(app_data_dir.clone()));
             let offline = offline::OfflineStore::new(app_data_dir.join("offline"));
             let lrclib = lrclib::Lrclib::new(http.clone());
+            let lyricsplus = lyricsplus::LyricsPlus::new(http.clone());
             let artist_images = ArtistImageStore::new(
                 app.path().app_cache_dir()?.join("artist-images"),
                 http.clone(),
@@ -218,6 +223,7 @@ pub fn run() {
                 offline,
                 lyrics,
                 lrclib,
+                lyricsplus,
                 artist_images,
                 http,
             });
@@ -260,6 +266,7 @@ pub fn run() {
             commands::delete_local_lyrics,
             commands::export_lyrics_file,
             commands::import_lyrics_file,
+            commands::import_ttml_lyrics,
             commands::player_position_now,
             commands::list_audio_devices,
             commands::get_genres,

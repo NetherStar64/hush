@@ -18,10 +18,15 @@ export function WindowControls({ className }: { className?: string }) {
     let unlisten: (() => void) | undefined;
 
     const sync = () => {
-      appWindow
-        .isMaximized()
-        .then((value) => {
-          if (!disposed) setMaximized(value);
+      Promise.all([
+        appWindow.isMaximized().catch(() => false),
+        appWindow.isFullscreen().catch(() => false),
+      ])
+        .then(([isMax, isFs]) => {
+          if (disposed) return;
+          setMaximized(isMax);
+          document.documentElement.dataset.maximized =
+            isMax || isFs ? "1" : "0";
         })
         .catch(() => {});
     };

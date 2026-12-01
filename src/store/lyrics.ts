@@ -5,22 +5,34 @@ import type { LyricsProvider } from "../lib/types";
 const PROVIDER_KEY = "hush.lyrics.provider";
 
 /** Cycle order used by the fullscreen provider button. */
-export const LYRICS_PROVIDERS: LyricsProvider[] = ["auto", "lrclib", "server"];
+export const LYRICS_PROVIDERS: LyricsProvider[] = [
+  "auto",
+  "lyricsplus",
+  "lrclib",
+  "server",
+];
 
 export const PROVIDER_LABELS: Record<LyricsProvider, string> = {
   auto: "Auto",
+  lyricsplus: "LyricsPlus",
   lrclib: "LRCLIB",
   server: "Server",
 };
 
 export const PROVIDER_HINTS: Record<LyricsProvider, string> = {
-  auto: "Server synced → LRCLIB",
+  auto: "LyricsPlus → Server → LRCLIB",
+  lyricsplus: "Only LyricsPlus lyrics",
   lrclib: "Only LRCLIB lyrics",
   server: "Only music-server lyrics",
 };
 
 function isProvider(value: string | null): value is LyricsProvider {
-  return value === "auto" || value === "lrclib" || value === "server";
+  return (
+    value === "auto" ||
+    value === "lyricsplus" ||
+    value === "lrclib" ||
+    value === "server"
+  );
 }
 
 function initialProvider(): LyricsProvider {

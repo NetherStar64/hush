@@ -100,6 +100,8 @@ pub struct Settings {
     pub timeline_style: TimelineStyle,
     /// Artist artwork: off, server-only, or automatic external fetch.
     pub artist_images: ArtistImageMode,
+    /// Show animated waiting dots during mid-song instrumental breaks (intro dots always show).
+    pub lyrics_interlude_dots: bool,
 
     // --- updates ---
     /// Check for a new release shortly after launch.
@@ -144,6 +146,7 @@ impl Default for Settings {
 
             timeline_style: TimelineStyle::Normal,
             artist_images: ArtistImageMode::Auto,
+            lyrics_interlude_dots: true,
 
             auto_update: true,
 
@@ -186,6 +189,7 @@ pub struct PublicSettings {
 
     pub timeline_style: TimelineStyle,
     pub artist_images: ArtistImageMode,
+    pub lyrics_interlude_dots: bool,
     pub auto_update: bool,
 
     pub session_name: String,
@@ -229,6 +233,7 @@ impl PublicSettings {
             discord_use_cover: settings.discord_use_cover,
             timeline_style: settings.timeline_style,
             artist_images: settings.artist_images,
+            lyrics_interlude_dots: settings.lyrics_interlude_dots,
             auto_update: settings.auto_update,
             session_name: settings.session_name.clone(),
             session_relay_url: settings.session_relay_url.clone(),
@@ -264,6 +269,7 @@ impl PublicSettings {
         settings.discord_use_cover = self.discord_use_cover;
         settings.timeline_style = self.timeline_style;
         settings.artist_images = self.artist_images;
+        settings.lyrics_interlude_dots = self.lyrics_interlude_dots;
         settings.auto_update = self.auto_update;
         settings.session_name = self.session_name.clone();
         settings.session_relay_url = self.session_relay_url.clone();

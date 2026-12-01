@@ -498,12 +498,22 @@ export function LyricsEditorView() {
         multiple: false,
         directory: false,
         filters: [
-          { name: "Lyrics", extensions: ["lrc", "txt"] },
+          { name: "Lyrics", extensions: ["lrc", "ttml", "xml", "txt"] },
           { name: "All files", extensions: ["*"] },
         ],
       });
       const path = Array.isArray(selected) ? selected[0] : selected;
       if (!path) return;
+      if (/\.(ttml|xml)$/i.test(path)) {
+        const imported = await api.importTtmlLyrics(trackId, path);
+        setLines(toEditable(lyricsToLrcLines(imported)));
+        setSource("local");
+        setDirty(false);
+        setSelectedId(null);
+        notifyLyricsChanged(trackId);
+        toast("Imported word-synced TTML lyrics.");
+        return;
+      }
       const imported = await api.importLyricsFile(path);
       pushUndo();
       setLines(toEditable(imported.lines));
@@ -525,7 +535,7 @@ export function LyricsEditorView() {
     } catch (err) {
       usePlayer.getState().reportError(String(err));
     }
-  }, [pushUndo, toast]);
+  }, [pushUndo, toast, trackId]);
 
   const handleExport = useCallback(async () => {
     try {
@@ -584,11 +594,13 @@ export function LyricsEditorView() {
   const sourceLabel =
     source === "local"
       ? "Local"
-      : source === "lrclib"
-        ? "LRCLIB"
-        : source === "server"
-          ? "Server"
-          : "New";
+      : source === "lyricsplus"
+        ? "LyricsPlus"
+        : source === "lrclib"
+          ? "LRCLIB"
+          : source === "server"
+            ? "Server"
+            : "New";
   const subtitle = [song?.artist, song?.album].filter(Boolean).join(" · ");
 
   if (loading) {
@@ -619,7 +631,7 @@ export function LyricsEditorView() {
             className={`${styles.status} ${
               source === "local"
                 ? styles.statusLocal
-                : source === "lrclib" || source === "server"
+                : source === "lyricsplus" || source === "lrclib" || source === "server"
                   ? styles.statusSynced
                   : styles.statusNone
             }`}
@@ -790,13 +802,15 @@ export function LyricsEditorView() {
         </div>
       ) : null}
 
-      {source === "lrclib" || source === "server" ? (
+      {source === "lyricsplus" || source === "lrclib" || source === "server" ? (
         <div className={styles.banner}>
           <Info size={15} />
           <span>
-            {source === "lrclib"
-              ? "These lyrics come from LRCLIB. Saving stores a local copy that overrides the provider inside hush."
-              : "These lyrics come from the server. Saving stores a local copy that overrides the server version inside hush."}
+            {source === "lyricsplus"
+              ? "These lyrics come from LyricsPlus. Saving stores a local copy that overrides the provider inside hush."
+              : source === "lrclib"
+                ? "These lyrics come from LRCLIB. Saving stores a local copy that overrides the provider inside hush."
+                : "These lyrics come from the server. Saving stores a local copy that overrides the server version inside hush."}
           </span>
         </div>
       ) : null}

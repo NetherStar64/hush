@@ -277,6 +277,7 @@ fn record_to_lyrics(record: Record) -> Option<Lyrics> {
         artist: nonempty(record.artist_name),
         album: nonempty(record.album_name),
         source: LyricsSource::Lrclib,
+        song_writers: None,
     })
 }
 

@@ -130,12 +130,14 @@ export function PlayerBar() {
           {(quality || rgLabel) && (
             <span className={styles.metaBadges}>
               {quality ? (
-                <span className={`${ui.badge} ${ui.badgeSurface}`}>
+                <span className={`${ui.badge} ${ui.badgeSurface}`} title={quality}>
                   {quality}
                 </span>
               ) : null}
               {rgLabel ? (
-                <span className={`${ui.badge} ${ui.badgeAccent}`}>{rgLabel}</span>
+                <span className={`${ui.badge} ${ui.badgeAccent}`} title={rgLabel}>
+                  {rgLabel}
+                </span>
               ) : null}
             </span>
           )}

@@ -215,6 +215,21 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
           ))}
         </div>
       </div>
+
+      <div className={styles.rowBetween}>
+        <div>
+          <div className={styles.rowLabel}>Mid-song lyric waiting dots</div>
+          <div className={styles.rowHint}>
+            Show animated dots during instrumental breaks between lines (intro
+            dots always show).
+          </div>
+        </div>
+        <Switch
+          checked={form.lyricsInterludeDots}
+          onChange={(value) => update({ lyricsInterludeDots: value })}
+          label="Mid-song lyric waiting dots"
+        />
+      </div>
     </div>
   );
 }

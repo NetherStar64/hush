@@ -109,6 +109,34 @@ impl LyricsStore {
             .join(format!("{}.lrc", hex_encode(track_id.as_bytes())))
     }
 
+    fn ttml_path_for(&self, track_id: &str) -> PathBuf {
+        self.dir
+            .join(format!("{}.ttml", hex_encode(track_id.as_bytes())))
+    }
+
+    pub fn get_ttml(&self, track_id: &str) -> Option<Lyrics> {
+        let path = self.ttml_path_for(track_id);
+        let xml = std::fs::read_to_string(&path).ok()?;
+        crate::ttml::parse(&xml)
+    }
+
+    pub fn save_ttml(&self, track_id: &str, xml: &str) -> Result<Lyrics> {
+        let parsed = crate::ttml::parse(xml)
+            .ok_or_else(|| HushError::Other("Could not parse TTML lyrics file.".into()))?;
+        let _guard = self
+            .io_lock
+            .lock()
+            .map_err(|_| HushError::Other("Lyrics store lock poisoned.".into()))?;
+        std::fs::create_dir_all(&self.dir)?;
+        let path = self.ttml_path_for(track_id);
+        let tmp = path.with_extension("ttml.tmp");
+        std::fs::write(&tmp, xml)?;
+        std::fs::rename(&tmp, &path)?;
+        // Remove any older LRC override so the imported TTML stays authoritative.
+        let _ = std::fs::remove_file(self.path_for(track_id));
+        Ok(parsed)
+    }
+
     fn track_id_from_path(&self, path: &Path) -> Option<String> {
         let stem = path.file_stem()?.to_str()?;
         let bytes = hex_decode(stem)?;
@@ -116,6 +144,44 @@ impl LyricsStore {
     }
 
     pub fn get(&self, track_id: &str) -> Option<LocalLyrics> {
+        let ttml_path = self.ttml_path_for(track_id);
+        if let Ok(xml) = std::fs::read_to_string(&ttml_path) {
+            if let Some(parsed) = crate::ttml::parse(&xml) {
+                let updated_ms = std::fs::metadata(&ttml_path)
+                    .ok()
+                    .and_then(|meta| meta.modified().ok())
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64);
+                let lines = parsed
+                    .synced
+                    .as_ref()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .map(|line| LrcLine {
+                                start_ms: Some(line.start_ms),
+                                text: line.text.clone(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                return Some(LocalLyrics {
+                    track_id: track_id.to_string(),
+                    text: xml,
+                    plain: parsed.plain,
+                    synced: parsed.synced,
+                    lines,
+                    meta: LrcMeta {
+                        title: parsed.title,
+                        artist: parsed.artist,
+                        album: parsed.album,
+                        duration_ms: None,
+                    },
+                    updated_ms,
+                });
+            }
+        }
+
         let path = self.path_for(track_id);
         let text = std::fs::read_to_string(&path).ok()?;
         let parsed = parse(&text);
@@ -147,6 +213,7 @@ impl LyricsStore {
         let tmp = path.with_extension("lrc.tmp");
         std::fs::write(&tmp, &text)?;
         std::fs::rename(&tmp, &path)?;
+        let _ = std::fs::remove_file(self.ttml_path_for(track_id));
         self.get(track_id)
             .ok_or_else(|| HushError::Other("Could not read the saved lyrics.".into()))
     }
@@ -156,6 +223,7 @@ impl LyricsStore {
             .io_lock
             .lock()
             .map_err(|_| HushError::Other("Lyrics store lock poisoned.".into()))?;
+        let _ = std::fs::remove_file(self.ttml_path_for(track_id));
         match std::fs::remove_file(self.path_for(track_id)) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -171,12 +239,12 @@ impl LyricsStore {
         let mut out = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
-            if path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| !ext.eq_ignore_ascii_case("lrc"))
-                .unwrap_or(true)
-            {
+            let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+                continue;
+            };
+            let is_lrc = ext.eq_ignore_ascii_case("lrc");
+            let is_ttml = ext.eq_ignore_ascii_case("ttml");
+            if !is_lrc && !is_ttml {
                 continue;
             }
 
@@ -186,7 +254,6 @@ impl LyricsStore {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            let parsed = parse(&text);
             let updated_ms = entry
                 .metadata()
                 .ok()
@@ -194,15 +261,37 @@ impl LyricsStore {
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as u64);
 
-            out.push(LocalLyricsSummary {
-                track_id,
-                title: parsed.meta.title,
-                artist: parsed.meta.artist,
-                album: parsed.meta.album,
-                updated_ms,
-                synced: parsed.has_synced,
-                line_count: parsed.lines.len(),
-            });
+            if is_ttml {
+                let Some(parsed) = crate::ttml::parse(&text) else {
+                    continue;
+                };
+                let line_count = parsed
+                    .synced
+                    .as_ref()
+                    .map(Vec::len)
+                    .or_else(|| parsed.plain.as_ref().map(|p| p.lines().count()))
+                    .unwrap_or(0);
+                out.push(LocalLyricsSummary {
+                    track_id,
+                    title: parsed.title,
+                    artist: parsed.artist,
+                    album: parsed.album,
+                    updated_ms,
+                    synced: parsed.synced.as_ref().is_some_and(|s| !s.is_empty()),
+                    line_count,
+                });
+            } else {
+                let parsed = parse(&text);
+                out.push(LocalLyricsSummary {
+                    track_id,
+                    title: parsed.meta.title,
+                    artist: parsed.meta.artist,
+                    album: parsed.meta.album,
+                    updated_ms,
+                    synced: parsed.has_synced,
+                    line_count: parsed.lines.len(),
+                });
+            }
         }
 
         out.sort_by_key(|a| std::cmp::Reverse(a.updated_ms));
@@ -287,6 +376,7 @@ pub fn parse(text: &str) -> ParsedLrc {
             line.start_ms.map(|start_ms| LyricLine {
                 start_ms,
                 text: line.text.clone(),
+                ..Default::default()
             })
         })
         .collect();
@@ -364,6 +454,7 @@ pub fn to_lyrics(parsed: &ParsedLrc, source: LyricsSource) -> Lyrics {
         artist: parsed.meta.artist.clone(),
         album: parsed.meta.album.clone(),
         source,
+        song_writers: None,
     }
 }
 

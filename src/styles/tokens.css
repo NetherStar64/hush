@@ -73,3 +73,7 @@
     "Segoe UI", sans-serif;
   --t: 150ms ease;
 }
+
+:root[data-maximized="1"] {
+  --window-radius: 0px;
+}

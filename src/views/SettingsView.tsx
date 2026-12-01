@@ -134,6 +134,7 @@ function sectionPatch(key: SectionKey, form: Settings): Partial<Settings> {
         transitionMode: form.transitionMode,
         fadeSeconds: form.fadeSeconds,
         timelineStyle: form.timelineStyle,
+        lyricsInterludeDots: form.lyricsInterludeDots,
         audioDevice: form.audioDevice ?? null,
         resumePlayback: form.resumePlayback,
       };
