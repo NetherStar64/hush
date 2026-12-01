@@ -747,7 +747,10 @@ mod tests {
     #[test]
     fn content_types_are_sanitized() {
         assert_eq!(safe_content_type(Some("image/png")), "image/png");
-        assert_eq!(safe_content_type(Some("image/webp; charset=utf-8")), "image/webp");
+        assert_eq!(
+            safe_content_type(Some("image/webp; charset=utf-8")),
+            "image/webp"
+        );
         assert_eq!(safe_content_type(Some("text/html")), "image/jpeg");
         assert_eq!(safe_content_type(Some("image/svg+xml")), "image/jpeg");
         assert_eq!(safe_content_type(Some("text/html\r\nX: y")), "image/jpeg");

@@ -568,7 +568,12 @@ pub async fn download_track(
         .and_then(|value| value.to_str().ok())
         .map(|value| value.to_string());
     if let Some(ct) = content_type.as_deref() {
-        let mime = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        let mime = ct
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
         if matches!(
             mime.as_str(),
             "application/json" | "text/xml" | "application/xml" | "text/html" | "text/plain"
@@ -777,10 +782,11 @@ pub fn ensure_waveform(
     if id.is_empty() {
         return None;
     }
-    let url = state
-        .offline
-        .local_url(&id)
-        .or_else(|| build_server(&state).ok().map(|client| client.stream_url(&id)))?;
+    let url = state.offline.local_url(&id).or_else(|| {
+        build_server(&state)
+            .ok()
+            .map(|client| client.stream_url(&id))
+    })?;
     if url.is_empty() {
         return None;
     }

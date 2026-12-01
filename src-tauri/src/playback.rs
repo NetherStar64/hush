@@ -20,11 +20,11 @@ pub fn cover_proxy_url(cover_id: &str, size: u32) -> String {
 
 /// Decode a hex-encoded cover art id produced by `cover_proxy_url`.
 pub fn decode_cover_id(hex: &str) -> Option<String> {
-    if hex.is_empty() || hex.len() % 2 != 0 || hex.len() > 1024 {
+    if hex.is_empty() || !hex.len().is_multiple_of(2) || hex.len() > 1024 {
         return None;
     }
     let mut bytes = Vec::with_capacity(hex.len() / 2);
-    for chunk in hex.as_bytes().chunks_exact(2) {
+    for chunk in hex.as_bytes().as_chunks::<2>().0 {
         let s = std::str::from_utf8(chunk).ok()?;
         bytes.push(u8::from_str_radix(s, 16).ok()?);
     }

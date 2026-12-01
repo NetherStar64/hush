@@ -3,7 +3,6 @@
 //! Uses `souvlaki` for the platform integration but keeps the same handle API
 //! as the Linux MPRIS implementation so the player and commands stay agnostic.
 
-use std::ffi::c_void;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
@@ -71,7 +70,7 @@ fn run(app: AppHandle, rx: Receiver<SmtcCommand>) {
         return;
     };
     let hwnd = match window.hwnd() {
-        Ok(hwnd) => hwnd.0 as *mut c_void,
+        Ok(hwnd) => hwnd.0,
         Err(err) => {
             eprintln!("[hush] could not resolve the window handle for SMTC: {err}");
             return;
