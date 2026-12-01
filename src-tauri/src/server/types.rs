@@ -238,6 +238,7 @@ pub enum LyricsSource {
     #[default]
     None,
     Local,
+    LyricsPlus,
     Lrclib,
     Server,
 }
@@ -246,9 +247,10 @@ pub enum LyricsSource {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum LyricsProvider {
-    /// Server synced lyrics, then LRCLIB.
+    /// Word-synced LyricsPlus, then synced Server, then LRCLIB.
     #[default]
     Auto,
+    LyricsPlus,
     Server,
     Lrclib,
 }
@@ -269,6 +271,23 @@ pub struct Lyrics {
     /// Where the lyrics came from: hush's editable layer or a provider.
     #[serde(default)]
     pub source: LyricsSource,
+    /// Optional songwriter credits supplied by providers like LyricsPlus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub song_writers: Option<Vec<String>>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricSyllable {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_background: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -276,7 +295,22 @@ pub struct Lyrics {
 pub struct LyricLine {
     /// Line start time in milliseconds.
     pub start_ms: u64,
+    /// Optional line end time in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_ms: Option<u64>,
     pub text: String,
+    /// Optional word/syllable-level timing segments for lead vocals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub syllables: Option<Vec<LyricSyllable>>,
+    /// Optional background vocal / adlib syllables associated with this line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Vec<LyricSyllable>>,
+    /// Secondary speaker alignment (rendered right-aligned in duet layouts).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub opposite_aligned: bool,
+    /// True when the entire line is a standalone background/adlib vocal.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_background: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

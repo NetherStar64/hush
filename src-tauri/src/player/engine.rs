@@ -215,6 +215,9 @@ struct Engine {
     last_mpris_position: Instant,
     last_discord: Instant,
     last_gain: Option<f64>,
+
+    stream_recovery_attempts: u8,
+    last_recovery_at: Option<Instant>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -287,6 +290,8 @@ pub fn run(
         last_mpris_position: Instant::now() - MPRIS_POSITION_INTERVAL,
         last_discord: Instant::now() - DISCORD_REFRESH,
         last_gain: None,
+        stream_recovery_attempts: 0,
+        last_recovery_at: None,
     };
 
     engine.mpris.set_volume(engine.user_volume);
@@ -412,6 +417,8 @@ impl Engine {
         self.fade_ramp = None;
         self.boundary_ticks = 0;
         self.fade_level = 1.0;
+        self.stream_recovery_attempts = 0;
+        self.last_recovery_at = None;
         self.teardown();
 
         let start = if start_position.is_finite() {
@@ -493,6 +500,20 @@ impl Engine {
             .property("uri", uri)
             .build()
             .map_err(|err| element_error("playbin", err))?;
+
+        // Configure HTTP sources (e.g. GstSoupHTTPSrc) to retry transient
+        // disconnects/range-seek resets instead of immediately failing.
+        let _ = playbin.connect("source-setup", false, |values| {
+            if let Ok(source) = values[1].get::<gst::Element>() {
+                if source.has_property("retries") {
+                    source.set_property("retries", 5i32);
+                }
+                if source.has_property("timeout") {
+                    source.set_property("timeout", 15u32);
+                }
+            }
+            None
+        });
 
         // hush is audio-only: never let an embedded video/cover stream open
         // a window.
@@ -813,6 +834,8 @@ impl Engine {
         self.fade_ramp = None;
         self.boundary_ticks = 0;
         self.fade_level = 1.0;
+        self.stream_recovery_attempts = 0;
+        self.last_recovery_at = None;
         self.teardown();
         self.uri = None;
         self.waveforms.playing_changed(None, 0.0);
@@ -1276,10 +1299,15 @@ impl Engine {
                     let detail = error.error().to_string();
                     let debug = error.debug().map(|d| d.to_string()).unwrap_or_default();
                     let text = if debug.is_empty() {
-                        detail
+                        detail.clone()
                     } else {
                         format!("{detail} ({debug})")
                     };
+                    let is_transient_http = debug.contains("GstSoupHTTPSrc")
+                        || detail.contains("Internal data stream error");
+                    if is_transient_http && self.try_recover_stream(&text) {
+                        break;
+                    }
                     self.fail(&text);
                     break;
                 }
@@ -1538,6 +1566,50 @@ impl Engine {
         let _ = self.app.emit("player://ended", ());
         self.mpris.set_status(PlaybackStatus::Stopped);
         self.update_discord();
+    }
+
+    fn try_recover_stream(&mut self, reason: &str) -> bool {
+        let Some(uri) = self.uri.clone() else {
+            return false;
+        };
+        if let Some(last) = self.last_recovery_at {
+            if last.elapsed() > Duration::from_secs(10) {
+                self.stream_recovery_attempts = 0;
+            }
+        }
+        if self.stream_recovery_attempts >= 2 {
+            return false;
+        }
+        self.stream_recovery_attempts += 1;
+        self.last_recovery_at = Some(Instant::now());
+
+        let snapshot = self.snap();
+        let was_playing = snapshot.status == PlaybackStatus::Playing;
+        let position = self
+            .playback_position()
+            .filter(|p| p.is_finite() && *p >= 0.0)
+            .unwrap_or(snapshot.position);
+
+        log_line(&format!(
+            "transient stream error (attempt {}): {reason}; recovering at {position:.2}s",
+            self.stream_recovery_attempts
+        ));
+
+        self.awaiting_advance = None;
+        self.awaiting_wrap_hits = 0;
+        self.fade_ramp = None;
+        self.teardown();
+
+        match self.build(&uri) {
+            Ok(()) => {
+                self.start_playback(position, was_playing);
+                true
+            }
+            Err(err) => {
+                log_line(&format!("stream recovery build failed: {err}"));
+                false
+            }
+        }
     }
 
     fn fail(&mut self, message: &str) {

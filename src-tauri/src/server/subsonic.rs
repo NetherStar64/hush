@@ -590,6 +590,7 @@ impl MusicServer for SubsonicClient {
                 .map(|line| LyricLine {
                     start_ms: ((line.start.unwrap_or(0.0) + offset).max(0.0)).round() as u64,
                     text: line.value.clone(),
+                    ..Default::default()
                 })
                 .collect();
             lines.sort_by_key(|line| line.start_ms);
@@ -620,6 +621,7 @@ impl MusicServer for SubsonicClient {
             artist: entry.display_artist,
             album: None,
             source: LyricsSource::Server,
+            song_writers: None,
         })
     }
 

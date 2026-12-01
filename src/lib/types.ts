@@ -110,15 +110,27 @@ export interface SearchResults {
   songs: Song[];
 }
 
-export interface LyricLine {
+export interface LyricSyllable {
   startMs: number;
+  endMs: number;
   text: string;
+  isBackground?: boolean;
 }
 
-export type LyricsSource = "none" | "local" | "lrclib" | "server";
+export interface LyricLine {
+  startMs: number;
+  endMs?: number;
+  text: string;
+  syllables?: LyricSyllable[];
+  background?: LyricSyllable[];
+  oppositeAligned?: boolean;
+  isBackground?: boolean;
+}
+
+export type LyricsSource = "none" | "local" | "lyricsplus" | "lrclib" | "server";
 
 /** Which lyrics provider to request. `auto` follows the app preference order. */
-export type LyricsProvider = "auto" | "server" | "lrclib";
+export type LyricsProvider = "auto" | "lyricsplus" | "server" | "lrclib";
 
 export interface LyricsMeta {
   title?: string | null;
@@ -134,6 +146,7 @@ export interface Lyrics {
   artist: string | null;
   album: string | null;
   source: LyricsSource;
+  songWriters?: string[];
 }
 
 export interface LrcLine {
@@ -211,6 +224,7 @@ export interface Settings {
   discordTimestamps: boolean;
   discordUseCover: boolean;
   artistImages: ArtistImageMode;
+  lyricsInterludeDots: boolean;
   autoUpdate: boolean;
   sessionName: string;
   sessionRelayUrl: string;

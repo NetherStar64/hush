@@ -22,6 +22,18 @@ fn has_synced(lyrics: &Lyrics) -> bool {
         .unwrap_or(false)
 }
 
+fn has_word_synced(lyrics: &Lyrics) -> bool {
+    lyrics
+        .synced
+        .as_ref()
+        .map(|lines| {
+            lines
+                .iter()
+                .any(|line| line.syllables.as_ref().is_some_and(|s| !s.is_empty()))
+        })
+        .unwrap_or(false)
+}
+
 fn has_content(lyrics: &Lyrics) -> bool {
     has_synced(lyrics)
         || lyrics
@@ -45,6 +57,14 @@ async fn lrclib_lyrics(
 ) -> Option<Lyrics> {
     let meta = meta?;
     state.lrclib.lyrics(id, meta).await
+}
+
+async fn lyricsplus_lyrics(
+    state: &AppState,
+    meta: Option<&crate::lrclib::LyricsMeta>,
+) -> Option<Lyrics> {
+    let meta = meta?;
+    state.lyricsplus.fetch(meta).await
 }
 
 // ---------------------------------------------------------------------------
@@ -223,6 +243,9 @@ pub async fn get_lyrics(
     // hush's editable local layer wins in automatic mode. Explicitly choosing
     // a provider lets the fullscreen switcher compare providers instead.
     if provider == LyricsProvider::Auto {
+        if let Some(ttml) = state.lyrics.get_ttml(&id) {
+            return Ok(ttml);
+        }
         if let Some(local) = state.lyrics.get(&id) {
             let has_synced = local
                 .synced
@@ -244,14 +267,26 @@ pub async fn get_lyrics(
     }
 
     match provider {
+        LyricsProvider::LyricsPlus => Ok(lyricsplus_lyrics(&state, meta.as_ref())
+            .await
+            .unwrap_or_default()),
         LyricsProvider::Server => server_lyrics(&state, &id).await,
         LyricsProvider::Lrclib => Ok(lrclib_lyrics(&state, &id, meta.as_ref())
             .await
             .unwrap_or_default()),
         LyricsProvider::Auto => {
-            // Automatic order: synced server lyrics win, then LRCLIB. Plain
-            // lyrics are only used when neither provider has a synced version.
-            // A missing/unconfigured server is not fatal.
+            // Fast path: if LyricsPlus already has a cached word-synced hit,
+            // return it immediately without any network delay. Otherwise serve
+            // the fast providers (server → LRCLIB) right away; the frontend
+            // silently upgrades in the background if LyricsPlus finds word sync.
+            if let Some(cached) = meta
+                .as_ref()
+                .and_then(|m| state.lyricsplus.get_cached(m))
+                .filter(has_word_synced)
+            {
+                return Ok(cached);
+            }
+
             let server = server_lyrics(&state, &id).await.ok();
             if let Some(lyrics) = server.as_ref().filter(|lyrics| has_synced(lyrics)) {
                 return Ok(lyrics.clone());
@@ -348,6 +383,23 @@ pub async fn import_lyrics_file(path: String) -> Result<crate::lyrics::ImportedL
             lines: parsed.lines,
             meta: parsed.meta,
         })
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))?
+}
+
+/// Import a `.ttml`/`.xml` word-synced lyrics file from disk and save it as the
+/// local lyrics override for `track_id`.
+#[tauri::command]
+pub async fn import_ttml_lyrics(
+    state: State<'_, AppState>,
+    track_id: String,
+    path: String,
+) -> Result<Lyrics> {
+    let lyrics = state.lyrics.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<Lyrics> {
+        let xml = std::fs::read_to_string(&path)?;
+        lyrics.save_ttml(&track_id, &xml)
     })
     .await
     .map_err(|err| HushError::Other(err.to_string()))?

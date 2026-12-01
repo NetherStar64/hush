@@ -104,6 +104,8 @@ export const api = {
     invoke<void>("export_lyrics_file", { trackId, path }),
   importLyricsFile: (path: string) =>
     invoke<ImportedLyrics>("import_lyrics_file", { path }),
+  importTtmlLyrics: (trackId: string, path: string) =>
+    invoke<Lyrics>("import_ttml_lyrics", { trackId, path }),
   playerPositionNow: () => invoke<number>("player_position_now"),
   getGenres: () => invoke<Genre[]>("get_genres"),
   getSongsByGenre: (genre: string, size = 200, offset = 0) =>

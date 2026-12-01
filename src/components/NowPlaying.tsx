@@ -25,6 +25,7 @@ import {
 } from "../store/lyrics";
 import { usePlayer } from "../store/player";
 import fullscreen from "../styles/fullscreen.module.css";
+import { AmbientCanvas } from "./ui/AmbientCanvas";
 import { Artwork } from "./ui/Artwork";
 import { ExplicitBadge } from "./ui/ExplicitBadge";
 import { JamReactButton } from "./ui/JamReactions";
@@ -101,12 +102,10 @@ export function NowPlaying() {
       aria-label="Fullscreen player"
     >
       <div className={fullscreen.ambientBackdrop} aria-hidden="true">
-        <Artwork
+        <AmbientCanvas
           src={track?.coverUrl}
-          coverId={track?.coverArt}
-          size={300}
-          className={fullscreen.ambientBackdropImg}
-          eager
+          playing={playing}
+          className={fullscreen.ambientCanvas}
         />
         <div className={fullscreen.ambientBackdropScrim} />
       </div>

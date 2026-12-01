@@ -445,7 +445,7 @@
 }
 
 .playerSlot {
-  position: fixed;
+  position: absolute;
   left: calc(var(--sidebar-w) + 14px);
   right: 12px;
   bottom: 10px;

@@ -25,6 +25,7 @@ import ui from "../styles/ui.module.css";
 type StatusKind =
   | "loading"
   | "local"
+  | "lyricsplus"
   | "lrclib"
   | "lrclibPlain"
   | "synced"
@@ -35,6 +36,7 @@ type StatusKind =
 const STATUS_LABEL: Record<StatusKind, string> = {
   loading: "Checking…",
   local: "Local",
+  lyricsplus: "Synced (LyricsPlus)",
   lrclib: "Synced (LRCLIB)",
   lrclibPlain: "Plain (LRCLIB)",
   synced: "Synced (server)",
@@ -47,6 +49,7 @@ function statusClass(kind: StatusKind): string {
   switch (kind) {
     case "local":
       return styles.statusLocal;
+    case "lyricsplus":
     case "lrclib":
     case "synced":
       return styles.statusSynced;
@@ -97,7 +100,9 @@ function LyricsStatus({
         if (cancelled) return;
         const source: LyricsSource = lyrics.source;
         if (source === "local") setKind("local");
-        else if (source === "lrclib") {
+        else if (source === "lyricsplus") {
+          setKind(lyrics.synced?.length ? "lyricsplus" : "plain");
+        } else if (source === "lrclib") {
           setKind(lyrics.synced?.length ? "lrclib" : "lrclibPlain");
         } else if (lyrics.synced?.length) setKind("synced");
         else if (lyrics.plain) setKind("plain");
@@ -127,8 +132,26 @@ function LocalRow({
   onDelete: () => void;
 }) {
   const navigate = useNavigate();
-  const title = entry.title || "Untitled track";
-  const sub = [entry.artist, entry.album].filter(Boolean).join(" · ");
+  const [resolved, setResolved] = useState<Song | null>(null);
+
+  useEffect(() => {
+    if (entry.title) return;
+    let cancelled = false;
+    api
+      .getSong(entry.trackId)
+      .then((song) => {
+        if (!cancelled) setResolved(song);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [entry.trackId, entry.title]);
+
+  const title = entry.title || resolved?.title || "Untitled track";
+  const artist = entry.artist || resolved?.artist;
+  const album = entry.album || resolved?.album;
+  const sub = [artist, album].filter(Boolean).join(" · ");
 
   return (
     <div className={styles.row}>
