@@ -7,6 +7,7 @@ import {
   Mic2,
   Maximize2,
   Music,
+  PictureInPicture2,
   Play,
   Repeat,
   Search,
@@ -216,6 +217,17 @@ export function CommandPalette() {
         icon: player.muted ? <VolumeX size={15} /> : <Volume2 size={15} />,
         run: () => {
           usePlayer.getState().toggleMute();
+          close();
+        },
+      },
+      {
+        id: "act:mini-player",
+        section: "Actions",
+        title: "Toggle mini player",
+        keywords: "mini compact window always on top",
+        icon: <PictureInPicture2 size={15} />,
+        run: () => {
+          void api.toggleMiniPlayer();
           close();
         },
       },

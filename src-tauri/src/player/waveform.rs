@@ -746,7 +746,7 @@ impl Builder {
         }
         self.last_touch = Instant::now();
         let base = (start.max(0.0) * RES_PER_SEC).floor() as usize;
-        for (index, chunk) in data.chunks_exact(2).enumerate() {
+        for (index, chunk) in data.as_chunks::<2>().0.iter().enumerate() {
             let offset = (index as f64 / rate * RES_PER_SEC) as usize;
             let bucket = base + offset;
             let value = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32768.0;

@@ -1,9 +1,9 @@
 import { Download, RefreshCw, X } from "lucide-react";
-import { useEffect } from "react";
 
 import { useUpdater } from "../../store/updater";
 import ui from "../../styles/ui.module.css";
 import styles from "../../styles/update.module.css";
+import { Modal } from "./Modal";
 
 /**
  * Custom update prompt. The plugin's built-in dialog is disabled so the
@@ -27,15 +27,6 @@ export function UpdateDialog() {
   const installing = status === "installing";
   const busy = downloading || installing;
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) dismiss();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, busy, dismiss]);
-
   if (!open) return null;
 
   const title =
@@ -50,179 +41,172 @@ export function UpdateDialog() {
             : "Update available";
 
   return (
-    <div
-      className={ui.modalOverlay}
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) dismiss();
-      }}
+    <Modal
+      open={open}
+      title="Software update"
+      busy={busy}
+      onClose={dismiss}
+      className={styles.modal}
     >
-      <div
-        className={`${ui.modal} ${styles.modal}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Software update"
-      >
-        <div className={styles.header}>
-          <div>
-            <div className={styles.title}>{title}</div>
-            <div className={styles.version}>
-              {version ? `hush ${version}` : ""}
-              {version && currentVersion ? " · " : ""}
-              {currentVersion ? `you have ${currentVersion}` : ""}
-            </div>
+      <div className={styles.header}>
+        <div>
+          <div className={styles.title}>{title}</div>
+          <div className={styles.version}>
+            {version ? `hush ${version}` : ""}
+            {version && currentVersion ? " · " : ""}
+            {currentVersion ? `you have ${currentVersion}` : ""}
           </div>
-          <button
-            type="button"
-            className={styles.close}
-            onClick={dismiss}
-            disabled={busy}
-            aria-label="Close"
-          >
-            <X size={16} />
-          </button>
         </div>
+        <button
+          type="button"
+          className={styles.close}
+          onClick={dismiss}
+          disabled={busy}
+          aria-label="Close"
+        >
+          <X size={16} />
+        </button>
+      </div>
 
-        {status === "available" && notes ? (
-          <div className={styles.notes}>{notes}</div>
-        ) : null}
+      {status === "available" && notes ? (
+        <div className={styles.notes}>{notes}</div>
+      ) : null}
 
-        {status === "available" ? (
-          <p className={styles.hint}>
-            The download runs in the background. Playback keeps going until you
-            install the update.
+      {status === "available" ? (
+        <p className={styles.hint}>
+          The download runs in the background. Playback keeps going until you
+          install the update.
+        </p>
+      ) : null}
+
+      {downloading ? (
+        <>
+          <div className={styles.progressTrack}>
+            <div
+              className={styles.progressFill}
+              style={{
+                width: progress >= 0 ? `${progress}%` : "35%",
+              }}
+            />
+          </div>
+          <div className={styles.progressMeta}>
+            <span>Downloading…</span>
+            <span>{progress >= 0 ? `${Math.round(progress)}%` : ""}</span>
+          </div>
+        </>
+      ) : null}
+
+      {status === "ready" ? (
+        <p className={styles.hint}>
+          hush {version} has been downloaded. Installing closes hush. On
+          Linux it reopens automatically; on Windows, open hush again when
+          the installer finishes. Your queue and position are restored.
+        </p>
+      ) : null}
+
+      {installing ? (
+        <p className={styles.hint}>
+          Applying the update. hush may close while the installer runs.
+        </p>
+      ) : null}
+
+      {status === "error" ? (
+        <>
+          <p className={styles.error}>
+            {error ?? "The update could not be completed."}
           </p>
-        ) : null}
+          <p className={styles.hint}>
+            You can also download the latest build manually from GitHub
+            Releases.
+          </p>
+        </>
+      ) : null}
 
-        {downloading ? (
+      <div className={styles.actions}>
+        {status === "available" ? (
           <>
-            <div className={styles.progressTrack}>
-              <div
-                className={styles.progressFill}
-                style={{
-                  width: progress >= 0 ? `${progress}%` : "35%",
-                }}
-              />
-            </div>
-            <div className={styles.progressMeta}>
-              <span>Downloading…</span>
-              <span>{progress >= 0 ? `${Math.round(progress)}%` : ""}</span>
-            </div>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.ghost}`}
+              onClick={skip}
+            >
+              Skip this version
+            </button>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.ghost}`}
+              onClick={dismiss}
+            >
+              Later
+            </button>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.primary}`}
+              onClick={() => void download()}
+            >
+              <Download size={15} /> Download update
+            </button>
           </>
         ) : null}
 
-        {status === "ready" ? (
-          <p className={styles.hint}>
-            hush {version} has been downloaded. Installing closes hush. On
-            Linux it reopens automatically; on Windows, open hush again when
-            the installer finishes. Your queue and position are restored.
-          </p>
+        {downloading ? (
+          <button
+            type="button"
+            className={`${ui.button} ${ui.ghost}`}
+            disabled
+          >
+            Downloading…
+          </button>
         ) : null}
 
         {installing ? (
-          <p className={styles.hint}>
-            Applying the update. hush may close while the installer runs.
-          </p>
+          <button
+            type="button"
+            className={`${ui.button} ${ui.ghost}`}
+            disabled
+          >
+            Installing…
+          </button>
+        ) : null}
+
+        {status === "ready" ? (
+          <>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.ghost}`}
+              onClick={dismiss}
+            >
+              Later
+            </button>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.primary}`}
+              onClick={() => void install()}
+            >
+              <RefreshCw size={15} /> Install update
+            </button>
+          </>
         ) : null}
 
         {status === "error" ? (
           <>
-            <p className={styles.error}>
-              {error ?? "The update could not be completed."}
-            </p>
-            <p className={styles.hint}>
-              You can also download the latest build manually from GitHub
-              Releases.
-            </p>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.ghost}`}
+              onClick={() => void openReleases()}
+            >
+              Open releases
+            </button>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.ghost}`}
+              onClick={dismiss}
+            >
+              Close
+            </button>
           </>
         ) : null}
-
-        <div className={styles.actions}>
-          {status === "available" ? (
-            <>
-              <button
-                type="button"
-                className={`${ui.button} ${ui.ghost}`}
-                onClick={skip}
-              >
-                Skip this version
-              </button>
-              <button
-                type="button"
-                className={`${ui.button} ${ui.ghost}`}
-                onClick={dismiss}
-              >
-                Later
-              </button>
-              <button
-                type="button"
-                className={`${ui.button} ${ui.primary}`}
-                onClick={() => void download()}
-              >
-                <Download size={15} /> Download update
-              </button>
-            </>
-          ) : null}
-
-          {downloading ? (
-            <button
-              type="button"
-              className={`${ui.button} ${ui.ghost}`}
-              disabled
-            >
-              Downloading…
-            </button>
-          ) : null}
-
-          {installing ? (
-            <button
-              type="button"
-              className={`${ui.button} ${ui.ghost}`}
-              disabled
-            >
-              Installing…
-            </button>
-          ) : null}
-
-          {status === "ready" ? (
-            <>
-              <button
-                type="button"
-                className={`${ui.button} ${ui.ghost}`}
-                onClick={dismiss}
-              >
-                Later
-              </button>
-              <button
-                type="button"
-                className={`${ui.button} ${ui.primary}`}
-                onClick={() => void install()}
-              >
-                <RefreshCw size={15} /> Install update
-              </button>
-            </>
-          ) : null}
-
-          {status === "error" ? (
-            <>
-              <button
-                type="button"
-                className={`${ui.button} ${ui.ghost}`}
-                onClick={() => void openReleases()}
-              >
-                Open releases
-              </button>
-              <button
-                type="button"
-                className={`${ui.button} ${ui.ghost}`}
-                onClick={dismiss}
-              >
-                Close
-              </button>
-            </>
-          ) : null}
-        </div>
       </div>
-    </div>
+    </Modal>
   );
 }

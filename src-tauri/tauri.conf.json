@@ -27,7 +27,8 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; base-uri 'self'; object-src 'none'; frame-src 'none'; form-action 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: asset: http: https: hushimg: http://hushimg.localhost; media-src 'self' blob: asset: http: https:; connect-src 'self' ipc: http://ipc.localhost http: https: ws: wss:",
+      "devCsp": null
     }
   },
   "bundle": {

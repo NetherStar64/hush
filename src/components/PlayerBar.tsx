@@ -3,6 +3,7 @@ import {
   ListMusic,
   Maximize2,
   Pause,
+  PictureInPicture2,
   Play,
   Repeat,
   Repeat1,
@@ -13,6 +14,7 @@ import {
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { api } from "../lib/ipc";
 import {
   formatBitrate,
   formatFormat,
@@ -239,6 +241,16 @@ export function PlayerBar() {
           sliderClassName={styles.volumeSlider}
           buttonClassName={styles.ctrlBtn}
         />
+
+        <button
+          type="button"
+          className={styles.ctrlBtn}
+          onClick={() => void api.toggleMiniPlayer()}
+          aria-label="Mini player"
+          title="Mini player"
+        >
+          <PictureInPicture2 size={16} />
+        </button>
 
         <button
           type="button"

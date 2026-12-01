@@ -14,8 +14,8 @@ import type {
 import { useSettings } from "./settings";
 
 const SCROBBLE_THRESHOLD_MS = 30_000;
-const SESSION_SAVE_DEBOUNCE_MS = 1_500;
-const SESSION_SAVE_HEARTBEAT_MS = 5_000;
+const SESSION_SAVE_DEBOUNCE_MS = 2_500;
+const SESSION_SAVE_HEARTBEAT_MS = 30_000;
 
 // Module-scoped scrobble bookkeeping (not reactive).
 let scrobbleId: string | null = null;

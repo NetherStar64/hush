@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 
 import ui from "../../styles/ui.module.css";
+import { Modal } from "./Modal";
 
 function Dialog({
   title,
@@ -14,27 +15,11 @@ function Dialog({
   onClose: () => void;
   children: ReactNode;
 }) {
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [busy, onClose]);
-
   return (
-    <div
-      className={ui.modalOverlay}
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
-      <div className={ui.modal} role="dialog" aria-modal="true" aria-label={title}>
-        <div className={ui.modalTitle}>{title}</div>
-        {children}
-      </div>
-    </div>
+    <Modal open title={title} busy={busy} onClose={onClose}>
+      <div className={ui.modalTitle}>{title}</div>
+      {children}
+    </Modal>
   );
 }
 

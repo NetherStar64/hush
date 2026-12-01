@@ -1,4 +1,4 @@
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 use crate::config::{RepeatMode, Settings};
 use crate::discord::DiscordConfig;
@@ -21,7 +21,11 @@ fn has_synced(lyrics: &Lyrics) -> bool {
 }
 
 fn has_content(lyrics: &Lyrics) -> bool {
-    has_synced(lyrics) || lyrics.plain.as_deref().is_some_and(|text| !text.trim().is_empty())
+    has_synced(lyrics)
+        || lyrics
+            .plain
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty())
 }
 
 async fn server_lyrics(state: &AppState, id: &str) -> Result<Lyrics> {
@@ -307,9 +311,9 @@ pub async fn export_lyrics_file(
 ) -> Result<()> {
     let lyrics = state.lyrics.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<()> {
-        let local = lyrics.get(&track_id).ok_or_else(|| {
-            HushError::Other("There are no saved lyrics for this track.".into())
-        })?;
+        let local = lyrics
+            .get(&track_id)
+            .ok_or_else(|| HushError::Other("There are no saved lyrics for this track.".into()))?;
         if let Some(parent) = std::path::Path::new(&path).parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
@@ -717,7 +721,50 @@ pub fn show_main(app: AppHandle) {
 }
 
 #[tauri::command]
+pub fn toggle_mini_player(app: AppHandle) -> Result<()> {
+    if let Some(window) = app.get_webview_window("mini") {
+        let visible = window.is_visible().unwrap_or(false);
+        if visible {
+            window
+                .close()
+                .map_err(|err| HushError::Other(err.to_string()))?;
+        } else {
+            window
+                .show()
+                .map_err(|err| HushError::Other(err.to_string()))?;
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+        return Ok(());
+    }
+
+    let window = WebviewWindowBuilder::new(&app, "mini", WebviewUrl::App("index.html".into()))
+        .title("hush mini")
+        .inner_size(380.0, 152.0)
+        .min_inner_size(340.0, 136.0)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(true)
+        .build()
+        .map_err(|err| HushError::Other(err.to_string()))?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn hide_mini_player(app: AppHandle) -> Result<()> {
+    if let Some(window) = app.get_webview_window("mini") {
+        window
+            .close()
+            .map_err(|err| HushError::Other(err.to_string()))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn emit_ui_command(app: AppHandle, action: String, value: Option<String>) {
     crate::events::emit(&app, &action, value);
 }
-

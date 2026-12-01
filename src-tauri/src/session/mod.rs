@@ -44,15 +44,23 @@ pub struct SessionSnapshot {
 
 pub enum SessionCommand {
     Create,
-    Join { code: String },
+    Join {
+        code: String,
+    },
     Leave,
     QueueAdd {
         track: hush_session_protocol::SessionTrack,
         play_next: bool,
     },
-    SetGuestQueue { enabled: bool },
-    TransferHost { to: String },
-    React { emoji: String },
+    SetGuestQueue {
+        enabled: bool,
+    },
+    TransferHost {
+        to: String,
+    },
+    React {
+        emoji: String,
+    },
 }
 
 #[derive(Clone)]

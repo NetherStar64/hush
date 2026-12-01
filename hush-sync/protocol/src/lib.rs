@@ -44,14 +44,28 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum ClientMessage {
-    Hello { name: String, protocol: u32 },
+    Hello {
+        name: String,
+        protocol: u32,
+    },
     Create,
-    Join { code: String },
+    Join {
+        code: String,
+    },
     Leave,
-    State { state: SessionState },
-    SyncReq { nonce: u64, t0: f64 },
+    State {
+        state: SessionState,
+    },
+    SyncReq {
+        nonce: u64,
+        t0: f64,
+    },
     SyncResp {
         to: String,
         nonce: u64,
@@ -63,17 +77,31 @@ pub enum ClientMessage {
         #[serde(default)]
         play_next: bool,
     },
-    SetGuestQueue { enabled: bool },
-    TransferHost { to: String },
-    React { emoji: String },
+    SetGuestQueue {
+        enabled: bool,
+    },
+    TransferHost {
+        to: String,
+    },
+    React {
+        emoji: String,
+    },
     Heartbeat,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum ServerMessage {
-    Welcome { id: String },
-    Created { code: String },
+    Welcome {
+        id: String,
+    },
+    Created {
+        code: String,
+    },
     Joined {
         code: String,
         host_id: String,
@@ -81,23 +109,43 @@ pub enum ServerMessage {
         #[serde(default = "default_true")]
         guest_queue_enabled: bool,
     },
-    MemberJoined { member: Member },
-    MemberLeft { id: String },
-    HostChanged { host_id: String },
-    State { state: SessionState },
-    SyncReq { from: String, nonce: u64, t0: f64 },
-    SyncResp { nonce: u64, t1: f64, t2: f64 },
+    MemberJoined {
+        member: Member,
+    },
+    MemberLeft {
+        id: String,
+    },
+    HostChanged {
+        host_id: String,
+    },
+    State {
+        state: SessionState,
+    },
+    SyncReq {
+        from: String,
+        nonce: u64,
+        t0: f64,
+    },
+    SyncResp {
+        nonce: u64,
+        t1: f64,
+        t2: f64,
+    },
     QueueAdded {
         from_id: String,
         from_name: String,
         track: SessionTrack,
         play_next: bool,
     },
-    GuestQueueChanged { enabled: bool },
+    GuestQueueChanged {
+        enabled: bool,
+    },
     Reaction {
         from_id: String,
         from_name: String,
         emoji: String,
     },
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }

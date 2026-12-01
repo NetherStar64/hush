@@ -168,6 +168,8 @@ export const api = {
 
   quitApp: () => invoke<void>("quit_app"),
   showMain: () => invoke<void>("show_main"),
+  toggleMiniPlayer: () => invoke<void>("toggle_mini_player"),
+  hideMiniPlayer: () => invoke<void>("hide_mini_player"),
   emitUiCommand: (action: string, value: string | null = null) =>
     invoke<void>("emit_ui_command", { action, value }),
 

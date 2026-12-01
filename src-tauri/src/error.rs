@@ -51,7 +51,9 @@ impl From<reqwest::Error> for HushError {
         } else if err.is_connect() {
             HushError::Network("Could not connect to the server.".into())
         } else {
-            HushError::Network(err.to_string())
+            // Reqwest errors can include the request URL, which carries the
+            // Subsonic token/password in the query string.
+            HushError::Network(err.without_url().to_string())
         }
     }
 }

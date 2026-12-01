@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -205,10 +206,7 @@ impl ConfigStore {
 
     pub fn load_with_secrets(config_dir: PathBuf, secrets: Arc<dyn SecretStore>) -> Self {
         let path = config_dir.join("settings.json");
-        let mut settings = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Settings>(&raw).ok())
-            .unwrap_or_default();
+        let mut settings = read_settings_file(&path);
 
         let legacy_password = !settings.password.is_empty();
         let legacy_token = !settings.token.is_empty();
@@ -294,6 +292,41 @@ impl ConfigStore {
     }
 }
 
+/// Read settings, keeping a copy of the old file if it is malformed so a
+/// transient write problem cannot silently erase the user's configuration.
+fn read_settings_file(path: &Path) -> Settings {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Settings::default(),
+        Err(err) => {
+            eprintln!("[hush] could not read settings.json: {err}");
+            return Settings::default();
+        }
+    };
+
+    match serde_json::from_str::<Settings>(&raw) {
+        Ok(settings) => settings,
+        Err(err) => {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0);
+            let backup = path.with_file_name(format!("settings.json.corrupt-{stamp}"));
+            if let Err(copy_err) = std::fs::copy(path, &backup) {
+                eprintln!(
+                    "[hush] settings.json is invalid ({err}); could not back it up: {copy_err}"
+                );
+            } else {
+                eprintln!(
+                    "[hush] settings.json is invalid ({err}); backed up to {}",
+                    backup.display()
+                );
+            }
+            Settings::default()
+        }
+    }
+}
+
 fn write_settings_file(path: &Path, settings: &Settings) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -351,10 +384,8 @@ mod tests {
     }
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "hush-config-test-{name}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("hush-config-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -366,12 +397,14 @@ mod tests {
         let secrets = Arc::new(MemorySecretStore::default());
         let store = ConfigStore::load_with_secrets(dir.clone(), secrets.clone());
 
-        let mut settings = Settings::default();
-        settings.server_url = "https://music.example.com".into();
-        settings.username = "alice".into();
-        settings.password = "super-secret-password".into();
-        settings.token = "super-secret-token".into();
-        settings.salt = "abc123".into();
+        let settings = Settings {
+            server_url: "https://music.example.com".into(),
+            username: "alice".into(),
+            password: "super-secret-password".into(),
+            token: "super-secret-token".into(),
+            salt: "abc123".into(),
+            ..Settings::default()
+        };
 
         store.set(settings).unwrap();
 
@@ -394,6 +427,34 @@ mod tests {
         assert_eq!(loaded.password, "super-secret-password");
         assert_eq!(loaded.token, "super-secret-token");
         assert_eq!(loaded.username, "alice");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backs_up_corrupt_settings_before_using_defaults() {
+        let dir = temp_dir("corrupt");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "{ definitely not json").unwrap();
+
+        let secrets = Arc::new(MemorySecretStore::default());
+        let store = ConfigStore::load_with_secrets(dir.clone(), secrets);
+        assert_eq!(store.get().server_url, "");
+
+        let backup = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("settings.json.corrupt-")
+            })
+            .expect("corrupt settings backup");
+        assert_eq!(
+            std::fs::read_to_string(backup.path()).unwrap(),
+            "{ definitely not json"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -444,8 +505,10 @@ mod tests {
         let secrets = Arc::new(MemorySecretStore::default());
         let store = ConfigStore::load_with_secrets(dir.clone(), secrets.clone());
 
-        let mut settings = Settings::default();
-        settings.password = "temp-password".into();
+        let mut settings = Settings {
+            password: "temp-password".into(),
+            ..Settings::default()
+        };
         store.set(settings.clone()).unwrap();
         assert!(secrets.get(PASSWORD_KEY).unwrap().is_some());
 
@@ -465,8 +528,10 @@ mod tests {
         });
         let store = ConfigStore::load_with_secrets(dir.clone(), secrets);
 
-        let mut settings = Settings::default();
-        settings.password = "never-on-disk".into();
+        let settings = Settings {
+            password: "never-on-disk".into(),
+            ..Settings::default()
+        };
         assert!(store.set(settings).is_err());
         assert!(!store.path().exists());
 

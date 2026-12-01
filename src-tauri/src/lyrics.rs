@@ -205,7 +205,7 @@ impl LyricsStore {
             });
         }
 
-        out.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
+        out.sort_by_key(|a| std::cmp::Reverse(a.updated_ms));
         out
     }
 }
@@ -227,10 +227,7 @@ pub fn parse(text: &str) -> ParsedLrc {
 
         // Consume leading `[tag]` groups. Timestamps become line starts;
         // metadata tags update the header; anything else leaves the text intact.
-        loop {
-            let Some(open) = rest.strip_prefix('[') else {
-                break;
-            };
+        while let Some(open) = rest.strip_prefix('[') {
             let Some(close) = open.find(']') else {
                 break;
             };
@@ -433,7 +430,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 fn hex_decode(value: &str) -> Option<Vec<u8>> {
-    if value.len() % 2 != 0 {
+    if !value.len().is_multiple_of(2) {
         return None;
     }
 

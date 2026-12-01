@@ -208,6 +208,8 @@ pub fn run() {
             commands::updater_supported,
             commands::quit_app,
             commands::show_main,
+            commands::toggle_mini_player,
+            commands::hide_mini_player,
             commands::emit_ui_command,
             commands::session_create,
             commands::session_join,

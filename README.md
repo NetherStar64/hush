@@ -32,13 +32,13 @@ The visual language is a flat, dark gothic-greyscale theme with off-white text, 
 - Favorites for songs (heart in track lists) and albums (hero + card).
 - Playlist editing: create, rename, delete, add/remove songs, and drag-to-reorder.
 - Resume session: the queue, track, position, shuffle and repeat state are restored on launch (optionally auto-resuming playback).
+- Library metadata is cached locally, so the last known artists/albums/songs appear immediately after relaunch while the server refreshes in the background.
 - Home shelves for recently added/played, most played, starred albums and a Continue listening card.
 - Discord Rich Presence (Listening), hidden on pause/stop, with customizable templates, an optional album-art cover, and a progress timeline.
 - **Listen together** — create a session, share a 6-character code, and keep playback in sync with friends on the same Navidrome server via the self-hosted `hush-sync` relay.
 - MPRIS desktop integration (media keys + desktop media controls) on Linux; System Media Transport Controls (media overlay + hardware keys) on Windows.
 - System tray with Play/Pause, Next, Previous, Show and Quit.
-- Compact always-on-top mini player window.
-- Sleep timer that fades playback out and pauses: after a chosen time, at the end of the current track, or at the end of the queue.
+- Compact always-on-top mini player window, available from the player bar and command palette.
 - Volume and window size restored between launches.
 - Settings persisted between restarts, with a comfortable UI scale.
 - Loading, empty and error states throughout; keyboard-accessible controls.
@@ -121,7 +121,7 @@ hush-tauri/
 │   │   ├── TitleBar.tsx · Sidebar.tsx · PlayerBar.tsx · NowPlaying.tsx (fullscreen) · QueuePanel.tsx
 │   │   ├── library/             TrackList · AlbumCard · ArtistCard · PlaylistCard
 │   │   └── ui/                  Artwork · ArtistAvatar · Slider · VolumeControl · WaveformSeek ·
-│   │                            ViewSearchBar · LyricsPanel · Dialog · ToastHost · UpdateDialog ·
+│   │                            ViewSearchBar · LyricsPanel · Modal · Dialog · ToastHost · UpdateDialog ·
 │   │                            WindowControls ·
 │   │                            ExplicitBadge · Switch · states · context menu
 │   ├── views/                   Home · Together · Artists · Albums · Songs · Genres · Playlists · Liked ·
@@ -741,7 +741,6 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 - [ ] Windows: install from the NSIS `.exe` or run the portable `.zip`; audio, waveform and HTTPS streams work without installing GStreamer separately.
 - [ ] Windows: tray menu, mini player, Discord presence and Listen Together work.
 - [ ] Mini player opens, stays on top, controls playback, closes.
-- [ ] Sleep timer: minutes preset, end of track and end of queue fade out and pause; Off restores volume.
 - [ ] Volume and window size are restored after closing and relaunching.
 - [ ] Resume session: queue/track/position/shuffle/repeat restored on relaunch; optional auto-resume works.
 - [ ] Listen together: create a session, join with a second client (or `#/together?code=…`), and confirm both sides show the same now-playing and participants.

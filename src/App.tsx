@@ -1,5 +1,5 @@
 import { AlertCircle, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { HashRouter, Route, Routes, useLocation } from "react-router-dom";
 
 import { NowPlaying } from "./components/NowPlaying";
@@ -11,6 +11,7 @@ import { Artwork } from "./components/ui/Artwork";
 import { CommandPalette } from "./components/ui/CommandPalette";
 import { JamReactionsOverlay } from "./components/ui/JamReactions";
 import { SongContextMenu } from "./components/ui/SongContextMenu";
+import { Loading } from "./components/ui/States";
 import { ToastHost } from "./components/ui/ToastHost";
 import { UpdateDialog } from "./components/ui/UpdateDialog";
 import { WindowResizeHandles } from "./components/ui/WindowResizeHandles";
@@ -25,20 +26,61 @@ import { useToast } from "./store/toast";
 import { useUpdater } from "./store/updater";
 import styles from "./styles/layout.module.css";
 import ui from "./styles/ui.module.css";
-import { AlbumView } from "./views/AlbumView";
-import { AlbumsView } from "./views/AlbumsView";
-import { ArtistView } from "./views/ArtistView";
-import { ArtistsView } from "./views/ArtistsView";
-import { GenreView } from "./views/GenreView";
-import { Home } from "./views/Home";
-import { LikedView } from "./views/LikedView";
-import { LyricsEditorView } from "./views/LyricsEditorView";
-import { LyricsView } from "./views/LyricsView";
-import { PlaylistView } from "./views/PlaylistView";
-import { PlaylistsView } from "./views/PlaylistsView";
-import { SettingsView } from "./views/SettingsView";
-import { SongsView } from "./views/SongsView";
-import { TogetherView } from "./views/TogetherView";
+
+const Home = lazy(() =>
+  import("./views/Home").then((module) => ({ default: module.Home })),
+);
+const SongsView = lazy(() =>
+  import("./views/SongsView").then((module) => ({ default: module.SongsView })),
+);
+const TogetherView = lazy(() =>
+  import("./views/TogetherView").then((module) => ({
+    default: module.TogetherView,
+  })),
+);
+const ArtistsView = lazy(() =>
+  import("./views/ArtistsView").then((module) => ({
+    default: module.ArtistsView,
+  })),
+);
+const ArtistView = lazy(() =>
+  import("./views/ArtistView").then((module) => ({ default: module.ArtistView })),
+);
+const AlbumsView = lazy(() =>
+  import("./views/AlbumsView").then((module) => ({ default: module.AlbumsView })),
+);
+const AlbumView = lazy(() =>
+  import("./views/AlbumView").then((module) => ({ default: module.AlbumView })),
+);
+const GenreView = lazy(() =>
+  import("./views/GenreView").then((module) => ({ default: module.GenreView })),
+);
+const PlaylistsView = lazy(() =>
+  import("./views/PlaylistsView").then((module) => ({
+    default: module.PlaylistsView,
+  })),
+);
+const PlaylistView = lazy(() =>
+  import("./views/PlaylistView").then((module) => ({
+    default: module.PlaylistView,
+  })),
+);
+const LikedView = lazy(() =>
+  import("./views/LikedView").then((module) => ({ default: module.LikedView })),
+);
+const LyricsView = lazy(() =>
+  import("./views/LyricsView").then((module) => ({ default: module.LyricsView })),
+);
+const LyricsEditorView = lazy(() =>
+  import("./views/LyricsEditorView").then((module) => ({
+    default: module.LyricsEditorView,
+  })),
+);
+const SettingsView = lazy(() =>
+  import("./views/SettingsView").then((module) => ({
+    default: module.SettingsView,
+  })),
+);
 
 function parseNumber(value: string | undefined): number {
   const parsed = Number.parseFloat(value ?? "");
@@ -371,23 +413,25 @@ function AppShell() {
               viewPhase === "out" ? styles.viewOut : styles.viewIn
             }`}
           >
-            <Routes location={displayLocation}>
-              <Route path="/" element={<Home />} />
-              <Route path="/songs" element={<SongsView />} />
-              <Route path="/together" element={<TogetherView />} />
-              <Route path="/artists" element={<ArtistsView />} />
-              <Route path="/artists/:id" element={<ArtistView />} />
-              <Route path="/albums" element={<AlbumsView />} />
-              <Route path="/albums/:id" element={<AlbumView />} />
-              <Route path="/genres/:name" element={<GenreView />} />
-              <Route path="/playlists" element={<PlaylistsView />} />
-              <Route path="/playlists/:id" element={<PlaylistView />} />
-              <Route path="/liked" element={<LikedView />} />
-              <Route path="/lyrics" element={<LyricsView />} />
-              <Route path="/lyrics/:trackId" element={<LyricsEditorView />} />
-              <Route path="/settings" element={<SettingsView />} />
-              <Route path="*" element={<Home />} />
-            </Routes>
+            <Suspense fallback={<Loading label="Loading view…" />}>
+              <Routes location={displayLocation}>
+                <Route path="/" element={<Home />} />
+                <Route path="/songs" element={<SongsView />} />
+                <Route path="/together" element={<TogetherView />} />
+                <Route path="/artists" element={<ArtistsView />} />
+                <Route path="/artists/:id" element={<ArtistView />} />
+                <Route path="/albums" element={<AlbumsView />} />
+                <Route path="/albums/:id" element={<AlbumView />} />
+                <Route path="/genres/:name" element={<GenreView />} />
+                <Route path="/playlists" element={<PlaylistsView />} />
+                <Route path="/playlists/:id" element={<PlaylistView />} />
+                <Route path="/liked" element={<LikedView />} />
+                <Route path="/lyrics" element={<LyricsView />} />
+                <Route path="/lyrics/:trackId" element={<LyricsEditorView />} />
+                <Route path="/settings" element={<SettingsView />} />
+                <Route path="*" element={<Home />} />
+              </Routes>
+            </Suspense>
           </div>
         </main>
         {nowPlayingOpen ? null : (

@@ -611,11 +611,23 @@ impl Engine {
             .build()
             .map_err(|err| element_error("capsfilter", err))?;
         let tap_sink = make_branch_fakesink(false)?;
-        for element in [&tap_queue, &tap_convert, &tap_resample, &tap_filter, &tap_sink] {
+        for element in [
+            &tap_queue,
+            &tap_convert,
+            &tap_resample,
+            &tap_filter,
+            &tap_sink,
+        ] {
             chain.add(element).map_err(|e| e.to_string())?;
         }
-        gst::Element::link_many([&tap_queue, &tap_convert, &tap_resample, &tap_filter, &tap_sink])
-            .map_err(|e| e.to_string())?;
+        gst::Element::link_many([
+            &tap_queue,
+            &tap_convert,
+            &tap_resample,
+            &tap_filter,
+            &tap_sink,
+        ])
+        .map_err(|e| e.to_string())?;
 
         let Some(tap_src) = tee.request_pad_simple("src_%u") else {
             return Err("tee has no second request pad".to_string());
@@ -701,10 +713,11 @@ impl Engine {
             if !gapless_for_signal.load(Ordering::Relaxed) {
                 return None;
             }
-            let Some(playbin_for_signal) = playbin_for_signal.upgrade() else {
-                return None;
-            };
-            let pair = next_for_signal.lock().ok().and_then(|mut guard| guard.take());
+            let playbin_for_signal = playbin_for_signal.upgrade()?;
+            let pair = next_for_signal
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take());
             if let Some((url, track)) = pair {
                 playbin_for_signal.set_property("uri", url.as_str());
                 if let Ok(mut pending) = pending_for_signal.lock() {
@@ -1081,7 +1094,7 @@ impl Engine {
             return;
         }
         let remaining = snapshot.duration - snapshot.position;
-        if !(remaining > 0.0) {
+        if !remaining.is_finite() || remaining <= 0.0 {
             self.boundary_ticks = 0;
             return;
         }
@@ -1460,10 +1473,7 @@ impl Engine {
     fn on_eos(&mut self) {
         // A fade-out may still be ramping when the stream ends; finish it as
         // a pause instead of advancing.
-        let pausing = matches!(
-            self.fade_ramp.map(|ramp| ramp.goal),
-            Some(FadeGoal::Pause)
-        );
+        let pausing = matches!(self.fade_ramp.map(|ramp| ramp.goal), Some(FadeGoal::Pause));
         if pausing {
             self.fade_ramp = None;
             self.boundary_ticks = 0;
@@ -1584,7 +1594,13 @@ fn normalize_audio_device(device: Option<String>) -> Option<String> {
 
 fn device_stable_id(device: &gst::Device) -> String {
     if let Some(props) = device.properties() {
-        for key in ["node.name", "device.id", "device.strid", "device.name", "api.alsa.path"] {
+        for key in [
+            "node.name",
+            "device.id",
+            "device.strid",
+            "device.name",
+            "api.alsa.path",
+        ] {
             if let Ok(value) = props.get::<String>(key) {
                 let trimmed = value.trim();
                 if !trimmed.is_empty() {
