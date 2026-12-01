@@ -1,4 +1,4 @@
-import { Heart, Play, Shuffle } from "lucide-react";
+import { Download, Heart, Play, Shuffle } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 
@@ -9,11 +9,13 @@ import { ExplicitBadge } from "../components/ui/ExplicitBadge";
 import { NotConfigured } from "../components/ui/NotConfigured";
 import { TrackList } from "../components/library/TrackList";
 import { formatDuration, isExplicit } from "../lib/format";
+import { songToTrack } from "../lib/track";
 import { useConfigured } from "../lib/hooks";
 import { api } from "../lib/ipc";
 import type { Album, AlbumDetail, Song } from "../lib/types";
 import { useCachedAsync } from "../lib/useAsync";
 import { useLibrary } from "../store/library";
+import { useOffline } from "../store/offline";
 import { usePlayer } from "../store/player";
 import styles from "../styles/library.module.css";
 import ui from "../styles/ui.module.css";
@@ -75,6 +77,8 @@ function AlbumBody({ detail }: { detail: AlbumDetail }) {
 
   const playSongs = usePlayer((state) => state.playSongs);
   const playShuffled = usePlayer((state) => state.playShuffled);
+  const offlineTracks = useOffline((state) => state.tracks);
+  const downloadMany = useOffline((state) => state.downloadMany);
   const starred = useLibrary((state) =>
     state.isStarred("album", album.id, album.starred),
   );
@@ -98,6 +102,9 @@ function AlbumBody({ detail }: { detail: AlbumDetail }) {
     isExplicit({ explicitStatus: album.explicitStatus }) ||
     songs.some((song) => isExplicit(song));
 
+  const offlineIds = new Set(offlineTracks.map((track) => track.id));
+  const allDownloaded =
+    songs.length > 0 && songs.every((song) => offlineIds.has(song.id));
   const artistId = album.artistId;
   const genre =
     album.genre?.trim() ||
@@ -199,6 +206,17 @@ function AlbumBody({ detail }: { detail: AlbumDetail }) {
             >
               <Shuffle size={15} />
               Shuffle
+            </button>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.ghost}`}
+              onClick={() =>
+                void downloadMany(songs.map(songToTrack), album.name)
+              }
+              disabled={!songs.length || allDownloaded}
+            >
+              <Download size={15} />
+              {allDownloaded ? "Downloaded" : "Download"}
             </button>
             <button
               type="button"

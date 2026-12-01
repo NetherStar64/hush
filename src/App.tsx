@@ -19,6 +19,7 @@ import { dataCache } from "./lib/cache";
 import { api, subscribePlayerEvents } from "./lib/ipc";
 import { setSpectrumBands } from "./lib/spectrum";
 import type { RepeatMode } from "./lib/types";
+import { useOffline } from "./store/offline";
 import { usePlayer } from "./store/player";
 import { useSession } from "./store/session";
 import { isConfigured, useSettings } from "./store/settings";
@@ -135,6 +136,7 @@ function useAppBootstrap() {
   const initPlayer = usePlayer((state) => state.init);
   const restoreSession = usePlayer((state) => state.restoreSession);
   const loadSession = useSession((state) => state.load);
+  const loadOffline = useOffline((state) => state.load);
   const loaded = useSettings((state) => state.loaded);
   const loadVersion = useUpdater((state) => state.loadVersion);
 
@@ -143,12 +145,13 @@ function useAppBootstrap() {
       await loadSettings();
       await initPlayer();
       await loadSession();
+      await loadOffline();
       if (isConfigured(useSettings.getState().settings)) {
         await restoreSession();
       }
     }
     void boot();
-  }, [loadSettings, initPlayer, loadSession, restoreSession]);
+  }, [loadSettings, initPlayer, loadSession, loadOffline, restoreSession]);
 
   useEffect(() => {
     void loadVersion();
@@ -252,6 +255,7 @@ function useAppBootstrap() {
       },
       command: (command) => handleUiCommand(command.action, command.value),
       advanced: (event) => usePlayer.getState().onAdvanced(event.trackId),
+      offlineProgress: (event) => useOffline.getState().setProgress(event),
     });
     return unsubscribe;
   }, []);

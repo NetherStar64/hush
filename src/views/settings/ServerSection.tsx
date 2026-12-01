@@ -2,15 +2,19 @@ import { AlertCircle, Check, Server } from "lucide-react";
 import { useState } from "react";
 
 import { api } from "../../lib/ipc";
-import type { Settings } from "../../lib/types";
+import type {
+  CredentialsUpdate,
+  Settings,
+  SettingsForm,
+} from "../../lib/types";
 import ui from "../../styles/ui.module.css";
 import styles from "../../styles/settings.module.css";
 
 type TestState = "idle" | "testing" | "ok" | "error";
 
 interface ServerSectionProps {
-  form: Settings;
-  update: (patch: Partial<Settings>) => void;
+  form: SettingsForm;
+  update: (patch: Partial<SettingsForm>) => void;
   authMode: "token" | "password";
   setAuthMode: (mode: "token" | "password") => void;
 }
@@ -24,22 +28,29 @@ export function ServerSection({
   const [testState, setTestState] = useState<TestState>("idle");
   const [testMessage, setTestMessage] = useState<string | null>(null);
 
-  const normalized = (): Settings => {
-    const base = { ...form };
+  const publicSettings = (): Settings => {
+    const { password: _password, token: _token, ...settings } = form;
+    return settings;
+  };
+
+  const credentials = (): CredentialsUpdate => {
     if (authMode === "token") {
-      base.password = "";
-    } else {
-      base.token = "";
-      base.salt = "";
+      return {
+        password: "",
+        ...(form.token.trim() ? { token: form.token } : {}),
+      };
     }
-    return base;
+    return {
+      token: "",
+      ...(form.password ? { password: form.password } : {}),
+    };
   };
 
   const handleTest = async () => {
     setTestState("testing");
     setTestMessage(null);
     try {
-      const info = await api.testConnection(normalized());
+      const info = await api.testConnection(publicSettings(), credentials());
       setTestState("ok");
       const details = [info.kind, info.version].filter(Boolean).join(" · ");
       setTestMessage(
@@ -118,7 +129,7 @@ export function ServerSection({
         <span className={ui.hint}>
           {authMode === "token"
             ? "Generate an API token in Navidrome, then paste the token and its salt."
-            : "Your password is stored securely in your system keychain."}
+            : "Stored in your system keychain, with a private local fallback if no keyring is available."}
         </span>
       </div>
 
@@ -133,6 +144,9 @@ export function ServerSection({
               className={ui.input}
               value={form.token}
               onChange={(event) => update({ token: event.target.value })}
+              placeholder={
+                form.hasToken ? "Saved token — leave blank to keep" : "Paste token"
+              }
               spellCheck={false}
               autoComplete="off"
             />
@@ -162,6 +176,11 @@ export function ServerSection({
             className={ui.input}
             value={form.password}
             onChange={(event) => update({ password: event.target.value })}
+            placeholder={
+              form.hasPassword
+                ? "Saved password — leave blank to keep"
+                : "Password"
+            }
             autoComplete="current-password"
           />
         </div>

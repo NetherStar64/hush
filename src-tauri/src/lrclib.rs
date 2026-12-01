@@ -18,7 +18,11 @@ use crate::server::types::{Lyrics, LyricsSource};
 const API: &str = "https://lrclib.net/api";
 const TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_CACHE: usize = 2_000;
-const USER_AGENT: &str = "hush/0.1.0 (https://github.com/highimnoah/hush)";
+const USER_AGENT: &str = concat!(
+    "hush/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/highimnoah/hush)"
+);
 
 /// Metadata used to look a track up. Field names match the frontend `Song`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

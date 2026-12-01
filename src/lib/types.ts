@@ -43,6 +43,8 @@ export interface Song {
   playCount?: number;
   /** OpenSubsonic/Navidrome explicit content status: "explicit" | "clean" | "". */
   explicitStatus?: string;
+  /** Stable identity for one occurrence in the play queue. */
+  queueId?: string;
 }
 
 export interface Album {
@@ -188,10 +190,10 @@ export interface AudioDevice {
 export interface Settings {
   serverUrl: string;
   username: string;
-  password: string;
-  token: string;
   salt: string;
   serverName: string;
+  hasPassword: boolean;
+  hasToken: boolean;
   replaygain: ReplayGainMode;
   replaygainPreamp: number;
   volume: number;
@@ -217,6 +219,17 @@ export interface Settings {
   windowMaximized?: boolean;
 }
 
+
+export interface CredentialsUpdate {
+  password?: string;
+  token?: string;
+}
+
+/** Form-local settings with editable credential fields (never populated from the backend). */
+export interface SettingsForm extends Settings {
+  password: string;
+  token: string;
+}
 export interface TrackInfo {
   id: string;
   title: string;
@@ -237,6 +250,29 @@ export interface TrackInfo {
   explicitStatus?: string;
 }
 
+
+export interface OfflineTrack {
+  id: string;
+  title: string;
+  artist?: string | null;
+  album?: string | null;
+  coverArt?: string | null;
+  duration?: number | null;
+  format?: string | null;
+  bytes: number;
+  downloadedAt: number;
+}
+
+export interface OfflineInfo {
+  count: number;
+  bytes: number;
+}
+
+export interface OfflineProgressEvent {
+  trackId: string;
+  downloaded: number;
+  total: number;
+}
 export interface PlayerSnapshot {
   status: PlaybackStatus;
   position: number;

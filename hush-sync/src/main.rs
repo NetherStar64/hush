@@ -163,9 +163,7 @@ fn find_head_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
-async fn read_request_head(
-    mut stream: TcpStream,
-) -> io::Result<(String, Vec<u8>, TcpStream)> {
+async fn read_request_head(mut stream: TcpStream) -> io::Result<(String, Vec<u8>, TcpStream)> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 2048];
     loop {
@@ -247,8 +245,14 @@ async fn handle_cover_http(
                 .and_then(|value| value.parse::<usize>().ok())
                 .unwrap_or(0);
             if length == 0 || length > 8 * 1024 * 1024 {
-                write_http_response(&mut stream, "400 Bad Request", "text/plain", b"bad size", true)
-                    .await;
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"bad size",
+                    true,
+                )
+                .await;
                 return;
             }
 
@@ -311,8 +315,14 @@ async fn handle_cover_http(
                     .map(|cover| (cover.content_type.clone(), cover.bytes.clone()))
             };
             let Some((content_type, bytes)) = cover else {
-                write_http_response(&mut stream, "404 Not Found", "text/plain", b"not found", true)
-                    .await;
+                write_http_response(
+                    &mut stream,
+                    "404 Not Found",
+                    "text/plain",
+                    b"not found",
+                    true,
+                )
+                .await;
                 return;
             };
             write_http_response(
@@ -443,7 +453,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 }
 
                 let mut rooms = registry.lock().await;
-                let code = generate_code(&*rooms);
+                let code = generate_code(&rooms);
                 let mut room = Room {
                     host_id: id.clone(),
                     order: vec![id.clone()],
@@ -569,12 +579,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                     },
                 );
             }
-            ClientMessage::SyncResp {
-                to,
-                nonce,
-                t1,
-                t2,
-            } => {
+            ClientMessage::SyncResp { to, nonce, t1, t2 } => {
                 let rooms = registry.lock().await;
                 let Some(code) = joined.as_ref() else {
                     continue;
@@ -647,7 +652,12 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 }
                 room.host_id = to.clone();
                 room.last_state = None;
-                room.broadcast(None, &ServerMessage::HostChanged { host_id: to.clone() });
+                room.broadcast(
+                    None,
+                    &ServerMessage::HostChanged {
+                        host_id: to.clone(),
+                    },
+                );
                 eprintln!("[hush-sync] room {code}: host handed off to {to}");
             }
             ClientMessage::React { emoji } => {
@@ -692,7 +702,12 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                     if let Some(next) = room.order.first().cloned() {
                         room.host_id = next.clone();
                         room.last_state = None;
-                        room.broadcast(None, &ServerMessage::HostChanged { host_id: next.clone() });
+                        room.broadcast(
+                            None,
+                            &ServerMessage::HostChanged {
+                                host_id: next.clone(),
+                            },
+                        );
                         eprintln!("[hush-sync] room {code}: host migrated to {next}");
                     }
                 }
@@ -707,4 +722,36 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
 
     drop(tx);
     let _ = writer.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_codes_are_unique_and_six_characters() {
+        let rooms = HashMap::new();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..200 {
+            let code = generate_code(&rooms);
+            assert_eq!(code.len(), CODE_LEN);
+            assert!(code.chars().all(|ch| ch.is_ascii_alphanumeric()));
+            assert!(seen.insert(code));
+        }
+    }
+
+    #[test]
+    fn content_types_are_sanitized() {
+        assert_eq!(safe_content_type(Some("image/png")), "image/png");
+        assert_eq!(safe_content_type(Some("text/html\r\nX: y")), "image/jpeg");
+        assert_eq!(safe_content_type(None), "image/jpeg");
+    }
+
+    #[test]
+    fn header_lookup_is_case_insensitive() {
+        let head = "GET / HTTP/1.1\r\nContent-Type: image/png\r\nContent-Length: 4\r\n\r\n";
+        assert_eq!(header_value(head, "content-type"), Some("image/png"));
+        assert_eq!(header_value(head, "Content-Length"), Some("4"));
+        assert_eq!(header_value(head, "missing"), None);
+    }
 }

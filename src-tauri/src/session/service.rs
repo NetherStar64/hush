@@ -582,6 +582,7 @@ impl Controller {
                 info,
                 target_pos,
                 state.playing,
+                None,
             ) {
                 self.error = Some(err.to_string());
                 self.loading_track = None;

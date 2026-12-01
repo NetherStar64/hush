@@ -14,7 +14,7 @@
 # (`pacman -U hush-*.pkg.tar.zst` from the GitHub release) instead.
 
 pkgname=hush
-pkgver=0.1.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc='A calm, minimal desktop music player for Navidrome and Subsonic-compatible servers'
 arch=('x86_64')

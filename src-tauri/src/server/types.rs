@@ -113,6 +113,10 @@ pub struct Song {
     /// OpenSubsonic/Navidrome explicit content status: "explicit", "clean" or "".
     #[serde(default, deserialize_with = "opt_string_lossy")]
     pub explicit_status: Option<String>,
+    /// Frontend-assigned identity for one occurrence in the play queue. It is
+    /// omitted for normal server payloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

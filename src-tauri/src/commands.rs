@@ -1,8 +1,10 @@
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use futures_util::StreamExt;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
-use crate::config::{RepeatMode, Settings};
+use crate::config::{PublicSettings, RepeatMode, Settings, SettingsUpdate};
 use crate::discord::DiscordConfig;
 use crate::error::{HushError, Result};
+use crate::offline::{OfflineInfo, OfflineTrack};
 use crate::player::{Command, PlayerSnapshot, TrackInfo};
 use crate::server::types::*;
 use crate::server::{self, AlbumSort, MusicServer};
@@ -50,17 +52,21 @@ async fn lrclib_lyrics(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn get_settings(state: State<'_, AppState>) -> Settings {
-    state.config.get()
+pub fn get_settings(state: State<'_, AppState>) -> PublicSettings {
+    PublicSettings::from_settings(&state.config.get())
 }
 
 #[tauri::command]
-pub async fn update_settings(state: State<'_, AppState>, settings: Settings) -> Result<Settings> {
+pub async fn update_settings(
+    state: State<'_, AppState>,
+    settings: SettingsUpdate,
+) -> Result<PublicSettings> {
     let config = state.config.clone();
     let session_store = state.session_store.clone();
     let saved = tauri::async_runtime::spawn_blocking(move || -> Result<Settings> {
         let previous = config.get();
-        let saved = config.set(settings)?;
+        let next = settings.into_settings(previous.clone());
+        let saved = config.set(next)?;
         // A different server or user makes the saved queue meaningless.
         if previous.server_url != saved.server_url || previous.username != saved.username {
             let _ = session_store.clear();
@@ -81,15 +87,19 @@ pub async fn update_settings(state: State<'_, AppState>, settings: Settings) -> 
         .player
         .send(Command::SetAudioDevice(saved.audio_device.clone()));
     state.discord.configure(DiscordConfig::from(&saved));
-    Ok(saved)
+    Ok(PublicSettings::from_settings(&saved))
 }
 
 #[tauri::command]
-pub async fn test_connection(state: State<'_, AppState>, settings: Settings) -> Result<ServerInfo> {
+pub async fn test_connection(
+    state: State<'_, AppState>,
+    settings: SettingsUpdate,
+) -> Result<ServerInfo> {
+    let merged = settings.into_settings(state.config.get());
     let http = state.http.clone();
-    let client = server::build(&settings, http)?;
+    let client = server::build(&merged, http)?;
     let mut info = client.ping().await?;
-    info.name = Some(settings.display_server_name());
+    info.name = Some(merged.display_server_name());
     Ok(info)
 }
 
@@ -483,6 +493,151 @@ pub async fn set_star(
 }
 
 // ---------------------------------------------------------------------------
+// Offline downloads
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OfflineProgress {
+    track_id: String,
+    downloaded: u64,
+    total: u64,
+}
+
+fn offline_extension(track: &TrackInfo, content_type: Option<&str>) -> String {
+    if let Some(format) = track
+        .format
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        return format.to_string();
+    }
+    let subtype = content_type
+        .and_then(|value| value.split(';').next())
+        .and_then(|value| value.split('/').nth(1))
+        .unwrap_or("audio");
+    match subtype {
+        "mpeg" => "mp3".to_string(),
+        "mp4" | "x-m4a" => "m4a".to_string(),
+        "ogg" => "ogg".to_string(),
+        "opus" => "opus".to_string(),
+        "flac" | "x-flac" => "flac".to_string(),
+        "wav" | "x-wav" => "wav".to_string(),
+        other => other.to_string(),
+    }
+}
+
+#[tauri::command]
+pub async fn download_track(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    track: TrackInfo,
+) -> Result<OfflineTrack> {
+    if track.id.is_empty() {
+        return Err(HushError::Other(
+            "Cannot download a track without an id.".into(),
+        ));
+    }
+    let client = build_server(&state)?;
+    let url = client.stream_url(&track.id);
+    if url.is_empty() {
+        return Err(HushError::Playback(
+            "Could not build a stream URL for this track.".into(),
+        ));
+    }
+
+    // The shared client has a short request timeout. Downloads can take much
+    // longer, so use a dedicated long-lived client for the transfer.
+    let download_http = reqwest::Client::builder()
+        .user_agent(concat!("hush/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(60 * 60))
+        .build()?;
+    let response = download_http.get(url).send().await?;
+    if !response.status().is_success() {
+        return Err(HushError::Server(format!(
+            "The server returned HTTP {} while downloading this track.",
+            response.status().as_u16()
+        )));
+    }
+    let total = response.content_length().unwrap_or(0);
+    let extension = offline_extension(
+        &track,
+        response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+    );
+    let (tmp, target, file) = state.offline.target_paths(&track.id, &extension);
+    if let Some(parent) = tmp.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+
+    let result: Result<u64> = async {
+        let mut handle = tokio::fs::File::create(&tmp).await?;
+        let mut stream = response.bytes_stream();
+        let mut downloaded = 0u64;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            tokio::io::AsyncWriteExt::write_all(&mut handle, &chunk).await?;
+            downloaded += chunk.len() as u64;
+            let _ = app.emit(
+                "offline://progress",
+                OfflineProgress {
+                    track_id: track.id.clone(),
+                    downloaded,
+                    total,
+                },
+            );
+        }
+        tokio::io::AsyncWriteExt::flush(&mut handle).await?;
+        Ok(downloaded)
+    }
+    .await;
+
+    let bytes = match result {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(err);
+        }
+    };
+    if bytes == 0 {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(HushError::Playback(
+            "The downloaded track was empty.".into(),
+        ));
+    }
+    let _ = tokio::fs::remove_file(&target).await;
+    tokio::fs::rename(&tmp, &target).await?;
+    state.offline.commit(&track, file, bytes)
+}
+
+#[tauri::command]
+pub fn list_offline_tracks(state: State<'_, AppState>) -> Vec<OfflineTrack> {
+    state.offline.list()
+}
+
+#[tauri::command]
+pub fn get_offline_track(state: State<'_, AppState>, id: String) -> Option<OfflineTrack> {
+    state.offline.get(&id)
+}
+
+#[tauri::command]
+pub fn remove_offline_track(state: State<'_, AppState>, id: String) -> Result<()> {
+    state.offline.remove(&id)
+}
+
+#[tauri::command]
+pub fn clear_offline_tracks(state: State<'_, AppState>) -> Result<OfflineInfo> {
+    state.offline.clear()
+}
+
+#[tauri::command]
+pub fn offline_cache_info(state: State<'_, AppState>) -> OfflineInfo {
+    state.offline.info()
+}
+
+// ---------------------------------------------------------------------------
 // Playback
 // ---------------------------------------------------------------------------
 
@@ -493,12 +648,14 @@ pub fn player_load(
     start_position: Option<f64>,
 ) -> Result<()> {
     let settings = state.config.get();
+    let local_url = state.offline.local_url(&track.id);
     crate::playback::load_track(
         &state.player,
         &settings,
         &state.http,
         track,
         start_position.unwrap_or(0.0),
+        local_url,
     )
 }
 
@@ -535,7 +692,8 @@ pub fn player_set_mute(state: State<'_, AppState>, muted: bool) {
 #[tauri::command]
 pub fn player_preload(state: State<'_, AppState>, track: TrackInfo) -> Result<()> {
     let settings = state.config.get();
-    crate::playback::preload_track(&state.player, &settings, &state.http, track)
+    let local_url = state.offline.local_url(&track.id);
+    crate::playback::preload_track(&state.player, &settings, &state.http, track, local_url)
 }
 
 #[tauri::command]

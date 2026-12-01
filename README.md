@@ -14,6 +14,7 @@ The visual language is a flat, dark gothic-greyscale theme with off-white text, 
 - Full transport: play, pause, stop/clear, next, previous, seek, volume, mute.
 - Scroll-wheel volume control (5% per step) with a transient percentage readout in the player bar.
 - Queue management: play next, add to queue, remove, drag-to-reorder, clear, save as playlist.
+- Offline downloads: save individual tracks for playback without a network, with per-track progress and storage management in Settings.
 - Shuffle and repeat (off / all / one).
 - Native GStreamer playback: FLAC, MP3, AAC/M4A, Opus, Ogg Vorbis, WAV (ALAC with `gst-libav`).
 - Gapless album playback (next track preloaded in Rust) with an optional short fade between tracks.
@@ -126,8 +127,8 @@ hush-tauri/
 │   │                            ExplicitBadge · Switch · states · context menu
 │   ├── views/                   Home · Together · Artists · Albums · Songs · Genres · Playlists · Liked ·
 │   │                            Lyrics · LyricsEditor · Settings
-│   ├── store/                   player.ts · library.ts · session.ts · settings.ts · updater.ts · contextMenu.ts
-│   ├── lib/                     ipc.ts · types.ts · format.ts · lyrics.ts · useAsync.ts · hooks.ts
+│   ├── store/                   player.ts · library.ts · session.ts · settings.ts · offline.ts · updater.ts · contextMenu.ts
+│   ├── lib/                     ipc.ts · types.ts · format.ts · lyrics.ts · queue.ts · track.ts · useAsync.ts · usePresence.ts · hooks.ts
 │   └── styles/                  tokens.css · global.css · *.module.css
 ├── hush-sync/                   # self-hosted Listen Together relay
 │   ├── Cargo.toml · Dockerfile · README.md
@@ -152,6 +153,7 @@ hush-tauri/
         ├── lyrics.rs  (local .lrc parser, storage and export helpers)
         ├── lrclib.rs  (LRCLIB lyrics provider with a session cache)
         ├── session_state.rs  (resumable queue/position snapshot)
+        ├── offline.rs  (offline download index and local playback paths)
         ├── server/  mod.rs (trait) · subsonic.rs · types.rs
         ├── player/  mod.rs · engine.rs · waveform.rs
         ├── session/  mod.rs · service.rs
@@ -247,7 +249,12 @@ npm run tauri build -- --bundles nsis
 # 1. install frontend dependencies
 npm install
 
-# 2. run in development (starts Vite + the Tauri app)
+# 2. run the frontend and Rust test suites
+npm test
+cargo test --manifest-path src-tauri/Cargo.toml --lib
+cargo test --manifest-path hush-sync/Cargo.toml
+
+# 3. run in development (starts Vite + the Tauri app)
 npm run tauri dev
 ```
 
@@ -299,7 +306,7 @@ container and attaches `hush-<version>-1-x86_64.pkg.tar.zst` to the GitHub
 release, so Arch users can install it without a toolchain:
 
 ```bash
-sudo pacman -U hush-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U hush-0.4.0-1-x86_64.pkg.tar.zst
 ```
 
 Note: pacman packages are `.pkg.tar.zst` archives; there is no `.pacman` file
@@ -319,9 +326,13 @@ The desktop identifier is `app.hush.desktop`, so the config file lives at:
 ~/.config/app.hush.desktop/settings.json         # Linux
 ~/.config/app.hush.desktop/player-session.json   # Linux (resume queue)
 ~/.config/app.hush.desktop/waveforms.json        # Linux (cached waveforms)
+~/.config/app.hush.desktop/secrets.json          # Linux (fallback when no keyring)
+~/.local/share/app.hush.desktop/offline/         # Linux (offline downloads)
 %APPDATA%\app.hush.desktop\settings.json         # Windows
 %APPDATA%\app.hush.desktop\player-session.json   # Windows (resume queue)
 %APPDATA%\app.hush.desktop\waveforms.json        # Windows (cached waveforms)
+%APPDATA%\app.hush.desktop\secrets.json          # Windows (fallback when no keyring)
+%APPDATA%\app.hush.desktop\offline\               # Windows (offline downloads)
 ```
 
 Waveforms are collected from the audio being played (no second download) and from a background analyser, then reduced to 240 peak bars per track. Up to 2,000 tracks are kept and written atomically, so a track you have played once shows its waveform instantly — even after a restart.
@@ -337,8 +348,8 @@ Waveforms are collected from the audio being played (no second download) and fro
 Push a semver tag to trigger a release:
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
 The workflow derives the app version from the tag (dropping the leading `v`), creates a **draft** GitHub release and attaches the artifacts. Review the draft, then publish it. For a manual run, use **Actions → Release → Run workflow** and enter an existing tag.
@@ -420,8 +431,6 @@ Everything is editable in **Settings**. A representative `settings.json`:
 {
   "serverUrl": "https://music.example.com",
   "username": "you",
-  "password": "",
-  "token": "REPLACE_WITH_TOKEN",
   "salt": "REPLACE_WITH_SALT",
   "serverName": "Home",
   "replaygain": "album",
@@ -453,9 +462,7 @@ Everything is editable in **Settings**. A representative `settings.json`:
 - **API token (preferred):** paste the token and salt generated by Navidrome. hush sends Subsonic `t` + `s` parameters.
 - **Password:** if no token is set, hush sends the Subsonic `p` parameter.
 
-Credentials are stored locally in plaintext JSON. Prefer a token, and treat the config file as sensitive.
-
-### Accents
+Credentials are stored in the OS keyring (Windows Credential Manager, macOS Keychain, or Linux Secret Service). If the keyring is unavailable, hush falls back to a private `secrets.json` file next to the settings file (mode `0600` on Unix) and logs a warning. Credentials are never sent to the WebView; the frontend only sees `hasToken` / `hasPassword` flags. Prefer a token and keep the fallback file private.
 
 ### Artist images
 
@@ -471,6 +478,16 @@ through the `hushimg://` protocol, so they work offline. Misses are cached for
 a week to avoid re-querying obscure artists. Settings → Artist images switches
 between **Off**, **Server** (no external lookups) and **Automatic** (default),
 and can clear the cache; only artist names are sent to the providers.
+
+---
+
+## Offline downloads
+
+- Use the context menu on any song and choose **Download for offline**, or use **Download** on an album page to save all its tracks.
+- Downloads are stored in `<app data>/offline/` with a JSON index. The player prefers the local file over the server stream, so a downloaded track keeps working when the server or network is unavailable.
+- A small download icon appears next to downloaded tracks in every list.
+- **Settings → Offline downloads** shows the number of saved tracks and disk usage, and can clear all downloads.
+- Playlists are not expanded automatically yet; download the tracks or album they contain.
 
 ---
 
@@ -572,7 +589,7 @@ The lyrics editor needs the track's audio to be playable, so it relies on the co
 | `Z` (lyrics editor) | Undo the last timing edit |
 | `Esc` | Close the fullscreen ambient lyrics view / queue |
 
-Media keys and desktop media controls are handled via MPRIS.
+Media keys and desktop media controls are handled via MPRIS on Linux and SMTC on Windows.
 
 ---
 
@@ -690,7 +707,8 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 - **Discord cover art** requires a publicly reachable HTTPS cover URL. When unavailable (or disabled) hush falls back to the static `hush` asset key.
 - **Artist images** in `Automatic` mode send artist names to Deezer and iTunes when no server image exists. Set the mode to **Server** or **Off** for fully offline operation; cached images keep working offline regardless.
 - **Songs view** browses the library through `search3` with an empty query (the OpenSubsonic full-library mechanism). Navidrome 0.63+ keeps deep-offset paging fast; older versions slow down progressively on very large libraries, and strict legacy Subsonic servers may require a search term.
-- **Credentials** are stored locally in plaintext JSON; use a token. Encrypted storage (Stronghold/keyring) is a possible future upgrade.
+- **Credentials** are stored in the OS keyring, with a private local fallback when no keyring is available. Prefer a token and keep the fallback file private.
+- **Offline downloads** are per track (or per album). They consume disk space until removed from the context menu or Settings, and they are not automatically refreshed when the server replaces a file.
 - **Listen Together** requires a running `hush-sync` relay, the same Navidrome server for all participants, and host-only control (no collaborative queue yet). Sync is music-grade, not video-grade.
 - **Media controls** are MPRIS on Linux and SMTC on Windows. SMTC is bound to the main window handle: closing the main window while the mini player keeps the app alive unregisters the overlay until the main window is shown again. `souvlaki` cover art is passed only for HTTPS URLs (token-bearing query strings never go over plain HTTP).
 - **Windows** releases are unsigned and target Windows 10/11 x64 with WebView2. The Windows runtime bundles GStreamer (LGPL; sources and license at [gstreamer.freedesktop.org](https://gstreamer.freedesktop.org/)); the Linux `.deb` and AppImage use the distribution's GStreamer packages.
@@ -701,12 +719,16 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 
 ---
 
+## Changelog
+
+Release notes live in [`CHANGELOG.md`](./CHANGELOG.md).
+
 ## Testing checklist
 
 - [ ] App launches; window title and branding read `hush`; Montserrat is applied.
 - [ ] Theme is flat dark gothic greyscale; no gradients anywhere.
 - [ ] Settings shows a grid of cards; clicking a card opens its section in a modal; **Cancel** discards, **Save** persists.
-- [ ] Settings → Music server: enter URL + token/salt; **Test connection** succeeds; **Save** persists across restart.
+- [ ] Settings → Music server: enter URL + token/salt; **Test connection** succeeds; **Save** persists across restart without returning the secret to the WebView.
 - [ ] Settings → Music server with invalid URL / wrong credentials → clear error state.
 - [ ] Home loads recently added / recently played / most played / starred, plus Continue listening when a session exists.
 - [ ] Artists, Albums, Songs and Playlists each have a working search/filter bar; the global Search entry is gone; clearing a query restores the normal listing (and the album sort control).
@@ -725,6 +747,7 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 - [ ] Add/remove favorites for a song and an album; reload and confirm they persist.
 - [ ] Shuffle toggles order; repeat cycles off → all → one; queue advances on track end.
 - [ ] Add to queue / play next / remove / drag-reorder / clear queue; save queue as a playlist.
+- [ ] Download a track from its context menu, confirm the offline icon appears, stop the server or disconnect the network, and confirm the track still plays; remove it from Settings and confirm the icon disappears.
 - [ ] Create, rename, delete and reorder a playlist; add/remove songs from the context menu; owner-only controls hidden.
 - [ ] Play FLAC, MP3, M4A/AAC, Opus, Ogg Vorbis and WAV; confirm technical info.
 - [ ] Explicit badge appears for flagged tracks/albums (and the 🅴 title fallback).

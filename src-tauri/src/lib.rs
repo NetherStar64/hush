@@ -7,6 +7,7 @@ pub mod events;
 pub mod lrclib;
 pub mod lyrics;
 pub mod mpris;
+pub mod offline;
 pub mod playback;
 pub mod player;
 pub mod secrets;
@@ -37,6 +38,7 @@ pub struct AppState {
     pub waveforms: WaveformHandle,
     pub session: SessionHandle,
     pub session_store: Arc<SessionStore>,
+    pub offline: offline::OfflineStore,
     pub lyrics: Arc<lyrics::LyricsStore>,
     pub lrclib: lrclib::Lrclib,
     pub artist_images: ArtistImageStore,
@@ -75,7 +77,7 @@ pub fn run() {
             let handle = app.handle().clone();
 
             let http = reqwest::Client::builder()
-                .user_agent("hush/0.1.0")
+                .user_agent(concat!("hush/", env!("CARGO_PKG_VERSION")))
                 .timeout(std::time::Duration::from_secs(20))
                 .build()?;
 
@@ -83,7 +85,9 @@ pub fn run() {
             config::ensure_config_dir(&config_dir)?;
             let session_store = Arc::new(SessionStore::load(config_dir.clone()));
             let config = Arc::new(ConfigStore::load(config_dir.clone()));
-            let lyrics = Arc::new(lyrics::LyricsStore::load(app.path().app_data_dir()?));
+            let app_data_dir = app.path().app_data_dir()?;
+            let lyrics = Arc::new(lyrics::LyricsStore::load(app_data_dir.clone()));
+            let offline = offline::OfflineStore::new(app_data_dir.join("offline"));
             let lrclib = lrclib::Lrclib::new(http.clone());
             let artist_images = ArtistImageStore::new(
                 app.path().app_cache_dir()?.join("artist-images"),
@@ -130,6 +134,7 @@ pub fn run() {
                 waveforms,
                 session,
                 session_store,
+                offline,
                 lyrics,
                 lrclib,
                 artist_images,
@@ -222,6 +227,12 @@ pub fn run() {
             commands::get_player_session,
             commands::save_player_session,
             commands::clear_player_session,
+            commands::download_track,
+            commands::list_offline_tracks,
+            commands::get_offline_track,
+            commands::remove_offline_track,
+            commands::clear_offline_tracks,
+            commands::offline_cache_info,
         ])
         .build(tauri::generate_context!())
         .expect("error while building hush");

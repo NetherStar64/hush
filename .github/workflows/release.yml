@@ -96,7 +96,8 @@ jobs:
 
             **Windows:** NSIS installer (`.exe`) and a portable `.zip`.
             Windows 10/11 with the WebView2 runtime is required. The GStreamer
-            runtime is bundled; media keys/MPRIS are Linux-only.
+            runtime is bundled; media keys use MPRIS on Linux and SMTC on
+            Windows.
 
             Existing installs can update in-app from Settings (Windows
             installer and Linux AppImage). The portable `.zip`, `.deb` and
@@ -237,7 +238,8 @@ jobs:
 
             **Windows:** NSIS installer (`.exe`) and a portable `.zip`.
             Windows 10/11 with the WebView2 runtime is required. The GStreamer
-            runtime is bundled; media keys/MPRIS are Linux-only.
+            runtime is bundled; media keys use MPRIS on Linux and SMTC on
+            Windows.
 
             Existing installs can update in-app from Settings (Windows
             installer and Linux AppImage). The portable `.zip`, `.deb` and

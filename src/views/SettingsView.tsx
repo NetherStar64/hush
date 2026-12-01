@@ -1,6 +1,7 @@
 import {
   ChevronRight,
   Disc3,
+  Download,
   Handshake,
   Radio,
   RefreshCw,
@@ -17,7 +18,9 @@ import { formatBytes } from "../lib/format";
 import { api } from "../lib/ipc";
 import type {
   ArtistImageCacheInfo,
+  CredentialsUpdate,
   Settings,
+  SettingsForm,
 } from "../lib/types";
 import { useSettings } from "../store/settings";
 import { useToast } from "../store/toast";
@@ -28,6 +31,7 @@ import {
   ArtistImagesSection,
 } from "./settings/ArtistImagesSection";
 import { DiscordSection } from "./settings/DiscordSection";
+import { OfflineSection } from "./settings/OfflineSection";
 import { PlaybackSection } from "./settings/PlaybackSection";
 import { ServerSection } from "./settings/ServerSection";
 import { SettingsModal } from "./settings/SettingsModal";
@@ -40,6 +44,7 @@ type SectionKey =
   | "discord"
   | "together"
   | "artistImages"
+  | "offline"
   | "updates";
 
 interface SectionMeta {
@@ -69,6 +74,12 @@ const SECTIONS: SectionMeta[] = [
     icon: <Users size={18} />,
   },
   {
+    key: "offline",
+    title: "Offline downloads",
+    description: "Manage tracks saved for listening without a network.",
+    icon: <Download size={18} />,
+  },
+  {
     key: "discord",
     title: "Discord Rich Presence",
     description: "Show what you're listening to while a track is playing.",
@@ -88,18 +99,27 @@ const SECTIONS: SectionMeta[] = [
   },
 ];
 
+function publicSettings(form: SettingsForm): Settings {
+  const { password: _password, token: _token, ...settings } = form;
+  return settings;
+}
+
 function normalizedServer(
-  form: Settings,
+  form: SettingsForm,
   authMode: "token" | "password",
-): Settings {
-  const base = { ...form };
+): { settings: Settings; credentials: CredentialsUpdate } {
+  const credentials: CredentialsUpdate = {};
   if (authMode === "token") {
-    base.password = "";
+    // Switching away from password auth clears the stored password.
+    credentials.password = "";
+    if (form.token.trim()) credentials.token = form.token;
   } else {
-    base.token = "";
-    base.salt = "";
+    // Switching away from token auth clears the token; a blank password field
+    // means "keep the existing password".
+    credentials.token = "";
+    if (form.password) credentials.password = form.password;
   }
-  return base;
+  return { settings: publicSettings(form), credentials };
 }
 
 function sectionPatch(key: SectionKey, form: Settings): Partial<Settings> {
@@ -131,6 +151,8 @@ function sectionPatch(key: SectionKey, form: Settings): Partial<Settings> {
       };
     case "artistImages":
       return { artistImages: form.artistImages };
+    case "offline":
+      return {};
     case "updates":
       return { autoUpdate: form.autoUpdate };
     default:
@@ -154,11 +176,11 @@ export function SettingsView() {
   const openReleases = useUpdater((state) => state.openReleases);
   const loadVersion = useUpdater((state) => state.loadVersion);
 
-  const [form, setForm] = useState<Settings | null>(null);
+  const [form, setForm] = useState<SettingsForm | null>(null);
   const [authMode, setAuthMode] = useState<"token" | "password">("token");
 
   const [activeSection, setActiveSection] = useState<SectionKey | null>(null);
-  const [draftForm, setDraftForm] = useState<Settings | null>(null);
+  const [draftForm, setDraftForm] = useState<SettingsForm | null>(null);
   const [draftAuthMode, setDraftAuthMode] = useState<"token" | "password">(
     "token",
   );
@@ -171,11 +193,11 @@ export function SettingsView() {
 
   useEffect(() => {
     if (settings && form === null) {
-      setForm({ ...settings });
+      setForm({ ...settings, password: "", token: "" });
       setAuthMode(
-        settings.token.trim() && settings.salt.trim()
+        settings.hasToken
           ? "token"
-          : settings.password
+          : settings.hasPassword
             ? "password"
             : "token",
       );
@@ -193,7 +215,7 @@ export function SettingsView() {
       .catch(() => {});
   }, []);
 
-  const update = (patch: Partial<Settings>) =>
+  const update = (patch: Partial<SettingsForm>) =>
     setDraftForm((current) => (current ? { ...current, ...patch } : current));
 
   const openSection = (key: SectionKey) => {
@@ -209,25 +231,32 @@ export function SettingsView() {
   };
 
   const handleSave = async (key: SectionKey) => {
+    if (key === "offline") {
+      closeSection();
+      return;
+    }
     if (!draftForm || !settings) return;
     setSavingSection(key);
     try {
       let saved: Settings;
       if (key === "server") {
-        saved = await saveSettings(normalizedServer(draftForm, draftAuthMode));
+        const normalized = normalizedServer(draftForm, draftAuthMode);
+        saved = await saveSettings(normalized.settings, normalized.credentials);
       } else {
-        saved = await patchSettings(sectionPatch(key, draftForm));
+        saved = await patchSettings(sectionPatch(key, publicSettings(draftForm)));
       }
 
-      setForm({ ...saved });
+      setForm({ ...saved, password: "", token: "" });
       if (key === "server") {
         setAuthMode(draftAuthMode);
         const serverChanged =
           saved.serverUrl.trim() !== settings.serverUrl.trim() ||
           saved.username.trim() !== settings.username.trim() ||
-          saved.token !== settings.token ||
           saved.salt !== settings.salt ||
-          saved.password !== settings.password;
+          saved.hasToken !== settings.hasToken ||
+          saved.hasPassword !== settings.hasPassword ||
+          draftForm.token !== "" ||
+          draftForm.password !== "";
         if (serverChanged) dataCache.clear();
       }
       useToast.getState().show("Saved");
@@ -397,6 +426,17 @@ export function SettingsView() {
             onClearCache={handleClearArtistCache}
           />
         )}
+      </SettingsModal>
+
+      <SettingsModal
+        open={activeSection === "offline"}
+        title="Offline downloads"
+        icon={<Download size={18} />}
+        onClose={closeSection}
+        onSave={() => closeSection()}
+        saveLabel="Done"
+      >
+        <OfflineSection />
       </SettingsModal>
 
       <SettingsModal

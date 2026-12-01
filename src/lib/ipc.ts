@@ -4,6 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AdvancedEvent,
   Album,
+  CredentialsUpdate,
   AlbumDetail,
   Artist,
   ArtistDetail,
@@ -15,6 +16,9 @@ import type {
   ImportedLyrics,
   LocalLyrics,
   LocalLyricsSummary,
+  OfflineInfo,
+  OfflineProgressEvent,
+  OfflineTrack,
   LrcLine,
   LrcMeta,
   Lyrics,
@@ -48,10 +52,12 @@ import type {
 export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   updaterSupported: () => invoke<boolean>("updater_supported"),
-  updateSettings: (settings: Settings) =>
-    invoke<Settings>("update_settings", { settings }),
-  testConnection: (settings: Settings) =>
-    invoke<ServerInfo>("test_connection", { settings }),
+  updateSettings: (settings: Settings, credentials: CredentialsUpdate = {}) =>
+    invoke<Settings>("update_settings", { settings: { ...settings, ...credentials } }),
+  testConnection: (settings: Settings, credentials: CredentialsUpdate = {}) =>
+    invoke<ServerInfo>("test_connection", {
+      settings: { ...settings, ...credentials },
+    }),
 
   getArtists: () => invoke<Artist[]>("get_artists"),
   getAlbums: (sort = "newest", size = 100, offset = 0) =>
@@ -158,6 +164,15 @@ export const api = {
 
   getPlayerState: () => invoke<PlayerSnapshot>("get_player_state"),
   getCurrentTrack: () => invoke<TrackInfo | null>("get_current_track"),
+  downloadTrack: (track: TrackInfo) =>
+    invoke<OfflineTrack>("download_track", { track }),
+  listOfflineTracks: () => invoke<OfflineTrack[]>("list_offline_tracks"),
+  getOfflineTrack: (id: string) =>
+    invoke<OfflineTrack | null>("get_offline_track", { id }),
+  removeOfflineTrack: (id: string) =>
+    invoke<void>("remove_offline_track", { id }),
+  clearOfflineTracks: () => invoke<OfflineInfo>("clear_offline_tracks"),
+  offlineCacheInfo: () => invoke<OfflineInfo>("offline_cache_info"),
   getPlayerSession: () =>
     invoke<PersistedPlayerState | null>("get_player_session"),
   savePlayerSession: (session: PersistedPlayerState) =>
@@ -200,6 +215,7 @@ export interface PlayerEventHandlers {
   sessionReaction?: (event: SessionReactionEvent) => void;
   command?: (command: UiCommand) => void;
   advanced?: (event: AdvancedEvent) => void;
+  offlineProgress?: (event: OfflineProgressEvent) => void;
 }
 
 /**
@@ -304,6 +320,13 @@ export function subscribePlayerEvents(handlers: PlayerEventHandlers): () => void
     track(
       listen<AdvancedEvent>("player://advanced", (event) =>
         handlers.advanced?.(event.payload),
+      ),
+    );
+  }
+  if (handlers.offlineProgress) {
+    track(
+      listen<OfflineProgressEvent>("offline://progress", (event) =>
+        handlers.offlineProgress?.(event.payload),
       ),
     );
   }

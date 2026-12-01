@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 import { api } from "../lib/ipc";
-import type { ServerInfo, Settings } from "../lib/types";
+import type { CredentialsUpdate, ServerInfo, Settings } from "../lib/types";
 
 export type ConnectionState = "unknown" | "checking" | "ok" | "error";
 
@@ -14,18 +14,19 @@ interface SettingsStore {
   serverName: string;
 
   load: () => Promise<void>;
-  save: (settings: Settings) => Promise<Settings>;
+  save: (settings: Settings, credentials?: CredentialsUpdate) => Promise<Settings>;
   /** Persist a small patch without re-checking the connection. */
-  patch: (patch: Partial<Settings>) => Promise<Settings>;
-  test: (settings: Settings) => Promise<ServerInfo>;
+  patch: (
+    patch: Partial<Settings>,
+    credentials?: CredentialsUpdate,
+  ) => Promise<Settings>;
+  test: (settings: Settings, credentials?: CredentialsUpdate) => Promise<ServerInfo>;
   checkConnection: () => Promise<void>;
 }
 
 export function isConfigured(settings: Settings | null): boolean {
   if (!settings) return false;
-  const hasAuth =
-    (settings.token.trim().length > 0 && settings.salt.trim().length > 0) ||
-    settings.password.length > 0;
+  const hasAuth = settings.hasToken || settings.hasPassword;
   return Boolean(
     settings.serverUrl.trim() && settings.username.trim() && hasAuth,
   );
@@ -71,8 +72,8 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     }
   },
 
-  save: async (settings) => {
-    const saved = await api.updateSettings(settings);
+  save: async (settings, credentials) => {
+    const saved = await api.updateSettings(settings, credentials);
     set({
       settings: saved,
       serverName: saved.serverName || hostName(saved.serverUrl),
@@ -81,11 +82,14 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     return saved;
   },
 
-  patch: (patch) => {
+  patch: (patch, credentials) => {
     const run = async (): Promise<Settings> => {
       const current = get().settings;
       if (!current) throw new Error("Settings not loaded");
-      const saved = await api.updateSettings({ ...current, ...patch });
+      const saved = await api.updateSettings(
+        { ...current, ...patch },
+        credentials,
+      );
       set({
         settings: saved,
         serverName: saved.serverName || hostName(saved.serverUrl),
@@ -97,7 +101,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     return next;
   },
 
-  test: (settings) => api.testConnection(settings),
+  test: (settings, credentials) => api.testConnection(settings, credentials),
 
   checkConnection: async () => {
     const settings = get().settings;

@@ -253,6 +253,10 @@
 .rowAnimated {
   animation: hush-row-in 260ms ease-out both;
 }
+.offlineBadge {
+  color: var(--accent);
+  flex-shrink: 0;
+}
 .rowActive .title {
   color: var(--accent-strong);
 }

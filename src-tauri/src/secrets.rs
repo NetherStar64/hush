@@ -1,3 +1,8 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 use keyring::{Entry, Error as KeyringError};
 
 use crate::error::{HushError, Result};
@@ -76,5 +81,185 @@ impl SecretStore for KeyringSecretStore {
                 "Could not remove credential from the system keyring: {err}"
             ))),
         }
+    }
+}
+
+/// Local fallback used when the desktop keyring is unavailable (for example a
+/// minimal Linux session without Secret Service). The file lives next to the
+/// settings file and is kept private with `0600` permissions on Unix. It never
+/// puts credentials in `settings.json`.
+pub struct FileSecretStore {
+    path: PathBuf,
+}
+
+impl FileSecretStore {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    fn read_map(&self) -> Result<HashMap<String, String>> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(raw) => serde_json::from_str(&raw).map_err(|err| {
+                HushError::Config(format!("Could not read the local credential file: {err}"))
+            }),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+            Err(err) => Err(HushError::Config(format!(
+                "Could not read the local credential file: {err}"
+            ))),
+        }
+    }
+
+    fn write_map(&self, map: &HashMap<String, String>) -> Result<()> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(map)?;
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, json)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&tmp, &self.path)?;
+        Ok(())
+    }
+}
+
+impl SecretStore for FileSecretStore {
+    fn get(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.read_map()?.remove(key))
+    }
+
+    fn set(&self, key: &str, value: &str) -> Result<()> {
+        let mut map = self.read_map()?;
+        map.insert(key.to_string(), value.to_string());
+        self.write_map(&map)
+    }
+
+    fn delete(&self, key: &str) -> Result<()> {
+        let mut map = self.read_map()?;
+        map.remove(key);
+        self.write_map(&map)
+    }
+}
+
+/// Prefer the OS keyring, but keep working when it is unavailable. Successful
+/// keyring writes/removals also clean up any stale fallback value.
+pub struct FallbackSecretStore {
+    primary: Arc<dyn SecretStore>,
+    fallback: Arc<dyn SecretStore>,
+    warned: AtomicBool,
+}
+
+impl FallbackSecretStore {
+    pub fn new(primary: impl SecretStore + 'static, fallback: Arc<dyn SecretStore>) -> Self {
+        Self {
+            primary: Arc::new(primary),
+            fallback,
+            warned: AtomicBool::new(false),
+        }
+    }
+
+    fn warn_once(&self, err: &HushError) {
+        if !self.warned.swap(true, Ordering::Relaxed) {
+            eprintln!(
+                "[hush] system keyring unavailable, using the local credential fallback: {err}"
+            );
+        }
+    }
+}
+
+impl SecretStore for FallbackSecretStore {
+    fn get(&self, key: &str) -> Result<Option<String>> {
+        match self.primary.get(key) {
+            Ok(Some(value)) => Ok(Some(value)),
+            Ok(None) => self.fallback.get(key),
+            Err(err) => {
+                self.warn_once(&err);
+                self.fallback.get(key)
+            }
+        }
+    }
+
+    fn set(&self, key: &str, value: &str) -> Result<()> {
+        match self.primary.set(key, value) {
+            Ok(()) => {
+                let _ = self.fallback.delete(key);
+                Ok(())
+            }
+            Err(err) => {
+                self.warn_once(&err);
+                self.fallback.set(key, value)
+            }
+        }
+    }
+
+    fn delete(&self, key: &str) -> Result<()> {
+        match self.primary.delete(key) {
+            Ok(()) => {
+                let _ = self.fallback.delete(key);
+                Ok(())
+            }
+            Err(err) => {
+                self.warn_once(&err);
+                self.fallback.delete(key)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    struct FailingStore;
+
+    impl SecretStore for FailingStore {
+        fn get(&self, _key: &str) -> Result<Option<String>> {
+            Err(HushError::Config("keyring unavailable".into()))
+        }
+        fn set(&self, _key: &str, _value: &str) -> Result<()> {
+            Err(HushError::Config("keyring unavailable".into()))
+        }
+        fn delete(&self, _key: &str) -> Result<()> {
+            Err(HushError::Config("keyring unavailable".into()))
+        }
+    }
+
+    fn temp_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "hush-secrets-test-{name}-{}.json",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn file_store_round_trips_and_clears_values() {
+        let path = temp_path("roundtrip");
+        let _ = std::fs::remove_file(&path);
+        let store = FileSecretStore::new(path.clone());
+        store.set("token", "abc").unwrap();
+        assert_eq!(store.get("token").unwrap().as_deref(), Some("abc"));
+        store.delete("token").unwrap();
+        assert_eq!(store.get("token").unwrap(), None);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn fallback_uses_file_store_when_primary_fails() {
+        let path = temp_path("fallback");
+        let _ = std::fs::remove_file(&path);
+        let store =
+            FallbackSecretStore::new(FailingStore, Arc::new(FileSecretStore::new(path.clone())));
+        store.set("token", "fallback-value").unwrap();
+        assert_eq!(
+            store.get("token").unwrap().as_deref(),
+            Some("fallback-value")
+        );
+        store.delete("token").unwrap();
+        assert_eq!(store.get("token").unwrap(), None);
+        let _ = std::fs::remove_file(&path);
     }
 }

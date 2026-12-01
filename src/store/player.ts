@@ -1,6 +1,9 @@
 import { create } from "zustand";
 
 import { api } from "../lib/ipc";
+import { findQueueIndex, hydrateQueue, withQueueId } from "../lib/queue";
+import { ScrobbleClock } from "../lib/scrobble";
+import { songToTrack } from "../lib/track";
 import type {
   PersistedPlayerState,
   PlaybackStatus,
@@ -17,9 +20,9 @@ const SCROBBLE_THRESHOLD_MS = 30_000;
 const SESSION_SAVE_DEBOUNCE_MS = 2_500;
 const SESSION_SAVE_HEARTBEAT_MS = 30_000;
 
-// Module-scoped scrobble bookkeeping (not reactive).
-let scrobbleId: string | null = null;
-let scrobbleStartedAt = 0;
+// Module-scoped scrobble bookkeeping (not reactive). Only actual playing time
+// counts toward the submission threshold, not paused wall-clock time.
+const scrobbleClock = new ScrobbleClock();
 
 // Persistent-session bookkeeping (not reactive).
 let sessionSaveTimer: number | null = null;
@@ -32,25 +35,7 @@ let lastAdvancedAt = 0;
 // Waveform on-demand requests already issued in this session (not reactive).
 const requestedWaveforms = new Set<string>();
 
-function toTrack(song: Song): TrackInfo {
-  return {
-    id: song.id,
-    title: song.title,
-    artist: song.artist,
-    artistId: song.artistId,
-    album: song.album,
-    albumId: song.albumId,
-    albumArtist: song.albumArtist,
-    coverArt: song.coverArt,
-    duration: song.duration,
-    format: song.suffix,
-    bitRate: song.bitRate,
-    bitDepth: song.bitDepth,
-    samplingRate: song.samplingRate,
-    channelCount: song.channelCount,
-    explicitStatus: song.explicitStatus,
-  };
-}
+const toTrack = songToTrack;
 
 function shuffleArray<T>(items: T[]): void {
   for (let i = items.length - 1; i > 0; i -= 1) {
@@ -59,13 +44,26 @@ function shuffleArray<T>(items: T[]): void {
   }
 }
 
+function pauseScrobbleClock(): void {
+  scrobbleClock.pause(Date.now());
+}
+
+function resumeScrobbleClock(): void {
+  scrobbleClock.resume(Date.now());
+}
+
 function maybeSubmitScrobble(): void {
-  if (!scrobbleId) return;
-  const elapsed = Date.now() - scrobbleStartedAt;
-  if (elapsed >= SCROBBLE_THRESHOLD_MS) {
-    void api.scrobble(scrobbleId, true).catch(() => {});
+  const finished = scrobbleClock.stop(Date.now());
+  if (finished && finished.elapsedMs >= SCROBBLE_THRESHOLD_MS) {
+    void api.scrobble(finished.id, true).catch(() => {});
   }
-  scrobbleId = null;
+}
+
+function beginScrobble(id: string | null): void {
+  maybeSubmitScrobble();
+  if (!id) return;
+  scrobbleClock.begin(id, Date.now());
+  void api.scrobble(id, false).catch(() => {});
 }
 
 function persistSession(get: () => PlayerStore): void {
@@ -189,10 +187,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
     const token = ++loadToken;
 
-    maybeSubmitScrobble();
-    scrobbleId = song.id;
-    scrobbleStartedAt = Date.now();
-    void api.scrobble(song.id, false).catch(() => {});
+    beginScrobble(song.id);
 
     const track = toTrack(song);
     set({
@@ -277,9 +272,10 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         const shuffle = Boolean(saved.shuffle);
         const repeat: RepeatMode = saved.repeat ?? "off";
 
+        const restored = hydrateQueue(saved.queue, saved.baseQueue);
         set({
-          queue: saved.queue,
-          baseQueue: saved.baseQueue?.length ? saved.baseQueue : saved.queue,
+          queue: restored.queue,
+          baseQueue: restored.baseQueue,
           currentIndex: index,
           shuffle,
           repeat,
@@ -308,10 +304,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       const token = ++loadToken;
       const position = restoredPosition ?? 0;
 
-      maybeSubmitScrobble();
-      scrobbleId = track.id;
-      scrobbleStartedAt = Date.now();
-      void api.scrobble(track.id, false).catch(() => {});
+      beginScrobble(track.id);
 
       set({
         restoredPosition: null,
@@ -362,10 +355,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
     onAdvanced: (trackId) => {
       const state = get();
-      maybeSubmitScrobble();
-      scrobbleId = trackId || null;
-      scrobbleStartedAt = Date.now();
-      if (trackId) void api.scrobble(trackId, false).catch(() => {});
+      beginScrobble(trackId || null);
 
       // Prefer the next occurrence after the current index so duplicate ids
       // in a queue resolve to the entry the engine actually advanced to.
@@ -419,6 +409,8 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     },
 
     applySnapshot: (snapshot) => {
+      if (snapshot.status === "playing") resumeScrobbleClock();
+      else pauseScrobbleClock();
       set((state) => ({
         status: snapshot.status,
         position: Number.isFinite(snapshot.position)
@@ -507,6 +499,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     toggle: () => {
       const { status, queue, currentIndex, restoredPosition, track } = get();
       if (status === "playing") {
+        pauseScrobbleClock();
         void api.playerPause();
         set({ status: "paused" });
         scheduleSessionSave(get);
@@ -515,6 +508,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
           get().resumeRestored();
           return;
         }
+        resumeScrobbleClock();
         void api.playerPlay();
         set({ status: "playing" });
         scheduleSessionSave(get);
@@ -530,6 +524,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
           get().resumeRestored();
           return;
         }
+        resumeScrobbleClock();
         void api.playerPlay();
         set({ status: "playing" });
         scheduleSessionSave(get);
@@ -540,6 +535,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
     pause: () => {
       if (get().status !== "playing") return;
+      pauseScrobbleClock();
       void api.playerPause();
       set({ status: "paused" });
       scheduleSessionSave(get);
@@ -548,7 +544,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     stop: () => {
       loadToken += 1;
       maybeSubmitScrobble();
-      scrobbleId = null;
       void api.playerStop();
       void api.playerClearPreload().catch(() => {});
       set({ status: "stopped", position: 0, buffering: false });
@@ -640,7 +635,10 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         set({ shuffle: true, queue, currentIndex: 0 });
       } else {
         const base = [...state.baseQueue];
-        let index = current ? findSongIndex(base, current) : 0;
+        let index = current
+          ? findQueueIndex(base, current.queueId)
+          : 0;
+        if (index < 0) index = current ? findSongIndex(base, current) : 0;
         if (index < 0) {
           if (current) {
             base.push(current);
@@ -678,38 +676,44 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     playSongs: (songs, startIndex = 0) => {
       if (!songs.length) return;
       const { shuffle } = get();
-      let queue = [...songs];
-      let index = Math.max(0, Math.min(startIndex, songs.length - 1));
+      const entries = songs.map(withQueueId);
+      let queue = [...entries];
+      let index = Math.max(0, Math.min(startIndex, entries.length - 1));
 
-      if (shuffle && songs.length > 1) {
-        const first = songs[index];
-        const rest = songs.filter((_, i) => i !== index);
+      if (shuffle && entries.length > 1) {
+        const first = entries[index];
+        const rest = entries.filter((_, i) => i !== index);
         shuffleArray(rest);
         queue = [first, ...rest];
         index = 0;
       }
 
-      set({ queue, baseQueue: [...songs], currentIndex: index });
+      set({
+        queue,
+        baseQueue: entries.map((song) => ({ ...song })),
+        currentIndex: index,
+      });
       loadIndex(index);
     },
 
     playShuffled: (songs, startIndex) => {
       if (!songs.length) return;
+      const entries = songs.map(withQueueId);
       let queue: Song[];
       if (startIndex == null) {
-        queue = [...songs];
+        queue = [...entries];
         shuffleArray(queue);
       } else {
-        const index = Math.max(0, Math.min(startIndex, songs.length - 1));
-        const first = songs[index];
-        const rest = songs.filter((_, i) => i !== index);
+        const index = Math.max(0, Math.min(startIndex, entries.length - 1));
+        const first = entries[index];
+        const rest = entries.filter((_, i) => i !== index);
         shuffleArray(rest);
         queue = [first, ...rest];
       }
       set({
         shuffle: true,
         queue,
-        baseQueue: [...songs],
+        baseQueue: entries.map((song) => ({ ...song })),
         currentIndex: 0,
       });
       void api.setPlaybackModes(true, get().repeat);
@@ -720,19 +724,25 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
     playNext: (song) => {
       const { queue, baseQueue, currentIndex } = get();
+      const entry = withQueueId(song);
       if (!queue.length) {
-        set({ queue: [song], baseQueue: [song], currentIndex: 0 });
+        set({
+          queue: [entry],
+          baseQueue: [{ ...entry }],
+          currentIndex: 0,
+        });
         scheduleSessionSave(get);
         get().preloadNext();
         return;
       }
       const nextQueue = [...queue];
-      nextQueue.splice(currentIndex + 1, 0, song);
+      nextQueue.splice(currentIndex + 1, 0, entry);
       const nextBase = [...baseQueue];
       const current = queue[currentIndex];
-      const baseIndex = current ? findSongIndex(nextBase, current) : nextBase.length - 1;
+      let baseIndex = findQueueIndex(nextBase, current?.queueId);
+      if (baseIndex < 0 && current) baseIndex = findSongIndex(nextBase, current);
       const insertAt = baseIndex >= 0 ? baseIndex + 1 : nextBase.length;
-      nextBase.splice(insertAt, 0, song);
+      nextBase.splice(insertAt, 0, { ...entry });
       set({ queue: nextQueue, baseQueue: nextBase });
       scheduleSessionSave(get);
       get().preloadNext();
@@ -740,9 +750,10 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
     addToQueue: (song) => {
       const { queue, baseQueue } = get();
+      const entry = withQueueId(song);
       set({
-        queue: [...queue, song],
-        baseQueue: [...baseQueue, song],
+        queue: [...queue, entry],
+        baseQueue: [...baseQueue, { ...entry }],
       });
       scheduleSessionSave(get);
       get().preloadNext();
@@ -754,7 +765,8 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       const removed = queue[index];
       const nextQueue = queue.filter((_, i) => i !== index);
       const nextBase = [...baseQueue];
-      const baseIndex = findSongIndex(nextBase, removed);
+      let baseIndex = findQueueIndex(nextBase, removed?.queueId);
+      if (baseIndex < 0 && removed) baseIndex = findSongIndex(nextBase, removed);
       if (baseIndex >= 0) nextBase.splice(baseIndex, 1);
 
       let nextIndex = currentIndex;
@@ -811,7 +823,11 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       else if (from > currentIndex && to <= currentIndex) nextIndex += 1;
 
       if (!shuffle) {
-        set({ queue: nextQueue, baseQueue: [...nextQueue], currentIndex: nextIndex });
+        set({
+          queue: nextQueue,
+          baseQueue: nextQueue.map((song) => ({ ...song })),
+          currentIndex: nextIndex,
+        });
       } else {
         set({ queue: nextQueue, baseQueue, currentIndex: nextIndex });
       }
@@ -822,7 +838,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     clearQueue: () => {
       loadToken += 1;
       maybeSubmitScrobble();
-      scrobbleId = null;
       cancelScheduledSessionSave();
       void api.clearPlayerSession().catch(() => {});
       void api.playerClearPreload().catch(() => {});

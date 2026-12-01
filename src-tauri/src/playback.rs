@@ -12,8 +12,17 @@ pub fn load_track(
     http: &reqwest::Client,
     track: TrackInfo,
     start_position: f64,
+    local_url: Option<String>,
 ) -> Result<()> {
-    load_track_with_play(player, settings, http, track, start_position, true)
+    load_track_with_play(
+        player,
+        settings,
+        http,
+        track,
+        start_position,
+        true,
+        local_url,
+    )
 }
 
 pub fn load_track_with_play(
@@ -23,19 +32,28 @@ pub fn load_track_with_play(
     mut track: TrackInfo,
     start_position: f64,
     play: bool,
+    local_url: Option<String>,
 ) -> Result<()> {
-    let client = server::build(settings, http.clone())?;
-    let url = client.stream_url(&track.id);
+    let client = server::build(settings, http.clone()).ok();
+    let url = match local_url {
+        Some(url) => url,
+        None => client
+            .as_ref()
+            .map(|client| client.stream_url(&track.id))
+            .ok_or(HushError::NotConfigured)?,
+    };
     if url.is_empty() {
         return Err(HushError::Playback(
             "Could not build a stream URL for this track.".into(),
         ));
     }
 
-    if let Some(cover) = track.cover_art.clone() {
-        track.cover_url = Some(client.cover_url(&cover, 600));
+    if let Some(client) = client.as_ref() {
+        if let Some(cover) = track.cover_art.clone() {
+            track.cover_url = Some(client.cover_url(&cover, 600));
+        }
+        track.server = Some(settings.display_server_name());
     }
-    track.server = Some(settings.display_server_name());
 
     player.send(Command::Load {
         url,
@@ -54,17 +72,26 @@ pub fn preload_track(
     settings: &Settings,
     http: &reqwest::Client,
     mut track: TrackInfo,
+    local_url: Option<String>,
 ) -> Result<()> {
-    let client = server::build(settings, http.clone())?;
-    let url = client.stream_url(&track.id);
+    let client = server::build(settings, http.clone()).ok();
+    let url = match local_url {
+        Some(url) => url,
+        None => match client.as_ref() {
+            Some(client) => client.stream_url(&track.id),
+            None => return Ok(()),
+        },
+    };
     if url.is_empty() {
         return Ok(());
     }
 
-    if let Some(cover) = track.cover_art.clone() {
-        track.cover_url = Some(client.cover_url(&cover, 600));
+    if let Some(client) = client.as_ref() {
+        if let Some(cover) = track.cover_art.clone() {
+            track.cover_url = Some(client.cover_url(&cover, 600));
+        }
+        track.server = Some(settings.display_server_name());
     }
-    track.server = Some(settings.display_server_name());
 
     player.send(Command::Preload { url, track });
     Ok(())

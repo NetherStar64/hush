@@ -1,6 +1,7 @@
 import {
   ChevronLeft,
   Disc3,
+  Download,
   FileText,
   ListPlus,
   Play,
@@ -15,6 +16,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api } from "../../lib/ipc";
+import { songToTrack } from "../../lib/track";
 import type { Playlist, Song } from "../../lib/types";
 import { usePresence } from "../../lib/usePresence";
 import {
@@ -22,6 +24,7 @@ import {
   type ContextMenuPlaylistContext,
 } from "../../store/contextMenu";
 import { useLibrary } from "../../store/library";
+import { useOffline } from "../../store/offline";
 import { usePlayer } from "../../store/player";
 import { useSession } from "../../store/session";
 import { useToast } from "../../store/toast";
@@ -62,6 +65,9 @@ export function SongContextMenu() {
       : false,
   );
   const toggleStar = useLibrary((state) => state.toggleStar);
+  const offlineTracks = useOffline((state) => state.tracks);
+  const downloadOffline = useOffline((state) => state.download);
+  const removeOffline = useOffline((state) => state.remove);
 
   const [view, setView] = useState<"main" | "playlists">("main");
   const [playlists, setPlaylists] = useState<Playlist[] | null>(null);
@@ -166,6 +172,7 @@ export function SongContextMenu() {
 
   const song = shownMenu.song;
   const playlist = shownMenu.playlist;
+  const isDownloaded = offlineTracks.some((track) => track.id === song.id);
   const left = Math.max(8, Math.min(x, window.innerWidth - 250));
   const top = Math.max(8, Math.min(y, window.innerHeight - 430));
 
@@ -242,6 +249,18 @@ export function SongContextMenu() {
             >
               <Plus size={15} />
               {isJamGuest ? "Add to Jam queue" : "Add to queue"}
+            </button>
+            <button
+              type="button"
+              className={ui.menuItem}
+              onClick={() => {
+                if (isDownloaded) void removeOffline(song.id);
+                else void downloadOffline(songToTrack(song));
+                close();
+              }}
+            >
+              {isDownloaded ? <Trash2 size={15} /> : <Download size={15} />}
+              {isDownloaded ? "Remove download" : "Download for offline"}
             </button>
             <button
               type="button"

@@ -157,6 +157,141 @@ impl Default for Settings {
     }
 }
 
+/// Settings safe to expose to the WebView. Credentials stay in the Rust
+/// process and are only reported as presence flags.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PublicSettings {
+    pub server_url: String,
+    pub username: String,
+    pub salt: String,
+    pub server_name: String,
+
+    pub replaygain: ReplayGainMode,
+    pub replaygain_preamp: f64,
+    pub volume: f64,
+    pub muted: bool,
+    pub resume_playback: bool,
+    pub transition_mode: TransitionMode,
+    pub fade_seconds: u32,
+    pub audio_device: Option<String>,
+
+    pub discord_enabled: bool,
+    pub discord_client_id: String,
+    pub discord_details: String,
+    pub discord_state: String,
+    pub discord_large_image: String,
+    pub discord_timestamps: bool,
+    pub discord_use_cover: bool,
+
+    pub timeline_style: TimelineStyle,
+    pub artist_images: ArtistImageMode,
+    pub auto_update: bool,
+
+    pub session_name: String,
+    pub session_relay_url: String,
+
+    pub window_width: Option<u32>,
+    pub window_height: Option<u32>,
+    pub window_maximized: bool,
+
+    pub has_password: bool,
+    pub has_token: bool,
+}
+
+impl PublicSettings {
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self {
+            server_url: settings.server_url.clone(),
+            username: settings.username.clone(),
+            salt: settings.salt.clone(),
+            server_name: settings.server_name.clone(),
+            replaygain: settings.replaygain,
+            replaygain_preamp: settings.replaygain_preamp,
+            volume: settings.volume,
+            muted: settings.muted,
+            resume_playback: settings.resume_playback,
+            transition_mode: settings.transition_mode,
+            fade_seconds: settings.fade_seconds,
+            audio_device: settings.audio_device.clone(),
+            discord_enabled: settings.discord_enabled,
+            discord_client_id: settings.discord_client_id.clone(),
+            discord_details: settings.discord_details.clone(),
+            discord_state: settings.discord_state.clone(),
+            discord_large_image: settings.discord_large_image.clone(),
+            discord_timestamps: settings.discord_timestamps,
+            discord_use_cover: settings.discord_use_cover,
+            timeline_style: settings.timeline_style,
+            artist_images: settings.artist_images,
+            auto_update: settings.auto_update,
+            session_name: settings.session_name.clone(),
+            session_relay_url: settings.session_relay_url.clone(),
+            window_width: settings.window_width,
+            window_height: settings.window_height,
+            window_maximized: settings.window_maximized,
+            has_password: settings.has_password(),
+            has_token: settings.has_token(),
+        }
+    }
+
+    /// Copy the public fields onto an internal settings value. Credentials are
+    /// left untouched; `SettingsUpdate` applies those separately.
+    pub fn apply_to(&self, settings: &mut Settings) {
+        settings.server_url = self.server_url.clone();
+        settings.username = self.username.clone();
+        settings.salt = self.salt.clone();
+        settings.server_name = self.server_name.clone();
+        settings.replaygain = self.replaygain;
+        settings.replaygain_preamp = self.replaygain_preamp;
+        settings.volume = self.volume;
+        settings.muted = self.muted;
+        settings.resume_playback = self.resume_playback;
+        settings.transition_mode = self.transition_mode;
+        settings.fade_seconds = self.fade_seconds;
+        settings.audio_device = self.audio_device.clone();
+        settings.discord_enabled = self.discord_enabled;
+        settings.discord_client_id = self.discord_client_id.clone();
+        settings.discord_details = self.discord_details.clone();
+        settings.discord_state = self.discord_state.clone();
+        settings.discord_large_image = self.discord_large_image.clone();
+        settings.discord_timestamps = self.discord_timestamps;
+        settings.discord_use_cover = self.discord_use_cover;
+        settings.timeline_style = self.timeline_style;
+        settings.artist_images = self.artist_images;
+        settings.auto_update = self.auto_update;
+        settings.session_name = self.session_name.clone();
+        settings.session_relay_url = self.session_relay_url.clone();
+        settings.window_width = self.window_width;
+        settings.window_height = self.window_height;
+        settings.window_maximized = self.window_maximized;
+    }
+}
+
+/// Settings update from the frontend. `password` and `token` are optional so
+/// an untouched field keeps the credential already stored in the keyring.
+/// Sending an empty string clears that credential.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SettingsUpdate {
+    #[serde(flatten)]
+    pub settings: PublicSettings,
+    pub password: Option<String>,
+    pub token: Option<String>,
+}
+
+impl SettingsUpdate {
+    pub fn into_settings(self, mut current: Settings) -> Settings {
+        self.settings.apply_to(&mut current);
+        if let Some(password) = self.password {
+            current.password = password;
+        }
+        if let Some(token) = self.token {
+            current.token = token;
+        }
+        current
+    }
+}
+
 impl Settings {
     pub fn has_token(&self) -> bool {
         !self.token.trim().is_empty() && !self.salt.trim().is_empty()
@@ -201,7 +336,14 @@ pub struct ConfigStore {
 
 impl ConfigStore {
     pub fn load(config_dir: PathBuf) -> Self {
-        Self::load_with_secrets(config_dir, Arc::new(KeyringSecretStore::default()))
+        let fallback = Arc::new(crate::secrets::FileSecretStore::new(
+            config_dir.join("secrets.json"),
+        ));
+        let secrets = Arc::new(crate::secrets::FallbackSecretStore::new(
+            KeyringSecretStore::default(),
+            fallback,
+        ));
+        Self::load_with_secrets(config_dir, secrets)
     }
 
     pub fn load_with_secrets(config_dir: PathBuf, secrets: Arc<dyn SecretStore>) -> Self {
@@ -536,5 +678,39 @@ mod tests {
         assert!(!store.path().exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn public_settings_never_serialize_credentials() {
+        let settings = Settings {
+            password: "secret-password".into(),
+            token: "secret-token".into(),
+            salt: "salt".into(),
+            ..Settings::default()
+        };
+        let public = PublicSettings::from_settings(&settings);
+        let raw = serde_json::to_string(&public).unwrap();
+        assert!(!raw.contains("secret-password"));
+        assert!(!raw.contains("secret-token"));
+        assert!(!raw.contains("\"password\""));
+        assert!(!raw.contains("\"token\""));
+        assert!(public.has_password);
+        assert!(public.has_token);
+    }
+
+    #[test]
+    fn settings_update_keeps_omitted_credentials() {
+        let current = Settings {
+            password: "old-password".into(),
+            token: "old-token".into(),
+            ..Settings::default()
+        };
+        let update: SettingsUpdate =
+            serde_json::from_str(r#"{"serverUrl":"https://music.example.com","username":"alice"}"#)
+                .unwrap();
+        let next = update.into_settings(current);
+        assert_eq!(next.password, "old-password");
+        assert_eq!(next.token, "old-token");
+        assert_eq!(next.server_url, "https://music.example.com");
+        assert_eq!(next.username, "alice");
     }
 }

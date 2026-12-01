@@ -44,6 +44,9 @@ jobs:
 
       - run: npm ci
 
+      - name: Frontend tests
+        run: npm test
+
       - name: Frontend build
         run: npm run build
 
@@ -55,3 +58,12 @@ jobs:
 
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Relay formatting
+        run: cargo fmt --manifest-path hush-sync/Cargo.toml --all -- --check
+
+      - name: Relay clippy
+        run: cargo clippy --manifest-path hush-sync/Cargo.toml --all-targets -- -D warnings
+
+      - name: Relay tests
+        run: cargo test --manifest-path hush-sync/Cargo.toml

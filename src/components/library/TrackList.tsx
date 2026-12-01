@@ -1,4 +1,4 @@
-import { Heart, MoreHorizontal, Play } from "lucide-react";
+import { Download, Heart, MoreHorizontal, Play } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -14,6 +14,7 @@ import { getSpectrumBands, SPECTRUM_BANDS } from "../../lib/spectrum";
 import type { Song } from "../../lib/types";
 import { useContextMenu } from "../../store/contextMenu";
 import { useLibrary } from "../../store/library";
+import { useOffline } from "../../store/offline";
 import { usePlayer } from "../../store/player";
 import styles from "../../styles/library.module.css";
 import { Artwork } from "../ui/Artwork";
@@ -155,6 +156,9 @@ const TrackRow = memo(function TrackRow({
     state.isStarred("song", song.id, song.starred),
   );
   const toggleStar = useLibrary((state) => state.toggleStar);
+  const offline = useOffline((state) =>
+    state.tracks.some((track) => track.id === song.id),
+  );
 
   return (
     <div
@@ -233,6 +237,13 @@ const TrackRow = memo(function TrackRow({
             </span>
           )}
           {isExplicit(song) ? <ExplicitBadge /> : null}
+          {offline ? (
+            <Download
+              size={13}
+              className={styles.offlineBadge}
+              aria-label="Downloaded for offline"
+            />
+          ) : null}
         </div>
         {song.artist ? (
           <div className={styles.sub} title={song.artist}>

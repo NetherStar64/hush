@@ -1,0 +1,280 @@
+//! Offline track downloads.
+//!
+//! Files are stored in the app data directory and indexed in `index.json`.
+//! The player prefers a downloaded file over the server stream when one exists.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{HushError, Result};
+use crate::player::TrackInfo;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineTrack {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub cover_art: Option<String>,
+    #[serde(default)]
+    pub duration: Option<f64>,
+    #[serde(default)]
+    pub format: Option<String>,
+    pub bytes: u64,
+    pub downloaded_at: u64,
+    /// File name inside the offline directory. Internal bookkeeping.
+    #[serde(default)]
+    pub file: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineInfo {
+    pub count: u64,
+    pub bytes: u64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct OfflineIndex {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    tracks: HashMap<String, OfflineTrack>,
+}
+
+/// Disk-backed offline download index. Cheap to clone.
+#[derive(Clone)]
+pub struct OfflineStore {
+    dir: PathBuf,
+    tracks: Arc<Mutex<HashMap<String, OfflineTrack>>>,
+}
+
+impl OfflineStore {
+    pub fn new(dir: PathBuf) -> Self {
+        let _ = std::fs::create_dir_all(&dir);
+        let mut tracks = std::fs::read_to_string(dir.join("index.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<OfflineIndex>(&raw).ok())
+            .map(|index| index.tracks)
+            .unwrap_or_default();
+        // Drop entries whose file disappeared outside hush.
+        tracks.retain(|_, track| dir.join(&track.file).is_file());
+        Self {
+            dir,
+            tracks: Arc::new(Mutex::new(tracks)),
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<OfflineTrack> {
+        self.tracks
+            .lock()
+            .ok()
+            .and_then(|tracks| tracks.get(id).cloned())
+    }
+
+    pub fn list(&self) -> Vec<OfflineTrack> {
+        let mut tracks: Vec<_> = self
+            .tracks
+            .lock()
+            .map(|tracks| tracks.values().cloned().collect())
+            .unwrap_or_default();
+        tracks.sort_by_key(|track| std::cmp::Reverse(track.downloaded_at));
+        tracks
+    }
+
+    pub fn info(&self) -> OfflineInfo {
+        let tracks = match self.tracks.lock() {
+            Ok(tracks) => tracks,
+            Err(_) => return OfflineInfo::default(),
+        };
+        OfflineInfo {
+            count: tracks.len() as u64,
+            bytes: tracks.values().map(|track| track.bytes).sum(),
+        }
+    }
+
+    pub fn local_path(&self, id: &str) -> Option<PathBuf> {
+        let file = self.get(id)?.file;
+        let path = self.dir.join(file);
+        path.is_file().then_some(path)
+    }
+
+    pub fn local_url(&self, id: &str) -> Option<String> {
+        let path = self.local_path(id)?;
+        url::Url::from_file_path(path)
+            .ok()
+            .map(|url| url.to_string())
+    }
+
+    /// Paths used while streaming a download. The caller renames `tmp` to
+    /// `final_path` and then calls `commit`.
+    pub fn target_paths(&self, id: &str, extension: &str) -> (PathBuf, PathBuf, String) {
+        let file = format!("{}.{}", file_stem(id), sanitize_extension(extension));
+        (
+            self.dir.join(format!("{file}.part")),
+            self.dir.join(&file),
+            file,
+        )
+    }
+
+    pub fn commit(&self, track: &TrackInfo, file: String, bytes: u64) -> Result<OfflineTrack> {
+        let mut tracks = self
+            .tracks
+            .lock()
+            .map_err(|_| HushError::Other("Offline download store lock poisoned.".into()))?;
+
+        if let Some(previous) = tracks.get(&track.id) {
+            if previous.file != file {
+                let _ = std::fs::remove_file(self.dir.join(&previous.file));
+            }
+        }
+
+        let entry = OfflineTrack {
+            id: track.id.clone(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            cover_art: track.cover_art.clone(),
+            duration: track.duration.map(|value| value as f64),
+            format: track.format.clone(),
+            bytes,
+            downloaded_at: now_secs(),
+            file,
+        };
+        tracks.insert(entry.id.clone(), entry.clone());
+        self.write_index(&tracks)?;
+        Ok(entry)
+    }
+
+    pub fn remove(&self, id: &str) -> Result<()> {
+        let mut tracks = self
+            .tracks
+            .lock()
+            .map_err(|_| HushError::Other("Offline download store lock poisoned.".into()))?;
+        if let Some(track) = tracks.remove(id) {
+            let _ = std::fs::remove_file(self.dir.join(&track.file));
+            self.write_index(&tracks)?;
+        }
+        Ok(())
+    }
+
+    pub fn clear(&self) -> Result<OfflineInfo> {
+        let before = self.info();
+        let mut tracks = self
+            .tracks
+            .lock()
+            .map_err(|_| HushError::Other("Offline download store lock poisoned.".into()))?;
+        if let Ok(entries) = std::fs::read_dir(&self.dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file()
+                    && path
+                        .file_name()
+                        .map(|name| name != "index.json")
+                        .unwrap_or(false)
+                {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+        tracks.clear();
+        self.write_index(&tracks)?;
+        Ok(before)
+    }
+
+    fn write_index(&self, tracks: &HashMap<String, OfflineTrack>) -> Result<()> {
+        let index = OfflineIndex {
+            version: 1,
+            tracks: tracks.clone(),
+        };
+        let json = serde_json::to_string_pretty(&index)?;
+        let tmp = self.dir.join("index.json.tmp");
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(&tmp, self.dir.join("index.json"))?;
+        Ok(())
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn file_stem(id: &str) -> String {
+    let mut out = String::with_capacity(id.len() * 2);
+    for byte in id.as_bytes() {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn sanitize_extension(extension: &str) -> String {
+    let cleaned: String = extension
+        .trim()
+        .trim_start_matches('.')
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .take(8)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if cleaned.is_empty() {
+        "audio".to_string()
+    } else {
+        cleaned
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("hush-offline-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn track(id: &str) -> TrackInfo {
+        TrackInfo {
+            id: id.to_string(),
+            title: "Song".into(),
+            ..TrackInfo::default()
+        }
+    }
+
+    #[test]
+    fn stores_and_removes_downloads() {
+        let dir = temp_dir("roundtrip");
+        let store = OfflineStore::new(dir.clone());
+        let (tmp, target, file) = store.target_paths("a/b", "flac");
+        std::fs::write(&tmp, b"audio").unwrap();
+        std::fs::rename(&tmp, &target).unwrap();
+        let entry = store.commit(&track("a/b"), file, 5).unwrap();
+        assert_eq!(entry.bytes, 5);
+        assert!(store.local_path("a/b").is_some());
+        assert_eq!(store.info().count, 1);
+        store.remove("a/b").unwrap();
+        assert!(store.local_path("a/b").is_none());
+        assert_eq!(store.info().count, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitizes_extensions() {
+        assert_eq!(sanitize_extension(".MP3"), "mp3");
+        assert_eq!(sanitize_extension("../../x"), "x");
+        assert_eq!(sanitize_extension(""), "audio");
+    }
+}

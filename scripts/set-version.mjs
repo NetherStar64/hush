@@ -17,6 +17,7 @@ function updateJson(path) {
 }
 
 updateJson("package.json");
+updateJson("package-lock.json");
 updateJson("src-tauri/tauri.conf.json");
 
 const cargoPath = "src-tauri/Cargo.toml";
@@ -32,6 +33,31 @@ const lock = readFileSync(lockPath, "utf8").replace(
   `$1${version}$2`,
 );
 writeFileSync(lockPath, lock);
+
+// Keep the self-hosted relay in sync with the app release.
+for (const relayPath of [
+  "hush-sync/Cargo.toml",
+  "hush-sync/protocol/Cargo.toml",
+]) {
+  const relay = readFileSync(relayPath, "utf8").replace(
+    /^version = "[^"]*"/m,
+    `version = "${version}"`,
+  );
+  writeFileSync(relayPath, relay);
+}
+
+for (const lockPath of ["hush-sync/Cargo.lock"]) {
+  let lock = readFileSync(lockPath, "utf8");
+  for (const name of ["hush-sync", "hush-session-protocol"]) {
+    lock = lock.replace(
+      new RegExp(
+        `(\\[\\[package\\]\\]\\r?\\nname = "${name}"\\r?\\nversion = ")[^"]*(")`,
+      ),
+      `$1${version}$2`,
+    );
+  }
+  writeFileSync(lockPath, lock);
+}
 
 // Keep the Arch PKGBUILD in sync (and reset pkgrel for a new upstream
 // version, as pacman packaging conventions require).
