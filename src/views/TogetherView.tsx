@@ -23,7 +23,7 @@ import { Switch } from "../components/ui/Switch";
 import { formatTime } from "../lib/format";
 import { api } from "../lib/ipc";
 import type {
-  PublicRoom,
+  PublicListener,
   SessionMember,
   SessionSnapshot,
   SyncStatus,
@@ -123,79 +123,110 @@ function SetupPanel({
   relay,
   code,
   setCode,
-  rooms,
-  loadingRooms,
-  onRefreshRooms,
-  onJoinCode,
+  listeners,
+  loadingListeners,
+  onRefreshListeners,
+  onJoinListener,
   onJoin,
   onCreate,
+  privateSession,
+  onTogglePrivateSession,
+  presenceConnected,
   loading,
 }: {
   settingsName: string;
   relay: string;
   code: string;
   setCode: (code: string) => void;
-  rooms: PublicRoom[];
-  loadingRooms: boolean;
-  onRefreshRooms: () => void;
-  onJoinCode: (code: string) => void;
+  listeners: PublicListener[];
+  loadingListeners: boolean;
+  onRefreshListeners: () => void;
+  onJoinListener: (listener: PublicListener) => void;
   onJoin: () => void;
   onCreate: (isPrivate: boolean) => void;
+  privateSession: boolean;
+  onTogglePrivateSession: (value: boolean) => void;
+  presenceConnected: boolean;
   loading: boolean;
 }) {
-  const [createPrivate, setCreatePrivate] = useState(false);
+  const [createPrivate, setCreatePrivate] = useState(privateSession);
 
   return (
     <div className={styles.setupWrap}>
       <section className={styles.lobbyCard}>
         <div className={styles.lobbyHead}>
           <div>
-            <div className={styles.cardTitle}>Listening now on this server</div>
+            <div className={styles.cardTitle}>On this server</div>
             <p className={styles.cardText}>
-              Jump straight into a friend&apos;s session — no code required.
+              Everyone listening on your server is joinable unless they turn on
+              a private session — no room setup required.
             </p>
           </div>
           <button
             type="button"
             className={`${ui.button} ${ui.ghost}`}
-            onClick={onRefreshRooms}
-            disabled={loadingRooms}
-            title="Refresh active sessions"
+            onClick={onRefreshListeners}
+            disabled={loadingListeners}
+            title="Refresh listeners on this server"
           >
             <RefreshCw size={14} />
             Refresh
           </button>
         </div>
-        {rooms.length > 0 ? (
+
+        <div className={styles.settingRow}>
+          <div className={styles.settingText}>
+            <div className={styles.settingTitle}>Private session</div>
+            <div className={styles.settingSub}>
+              {privateSession
+                ? "You are hidden — others on this server cannot see or join you."
+                : presenceConnected
+                  ? "Visible to others on this server — friends can join your playback."
+                  : "Connecting to relay so friends on this server can see and join you."}
+            </div>
+          </div>
+          <Switch
+            checked={privateSession}
+            onChange={onTogglePrivateSession}
+            label="Private session"
+          />
+        </div>
+
+        {listeners.length > 0 ? (
           <div className={styles.lobbyList}>
-            {rooms.map((room) => (
-              <div key={room.code} className={styles.lobbyRow}>
+            {listeners.map((listener) => (
+              <div key={listener.id} className={styles.lobbyRow}>
                 <div className={styles.avatar}>
-                  {room.hostName.trim().charAt(0).toUpperCase() || "?"}
+                  {listener.name.trim().charAt(0).toUpperCase() || "?"}
                 </div>
                 <div className={styles.lobbyInfo}>
                   <div className={styles.lobbyHost}>
-                    <span>{room.hostName}</span>
-                    <span className={styles.lobbyMeta}>
-                      {room.memberCount}{" "}
-                      {room.memberCount === 1 ? "listener" : "listeners"}
-                    </span>
+                    <span>{listener.name}</span>
+                    {listener.memberCount > 1 ? (
+                      <span className={styles.lobbyMeta}>
+                        {listener.memberCount} listeners
+                      </span>
+                    ) : null}
                   </div>
                   <div className={styles.lobbyTrack}>
-                    {room.track
-                      ? `${room.track.title}${room.track.artist ? ` · ${room.track.artist}` : ""}`
-                      : "Waiting to play…"}
+                    {listener.track
+                      ? `${listener.track.title}${listener.track.artist ? ` · ${listener.track.artist}` : ""}`
+                      : "Online · not playing yet"}
                   </div>
                 </div>
                 <span
-                  className={`${styles.stateBadge} ${room.playing ? styles.statePlaying : ""}`}
+                  className={`${styles.stateBadge} ${listener.playing ? styles.statePlaying : ""}`}
                 >
-                  {room.playing ? "Playing" : "Paused"}
+                  {listener.playing
+                    ? "Playing"
+                    : listener.track
+                      ? "Paused"
+                      : "Idle"}
                 </span>
                 <button
                   type="button"
                   className={`${ui.button} ${ui.primary}`}
-                  onClick={() => onJoinCode(room.code)}
+                  onClick={() => onJoinListener(listener)}
                   disabled={loading}
                 >
                   <LogIn size={14} />
@@ -206,9 +237,9 @@ function SetupPanel({
           </div>
         ) : (
           <div className={styles.lobbyEmpty}>
-            {loadingRooms
-              ? "Checking active sessions…"
-              : "No active sessions on this relay right now. Start one below!"}
+            {loadingListeners
+              ? "Checking who's listening on this server…"
+              : "No one else is online on this server right now."}
           </div>
         )}
       </section>
@@ -433,7 +464,7 @@ function ActiveSession({
                     Allow guest emoji reactions
                   </div>
                   <div className={styles.jamSettingHint}>
-                    Rate-limited on the relay to prevent spam.
+                    Send live emoji reactions to the room.
                   </div>
                 </div>
                 <Switch
@@ -540,12 +571,15 @@ function ActiveSession({
 
 export function TogetherView() {
   const settings = useSettings((state) => state.settings);
+  const saveSettings = useSettings((state) => state.save);
   const session = useSession((state) => state.snapshot);
   const loading = useSession((state) => state.loading);
   const storeError = useSession((state) => state.error);
   const create = useSession((state) => state.create);
   const join = useSession((state) => state.join);
+  const joinUser = useSession((state) => state.joinUser);
   const leave = useSession((state) => state.leave);
+  const setPrivate = useSession((state) => state.setPrivate);
 
   const playerTrack = usePlayer((state) => state.track);
   const position = usePlayer((state) => state.position);
@@ -555,30 +589,32 @@ export function TogetherView() {
   const invite = (searchParams.get("code") ?? "").trim().toUpperCase();
   const [code, setCode] = useState("");
   const [copied, setCopied] = useState(false);
-  const [rooms, setRooms] = useState<PublicRoom[]>([]);
-  const [loadingRooms, setLoadingRooms] = useState(false);
+  const [listeners, setListeners] = useState<PublicListener[]>([]);
+  const [loadingListeners, setLoadingListeners] = useState(false);
   const autoJoined = useRef(false);
 
-  const refreshRooms = useCallback(async () => {
-    setLoadingRooms(true);
+  const selfId = session?.selfId ?? null;
+
+  const refreshListeners = useCallback(async () => {
+    setLoadingListeners(true);
     try {
-      const list = await api.sessionListRooms();
-      setRooms(list);
+      const list = await api.sessionListListeners();
+      setListeners(selfId ? list.filter((item) => item.id !== selfId) : list);
     } catch {
-      setRooms([]);
+      setListeners([]);
     } finally {
-      setLoadingRooms(false);
+      setLoadingListeners(false);
     }
-  }, []);
+  }, [selfId]);
 
   useEffect(() => {
     if (session?.role && session.role !== "none") return;
-    void refreshRooms();
+    void refreshListeners();
     const timer = window.setInterval(() => {
-      void refreshRooms();
-    }, 8000);
+      void refreshListeners();
+    }, 5000);
     return () => window.clearInterval(timer);
-  }, [session?.role, refreshRooms]);
+  }, [session?.role, refreshListeners]);
 
   useEffect(() => {
     if (invite.length === 6) setCode(invite);
@@ -649,12 +685,24 @@ export function TogetherView() {
             relay={relay}
             code={code}
             setCode={setCode}
-            rooms={rooms}
-            loadingRooms={loadingRooms}
-            onRefreshRooms={() => void refreshRooms()}
-            onJoinCode={(targetCode) => void join(targetCode)}
+            listeners={listeners}
+            loadingListeners={loadingListeners}
+            onRefreshListeners={() => void refreshListeners()}
+            onJoinListener={(listener) => {
+              if (listener.roomCode) {
+                void join(listener.roomCode);
+              } else {
+                void joinUser(listener.id);
+              }
+            }}
             onJoin={() => void join(code)}
             onCreate={(isPrivate) => void create(isPrivate)}
+            privateSession={Boolean(settings.sessionPrivate)}
+            onTogglePrivateSession={(value) => {
+              void setPrivate(value);
+              void saveSettings({ ...settings, sessionPrivate: value });
+            }}
+            presenceConnected={Boolean(session.connected)}
             loading={loading}
           />
         )

@@ -233,6 +233,7 @@ export interface Settings {
   autoUpdate: boolean;
   sessionName: string;
   sessionRelayUrl: string;
+  sessionPrivate: boolean;
   windowWidth?: number | null;
   windowHeight?: number | null;
   windowMaximized?: boolean;
@@ -374,8 +375,18 @@ export interface PublicRoom {
   playing: boolean;
 }
 
+export interface PublicListener {
+  id: string;
+  name: string;
+  track?: SessionTrack | null;
+  playing: boolean;
+  roomCode?: string | null;
+  memberCount: number;
+}
+
 export interface SessionSnapshot {
   role: SessionRole;
+  selfId?: string | null;
   code?: string | null;
   name: string;
   relayUrl: string;
