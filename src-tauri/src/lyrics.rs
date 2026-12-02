@@ -120,6 +120,11 @@ impl LyricsStore {
         crate::ttml::parse(&xml)
     }
 
+    pub fn get_ttml_raw(&self, track_id: &str) -> Option<String> {
+        let path = self.ttml_path_for(track_id);
+        std::fs::read_to_string(&path).ok()
+    }
+
     pub fn save_ttml(&self, track_id: &str, xml: &str) -> Result<Lyrics> {
         let parsed = crate::ttml::parse(xml)
             .ok_or_else(|| HushError::Other("Could not parse TTML lyrics file.".into()))?;

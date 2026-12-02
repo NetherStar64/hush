@@ -406,6 +406,40 @@ pub async fn import_ttml_lyrics(
 }
 
 #[tauri::command]
+pub async fn save_local_ttml_lyrics(
+    state: State<'_, AppState>,
+    track_id: String,
+    lines: Vec<crate::server::types::LyricLine>,
+    meta: crate::lyrics::LrcMeta,
+) -> Result<Lyrics> {
+    let lyrics = state.lyrics.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<Lyrics> {
+        let xml = crate::ttml::serialize(&lines, meta.title.as_deref(), meta.artist.as_deref());
+        lyrics.save_ttml(&track_id, &xml)
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn export_ttml_file(
+    state: State<'_, AppState>,
+    track_id: String,
+    path: String,
+) -> Result<()> {
+    let lyrics = state.lyrics.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        let xml = lyrics
+            .get_ttml_raw(&track_id)
+            .ok_or_else(|| HushError::Other("No local TTML lyrics saved for this track.".into()))?;
+        std::fs::write(&path, xml)?;
+        Ok(())
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))?
+}
+
+#[tauri::command]
 pub async fn player_position_now(state: State<'_, AppState>) -> Result<f64> {
     let player = state.player.clone();
     tauri::async_runtime::spawn_blocking(move || player.position_now())
@@ -530,6 +564,182 @@ pub fn get_cover_art_url(
         return Err(HushError::NotConfigured);
     }
     Ok(crate::playback::cover_proxy_url(&id, size.unwrap_or(600)))
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorWaveform {
+    pub hop_ms: u32,
+    pub peaks: Vec<f32>,
+}
+
+static EDITOR_WAVEFORM_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, EditorWaveform>>,
+> = std::sync::OnceLock::new();
+
+fn decode_editor_waveform(uri: &str) -> Result<EditorWaveform> {
+    use gstreamer as gst;
+    use gstreamer::prelude::*;
+
+    gst::init().map_err(|err| HushError::Other(format!("GStreamer init failed: {err}")))?;
+
+    const RATE: i32 = 8_000;
+    const HOP_MS: u32 = 20; // 50 peaks/sec for syllable-level alignment
+    const HOP_SAMPLES: usize = (RATE as usize * HOP_MS as usize) / 1000;
+
+    let source = gst::ElementFactory::make("uridecodebin")
+        .property("uri", uri)
+        .build()
+        .map_err(|e| HushError::Other(e.to_string()))?;
+    let convert = gst::ElementFactory::make("audioconvert")
+        .build()
+        .map_err(|e| HushError::Other(e.to_string()))?;
+    let resample = gst::ElementFactory::make("audioresample")
+        .build()
+        .map_err(|e| HushError::Other(e.to_string()))?;
+    let caps = gst::Caps::builder("audio/x-raw")
+        .field("format", "S16LE")
+        .field("channels", 1i32)
+        .field("rate", RATE)
+        .build();
+    let filter = gst::ElementFactory::make("capsfilter")
+        .property("caps", caps)
+        .build()
+        .map_err(|e| HushError::Other(e.to_string()))?;
+    let sink = gst::ElementFactory::make("fakesink")
+        .property("sync", false)
+        .property("async", false)
+        .build()
+        .map_err(|e| HushError::Other(e.to_string()))?;
+
+    let pipeline = gst::Pipeline::new();
+    for el in [&source, &convert, &resample, &filter, &sink] {
+        pipeline
+            .add(el)
+            .map_err(|e| HushError::Other(e.to_string()))?;
+    }
+    gst::Element::link_many([&convert, &resample, &filter, &sink])
+        .map_err(|e| HushError::Other(e.to_string()))?;
+
+    let conv_pad = convert.clone();
+    source.connect_pad_added(move |_src, pad| {
+        let is_audio = pad
+            .current_caps()
+            .or_else(|| Some(pad.query_caps(None)))
+            .and_then(|c| c.structure(0).map(|s| s.name().starts_with("audio/")))
+            .unwrap_or(false);
+        if !is_audio {
+            return;
+        }
+        if let Some(sink_pad) = conv_pad.static_pad("sink") {
+            if !sink_pad.is_linked() {
+                let _ = pad.link(&sink_pad);
+            }
+        }
+    });
+
+    let acc: std::sync::Arc<std::sync::Mutex<(Vec<f32>, f32, usize)>> =
+        std::sync::Arc::new(std::sync::Mutex::new((Vec::with_capacity(12_000), 0.0, 0)));
+    let acc_probe = acc.clone();
+
+    let src_pad = filter
+        .static_pad("src")
+        .ok_or_else(|| HushError::Other("capsfilter has no src pad".into()))?;
+    src_pad.add_probe(gst::PadProbeType::BUFFER, move |_pad, info| {
+        if let Some(buffer) = info.buffer() {
+            if let Ok(map) = buffer.map_readable() {
+                if let Ok(mut guard) = acc_probe.lock() {
+                    let (ref mut peaks, ref mut cur_max, ref mut count) = *guard;
+                    if peaks.len() < 45_000 {
+                        for &chunk in map.as_slice().as_chunks::<2>().0 {
+                            let sample = (i16::from_le_bytes(chunk) as f32 / 32768.0).abs();
+                            if sample > *cur_max {
+                                *cur_max = sample;
+                            }
+                            *count += 1;
+                            if *count >= HOP_SAMPLES {
+                                peaks.push(*cur_max);
+                                *cur_max = 0.0;
+                                *count = 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        gst::PadProbeReturn::Ok
+    });
+
+    pipeline
+        .set_state(gst::State::Playing)
+        .map_err(|e| HushError::Other(e.to_string()))?;
+    let bus = pipeline
+        .bus()
+        .ok_or_else(|| HushError::Other("pipeline has no bus".into()))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+
+    let outcome = loop {
+        if std::time::Instant::now() > deadline {
+            break Err(HushError::Other("Editor waveform decode timed out.".into()));
+        }
+        if let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(100)) {
+            match msg.view() {
+                gst::MessageView::Eos(_) => break Ok(()),
+                gst::MessageView::Error(err) => {
+                    break Err(HushError::Other(err.error().to_string()));
+                }
+                _ => {}
+            }
+        }
+    };
+    let _ = pipeline.set_state(gst::State::Null);
+    outcome?;
+
+    let mut peaks = acc
+        .lock()
+        .map(|g| g.0.clone())
+        .map_err(|_| HushError::Other("waveform lock poisoned".into()))?;
+    let max_peak = peaks.iter().copied().fold(0.0f32, f32::max);
+    if max_peak > 1e-5 {
+        for p in &mut peaks {
+            *p = (*p / max_peak).clamp(0.0, 1.0);
+        }
+    }
+    Ok(EditorWaveform {
+        hop_ms: HOP_MS,
+        peaks,
+    })
+}
+
+#[tauri::command]
+pub async fn get_editor_waveform(state: State<'_, AppState>, id: String) -> Result<EditorWaveform> {
+    let cache = EDITOR_WAVEFORM_CACHE.get_or_init(|| std::sync::Mutex::new(Default::default()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&id) {
+            return Ok(hit.clone());
+        }
+    }
+    let url = if let Some(local) = state.offline.local_url(&id) {
+        local
+    } else {
+        build_server(&state)?.stream_url(&id)
+    };
+    if url.is_empty() {
+        return Err(HushError::Playback(
+            "Could not resolve stream URL for waveform.".into(),
+        ));
+    }
+    let id_key = id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || decode_editor_waveform(&url))
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))??;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 12 {
+            guard.clear();
+        }
+        guard.insert(id_key, result.clone());
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -735,11 +945,13 @@ pub fn player_load(
 
 #[tauri::command]
 pub fn player_play(state: State<'_, AppState>) {
+    state.session.set_local_paused(false);
     state.player.send(Command::Play);
 }
 
 #[tauri::command]
 pub fn player_pause(state: State<'_, AppState>) {
+    state.session.set_local_paused(true);
     state.player.send(Command::Pause);
 }
 
@@ -751,6 +963,11 @@ pub fn player_stop(state: State<'_, AppState>) {
 #[tauri::command]
 pub fn player_seek(state: State<'_, AppState>, position: f64) {
     state.player.send(Command::Seek(position));
+}
+
+#[tauri::command]
+pub fn player_set_rate(state: State<'_, AppState>, rate: f64) {
+    state.player.send(Command::SetRate(rate));
 }
 
 #[tauri::command]
@@ -874,8 +1091,8 @@ pub fn clear_player_session(state: State<'_, AppState>) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn session_create(state: State<'_, AppState>) {
-    state.session.create();
+pub fn session_create(state: State<'_, AppState>, is_private: Option<bool>) {
+    state.session.create(is_private.unwrap_or(false));
 }
 
 #[tauri::command]
@@ -905,6 +1122,48 @@ pub fn session_queue_add(
 #[tauri::command]
 pub fn session_set_guest_queue(state: State<'_, AppState>, enabled: bool) {
     state.session.set_guest_queue(enabled);
+}
+
+#[tauri::command]
+pub fn session_set_reactions_enabled(state: State<'_, AppState>, enabled: bool) {
+    state.session.set_reactions_enabled(enabled);
+}
+
+#[tauri::command]
+pub fn session_set_private(state: State<'_, AppState>, is_private: bool) {
+    state.session.set_private(is_private);
+}
+
+#[tauri::command]
+pub fn session_kick(state: State<'_, AppState>, id: String) {
+    state.session.kick(id);
+}
+
+#[tauri::command]
+pub async fn session_list_rooms(
+    state: State<'_, AppState>,
+) -> Result<Vec<hush_session_protocol::PublicRoom>> {
+    let settings = state.config.get();
+    let raw = settings.session_relay_url.trim();
+    let base = if raw.is_empty() {
+        "http://127.0.0.1:8787".to_string()
+    } else if let Some(rest) = raw.strip_prefix("ws://") {
+        format!("http://{rest}")
+    } else if let Some(rest) = raw.strip_prefix("wss://") {
+        format!("https://{rest}")
+    } else {
+        raw.to_string()
+    };
+    let url = format!("{}/rooms", base.trim_end_matches('/'));
+    let response = state.http.get(&url).send().await?;
+    if !response.status().is_success() {
+        return Ok(Vec::new());
+    }
+    let rooms = response
+        .json::<Vec<hush_session_protocol::PublicRoom>>()
+        .await
+        .unwrap_or_default();
+    Ok(rooms)
 }
 
 #[tauri::command]

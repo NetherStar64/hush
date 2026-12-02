@@ -183,6 +183,7 @@ struct Engine {
     preamp: f64,
     user_volume: f64,
     muted: bool,
+    playback_rate: f64,
 
     next: Arc<Mutex<Option<(String, TrackInfo)>>>,
     pending_advance: Arc<Mutex<Option<(String, TrackInfo)>>>,
@@ -264,6 +265,7 @@ pub fn run(
         preamp,
         user_volume: volume.clamp(0.0, 1.0),
         muted,
+        playback_rate: 1.0,
         next: Arc::new(Mutex::new(None)),
         pending_advance: Arc::new(Mutex::new(None)),
         gapless_enabled: Arc::new(AtomicBool::new(transition_mode == TransitionMode::Gapless)),
@@ -364,6 +366,7 @@ impl Engine {
                 let target = (self.snap().position + delta).max(0.0);
                 self.seek(target);
             }
+            Command::SetRate(rate) => self.set_rate(rate),
             Command::SetVolume(volume) => self.set_volume(volume),
             Command::SetMute(muted) => self.set_mute(muted),
             Command::SetReplayGain(mode) => self.set_replaygain(mode),
@@ -417,6 +420,7 @@ impl Engine {
         self.fade_ramp = None;
         self.boundary_ticks = 0;
         self.fade_level = 1.0;
+        self.playback_rate = 1.0;
         self.stream_recovery_attempts = 0;
         self.last_recovery_at = None;
         self.teardown();
@@ -589,6 +593,21 @@ impl Engine {
         };
 
         let mut elements: Vec<gst::Element> = Vec::new();
+        // Pitch-preserving time-stretcher for slow-motion lyric editing (passthrough at 1.0x).
+        if let (Ok(st_conv), Ok(scaletempo), Ok(st_post)) = (
+            gst::ElementFactory::make("audioconvert").build(),
+            gst::ElementFactory::make("scaletempo").build(),
+            gst::ElementFactory::make("audioconvert").build(),
+        ) {
+            if chain.add(&st_conv).is_ok()
+                && chain.add(&scaletempo).is_ok()
+                && chain.add(&st_post).is_ok()
+            {
+                elements.push(st_conv);
+                elements.push(scaletempo);
+                elements.push(st_post);
+            }
+        }
         if let Some(rg) = &rg_el {
             elements.push(rg.clone());
         }
@@ -834,6 +853,7 @@ impl Engine {
         self.fade_ramp = None;
         self.boundary_ticks = 0;
         self.fade_level = 1.0;
+        self.playback_rate = 1.0;
         self.stream_recovery_attempts = 0;
         self.last_recovery_at = None;
         self.teardown();
@@ -885,14 +905,43 @@ impl Engine {
         };
 
         if let Some(pipeline) = self.pipeline.clone() {
-            let _ = pipeline.seek_simple(
+            let _ = pipeline.seek(
+                self.playback_rate,
                 gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+                gst::SeekType::Set,
                 gst::ClockTime::from_seconds_f64(target),
+                gst::SeekType::None,
+                gst::ClockTime::NONE,
             );
             self.mutate(|snapshot| snapshot.position = target);
             self.emit_position();
             self.mpris.seeked(target);
             self.update_discord();
+        }
+    }
+
+    fn set_rate(&mut self, rate: f64) {
+        if !rate.is_finite() {
+            return;
+        }
+        let clamped = rate.clamp(0.25, 2.0);
+        if (self.playback_rate - clamped).abs() < 1e-4 {
+            return;
+        }
+        self.playback_rate = clamped;
+        if let Some(pipeline) = self.pipeline.clone() {
+            let pos = self
+                .playback_position()
+                .unwrap_or_else(|| self.snap().position)
+                .max(0.0);
+            let _ = pipeline.seek(
+                clamped,
+                gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+                gst::SeekType::Set,
+                gst::ClockTime::from_seconds_f64(pos),
+                gst::SeekType::None,
+                gst::ClockTime::NONE,
+            );
         }
     }
 

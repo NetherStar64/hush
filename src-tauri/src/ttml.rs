@@ -537,6 +537,146 @@ pub fn parse(xml: &str) -> Option<Lyrics> {
     })
 }
 
+fn format_ttml_time(ms: u64) -> String {
+    let mins = ms / 60_000;
+    let secs = (ms % 60_000) / 1_000;
+    let millis = ms % 1_000;
+    format!("{mins:02}:{secs:02}.{millis:03}")
+}
+
+fn escape_xml(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Serialize synced `LyricLine`s (with optional word/syllable timings, duet
+/// alignment, and background vocals) into Apple-Music-compatible TTML XML.
+pub fn serialize(lines: &[LyricLine], title: Option<&str>, artist: Option<&str>) -> String {
+    let has_word_timings = lines
+        .iter()
+        .any(|line| line.syllables.as_ref().is_some_and(|s| !s.is_empty()));
+    let timing_mode = if has_word_timings { "Word" } else { "Line" };
+
+    let mut xml = String::new();
+    xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    xml.push_str(&format!(
+        "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\" xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\" itunes:timing=\"{timing_mode}\">\n"
+    ));
+
+    if title.is_some() || artist.is_some() {
+        xml.push_str("  <head>\n    <metadata>\n");
+        if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+            xml.push_str(&format!(
+                "      <ttm:title>{}</ttm:title>\n",
+                escape_xml(t.trim())
+            ));
+        }
+        if let Some(a) = artist.filter(|s| !s.trim().is_empty()) {
+            xml.push_str(&format!(
+                "      <ttm:desc>{}</ttm:desc>\n",
+                escape_xml(a.trim())
+            ));
+        }
+        xml.push_str("    </metadata>\n  </head>\n");
+    }
+
+    xml.push_str("  <body>\n    <div>\n");
+
+    for (idx, line) in lines.iter().enumerate() {
+        let start_ms = line.start_ms;
+        let end_ms = line
+            .end_ms
+            .filter(|&e| e > start_ms)
+            .or_else(|| {
+                line.syllables
+                    .as_ref()
+                    .and_then(|s| s.last().map(|w| w.end_ms))
+                    .filter(|&e| e > start_ms)
+            })
+            .or_else(|| {
+                lines
+                    .get(idx + 1)
+                    .map(|n| n.start_ms)
+                    .filter(|&e| e > start_ms)
+            })
+            .unwrap_or(start_ms + 3_000);
+
+        let agent = if line.opposite_aligned { "v2" } else { "v1" };
+        let role_attr = if line.is_background {
+            " ttm:role=\"x-bg\""
+        } else {
+            ""
+        };
+
+        xml.push_str(&format!(
+            "      <p begin=\"{}\" end=\"{}\" ttm:agent=\"{agent}\"{role_attr}>",
+            format_ttml_time(start_ms),
+            format_ttml_time(end_ms),
+        ));
+
+        if let Some(syls) = line.syllables.as_ref().filter(|s| !s.is_empty()) {
+            for syl in syls {
+                let trailing_space = syl.text.ends_with(' ');
+                let core = if trailing_space {
+                    &syl.text[..syl.text.len() - 1]
+                } else {
+                    syl.text.as_str()
+                };
+                let syl_end = syl.end_ms.max(syl.start_ms + 1);
+                xml.push_str(&format!(
+                    "<span begin=\"{}\" end=\"{}\">{}</span>",
+                    format_ttml_time(syl.start_ms),
+                    format_ttml_time(syl_end),
+                    escape_xml(core),
+                ));
+                if trailing_space {
+                    xml.push(' ');
+                }
+            }
+        } else {
+            xml.push_str(&escape_xml(&line.text));
+        }
+
+        if let Some(bg) = line.background.as_ref().filter(|b| !b.is_empty()) {
+            xml.push_str("<span ttm:role=\"x-bg\">");
+            for syl in bg {
+                let trailing_space = syl.text.ends_with(' ');
+                let core = if trailing_space {
+                    &syl.text[..syl.text.len() - 1]
+                } else {
+                    syl.text.as_str()
+                };
+                let syl_end = syl.end_ms.max(syl.start_ms + 1);
+                xml.push_str(&format!(
+                    "<span begin=\"{}\" end=\"{}\">{}</span>",
+                    format_ttml_time(syl.start_ms),
+                    format_ttml_time(syl_end),
+                    escape_xml(core),
+                ));
+                if trailing_space {
+                    xml.push(' ');
+                }
+            }
+            xml.push_str("</span>");
+        }
+
+        xml.push_str("</p>\n");
+    }
+
+    xml.push_str("    </div>\n  </body>\n</tt>\n");
+    xml
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
