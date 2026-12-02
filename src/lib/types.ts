@@ -328,6 +328,18 @@ export interface EditorWaveform {
   peaks: number[];
 }
 
+export interface AlignModelStatus {
+  ready: boolean;
+  sizeBytes: number;
+  modelName: string;
+}
+
+export interface AlignModelProgress {
+  downloaded: number;
+  total: number | null;
+  stage: string;
+}
+
 export interface WaveformEvent {
   trackId: string;
   peaks: number[];

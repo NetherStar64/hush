@@ -3,6 +3,7 @@ import { create } from "zustand";
 import type { Lyrics, LyricsProvider, LyricsSource } from "../lib/types";
 
 const PROVIDER_KEY = "hush.lyrics.provider";
+const AUTO_ALIGN_KEY = "hush.lyrics.autoAlign";
 
 export type LyricsSyncKind = "word" | "line" | "plain" | "none";
 
@@ -75,17 +76,33 @@ function initialProvider(): LyricsProvider {
   }
 }
 
+function initialAutoAlign(): boolean {
+  try {
+    return localStorage.getItem(AUTO_ALIGN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 interface LyricsProviderStore {
   provider: LyricsProvider;
   resolved: ResolvedLyricsInfo | null;
+  autoAlignUnsynced: boolean;
+  aligningTrackId: string | null;
+  alignStatusText: string | null;
   setProvider: (provider: LyricsProvider) => void;
   setResolved: (info: ResolvedLyricsInfo | null) => void;
+  setAutoAlignUnsynced: (enabled: boolean) => void;
+  setAligning: (trackId: string | null, statusText?: string | null) => void;
   cycleProvider: () => void;
 }
 
 export const useLyricsProvider = create<LyricsProviderStore>((set, get) => ({
   provider: initialProvider(),
   resolved: null,
+  autoAlignUnsynced: initialAutoAlign(),
+  aligningTrackId: null,
+  alignStatusText: null,
 
   setProvider: (provider) => {
     try {
@@ -97,6 +114,18 @@ export const useLyricsProvider = create<LyricsProviderStore>((set, get) => ({
   },
 
   setResolved: (info) => set({ resolved: info }),
+
+  setAutoAlignUnsynced: (enabled) => {
+    try {
+      localStorage.setItem(AUTO_ALIGN_KEY, enabled ? "1" : "0");
+    } catch {
+      // Storage can be unavailable in private/locked-down contexts.
+    }
+    set({ autoAlignUnsynced: enabled });
+  },
+
+  setAligning: (trackId, statusText = null) =>
+    set({ aligningTrackId: trackId, alignStatusText: statusText }),
 
   cycleProvider: () => {
     const current = get().provider;

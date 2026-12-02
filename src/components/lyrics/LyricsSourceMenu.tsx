@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Music2, Pencil } from "lucide-react";
+import { Check, ChevronDown, Music2, Pencil, Sparkles } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import type { LyricsProvider } from "../../lib/types";
@@ -33,6 +33,10 @@ export function LyricsSourceMenu({
   const provider = useLyricsProvider((s) => s.provider);
   const setProvider = useLyricsProvider((s) => s.setProvider);
   const resolved = useLyricsProvider((s) => s.resolved);
+  const autoAlignUnsynced = useLyricsProvider((s) => s.autoAlignUnsynced);
+  const setAutoAlignUnsynced = useLyricsProvider((s) => s.setAutoAlignUnsynced);
+  const aligningTrackId = useLyricsProvider((s) => s.aligningTrackId);
+  const alignStatusText = useLyricsProvider((s) => s.alignStatusText);
 
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -177,6 +181,39 @@ export function LyricsSourceMenu({
                 </button>
               );
             })}
+          </div>
+
+          <div className={styles.sourceSection}>
+            <div className={styles.sourceSectionLabel}>Auto-Sync (ML)</div>
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={autoAlignUnsynced}
+              className={styles.sourceToggleItem}
+              onClick={() => setAutoAlignUnsynced(!autoAlignUnsynced)}
+            >
+              <span className={styles.sourceOptionMain}>
+                <span className={styles.sourceOptionTitleRow}>
+                  <Sparkles size={12} />
+                  <span className={styles.sourceOptionTitle}>
+                    Auto-sync plain lyrics
+                  </span>
+                </span>
+                <span className={styles.sourceOptionHint}>
+                  {aligningTrackId && alignStatusText
+                    ? alignStatusText
+                    : "Line-by-line sync via local Wav2Vec2"}
+                </span>
+              </span>
+              <span
+                className={`${styles.sourceSwitch} ${
+                  autoAlignUnsynced ? styles.sourceSwitchOn : ""
+                }`}
+                aria-hidden="true"
+              >
+                <span className={styles.sourceSwitchThumb} />
+              </span>
+            </button>
           </div>
 
           {extraSections ? (

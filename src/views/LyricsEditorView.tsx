@@ -10,6 +10,7 @@ import {
   Pause,
   Play,
   Plus,
+  Sparkles,
   Trash2,
   Undo2,
   Upload,
@@ -166,6 +167,7 @@ export function LyricsEditorView() {
   const [reloadKey, setReloadKey] = useState(0);
   const [undoCount, setUndoCount] = useState(0);
   const [lineRate, setLineRate] = useState<number>(1);
+  const [alignStatus, setAlignStatus] = useState<string | null>(null);
 
   useEffect(() => {
     return () => {
@@ -775,6 +777,62 @@ export function LyricsEditorView() {
     else toggle();
   };
 
+  const handleAutoAlignLines = useCallback(async () => {
+    if (!trackId || alignStatus) return;
+    const nonEmpty = linesRef.current.filter((l) => l.text.trim().length > 0);
+    if (!nonEmpty.length) {
+      toast("Add some lyric lines first before auto-syncing.");
+      return;
+    }
+
+    setAlignStatus("Aligning…");
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await api.onAlignModelProgress((progress) => {
+        if (progress.stage === "downloading") {
+          const pct =
+            progress.total && progress.total > 0
+              ? ` ${Math.min(100, Math.round((progress.downloaded / progress.total) * 100))}%`
+              : "";
+          setAlignStatus(`Downloading model…${pct}`);
+        } else if (progress.stage === "ready") {
+          setAlignStatus("Aligning…");
+        }
+      });
+    } catch {
+      // Ignore listener errors outside Tauri.
+    }
+
+    try {
+      const aligned = await api.autoAlignLyricsLines(
+        trackId,
+        nonEmpty.map((l) => l.text),
+      );
+      if (!aligned.length) {
+        toast("Auto-sync did not produce any timestamps.");
+        return;
+      }
+      undoStack.current.push(linesRef.current.map((l) => ({ ...l })));
+      if (undoStack.current.length > 100) undoStack.current.shift();
+      setUndoCount(undoStack.current.length);
+
+      let cursor = 0;
+      const updated = linesRef.current.map((line) => {
+        if (!line.text.trim()) return line;
+        const hit = aligned[cursor++];
+        return hit ? { ...line, startMs: hit.startMs } : line;
+      });
+      setLines(updated);
+      setDirty(true);
+      toast(`Auto-synced ${aligned.length} lines with Wav2Vec2.`);
+    } catch (err) {
+      usePlayer.getState().reportError(String(err));
+    } finally {
+      unlisten?.();
+      setAlignStatus(null);
+    }
+  }, [trackId, alignStatus, toast]);
+
   const requestBack = () => {
     if (dirty) {
       setLeaveOpen(true);
@@ -978,6 +1036,16 @@ export function LyricsEditorView() {
           </button>
         </div>
         <div className={styles.toolGroup}>
+          <button
+            type="button"
+            className={styles.toolButton}
+            onClick={() => void handleAutoAlignLines()}
+            disabled={Boolean(alignStatus) || !lines.length}
+            title="Auto-sync all lines to the audio using local Wav2Vec2 CTC model"
+          >
+            <Sparkles size={12} />
+            {alignStatus ?? "Auto-sync lines (ML)"}
+          </button>
           <button
             type="button"
             className={styles.toolButton}

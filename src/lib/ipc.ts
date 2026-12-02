@@ -4,6 +4,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AdvancedEvent,
   Album,
+  AlignModelProgress,
+  AlignModelStatus,
   CredentialsUpdate,
   AlbumDetail,
   Artist,
@@ -112,6 +114,16 @@ export const api = {
     invoke<Lyrics>("save_local_ttml_lyrics", { trackId, lines, meta }),
   exportTtmlFile: (trackId: string, path: string) =>
     invoke<void>("export_ttml_file", { trackId, path }),
+  getAlignModelStatus: () =>
+    invoke<AlignModelStatus>("get_align_model_status"),
+  downloadAlignModel: () =>
+    invoke<AlignModelStatus>("download_align_model"),
+  autoAlignLyricsLines: (trackId: string, plainLines: string[]) =>
+    invoke<LyricLine[]>("auto_align_lyrics_lines", { trackId, plainLines }),
+  onAlignModelProgress: (handler: (progress: AlignModelProgress) => void) =>
+    listen<AlignModelProgress>("align://model-progress", (event) =>
+      handler(event.payload),
+    ),
   playerPositionNow: () => invoke<number>("player_position_now"),
   getGenres: () => invoke<Genre[]>("get_genres"),
   getSongsByGenre: (genre: string, size = 200, offset = 0) =>

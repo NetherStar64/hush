@@ -743,6 +743,57 @@ pub async fn get_editor_waveform(state: State<'_, AppState>, id: String) -> Resu
 }
 
 #[tauri::command]
+pub fn get_align_model_status(state: State<'_, AppState>) -> crate::align::AlignModelStatus {
+    state.align.status()
+}
+
+#[tauri::command]
+pub async fn download_align_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::align::AlignModelStatus> {
+    state.align.ensure_model(&app).await?;
+    Ok(state.align.status())
+}
+
+#[tauri::command]
+pub async fn auto_align_lyrics_lines(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    track_id: String,
+    plain_lines: Vec<String>,
+) -> Result<Vec<crate::server::types::LyricLine>> {
+    if let Some(hit) = state.align.get_cached(&track_id, &plain_lines) {
+        return Ok(hit);
+    }
+
+    let model_path = state.align.ensure_model(&app).await?;
+    let url = if let Some(local) = state.offline.local_url(&track_id) {
+        local
+    } else {
+        build_server(&state)?.stream_url(&track_id)
+    };
+    if url.is_empty() {
+        return Err(HushError::Playback(
+            "Could not resolve stream URL for lyrics alignment.".into(),
+        ));
+    }
+
+    let engine = state.align.clone();
+    let lines_for_task = plain_lines.clone();
+    let aligned = tauri::async_runtime::spawn_blocking(move || {
+        engine.align_lines_blocking(&model_path, &url, &lines_for_task)
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))??;
+
+    state
+        .align
+        .put_cached(&track_id, &plain_lines, aligned.clone());
+    Ok(aligned)
+}
+
+#[tauri::command]
 pub async fn scrobble(state: State<'_, AppState>, id: String, submission: bool) -> Result<()> {
     build_server(&state)?.scrobble(&id, submission).await
 }

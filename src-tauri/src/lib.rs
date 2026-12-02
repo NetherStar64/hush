@@ -1,3 +1,4 @@
+pub mod align;
 pub mod artist_images;
 pub mod commands;
 pub mod config;
@@ -44,6 +45,7 @@ pub struct AppState {
     pub lyrics: Arc<lyrics::LyricsStore>,
     pub lrclib: lrclib::Lrclib,
     pub lyricsplus: lyricsplus::LyricsPlus,
+    pub align: align::AlignEngine,
     pub artist_images: ArtistImageStore,
     pub http: reqwest::Client,
 }
@@ -175,6 +177,7 @@ pub fn run() {
             let offline = offline::OfflineStore::new(app_data_dir.join("offline"));
             let lrclib = lrclib::Lrclib::new(http.clone());
             let lyricsplus = lyricsplus::LyricsPlus::new(http.clone());
+            let align = align::AlignEngine::new(app_data_dir.clone(), http.clone());
             let artist_images = ArtistImageStore::new(
                 app.path().app_cache_dir()?.join("artist-images"),
                 http.clone(),
@@ -224,6 +227,7 @@ pub fn run() {
                 lyrics,
                 lrclib,
                 lyricsplus,
+                align,
                 artist_images,
                 http,
             });
@@ -269,6 +273,9 @@ pub fn run() {
             commands::import_ttml_lyrics,
             commands::save_local_ttml_lyrics,
             commands::export_ttml_file,
+            commands::get_align_model_status,
+            commands::download_align_model,
+            commands::auto_align_lyrics_lines,
             commands::player_position_now,
             commands::list_audio_devices,
             commands::get_genres,
