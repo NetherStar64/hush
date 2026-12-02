@@ -199,12 +199,79 @@
   background: #0a090d;
 }
 
-.ambientCanvas {
+/* The ambient backdrop is painted with plain gradient layers: each one is
+   rasterised once and then only animated with `transform`, so the GPU
+   composites it without any per-frame repaint (or canvas buffer handoff). */
+.ambientGlowLayer {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
+  overflow: hidden;
+  background: #0a090d;
+  contain: strict;
+}
+
+.ambientGlowLayerInner {
+  position: absolute;
+  inset: 0;
+  animation: ambientGlowIn 1600ms ease both;
+}
+
+.ambientGlowEnter {
+  animation-name: ambientGlowIn;
+}
+
+@keyframes ambientGlowIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.ambientBlob {
+  position: absolute;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at center,
+    var(--blob-color) 0%,
+    var(--blob-color) 26%,
+    var(--blob-fade) 72%
+  );
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+  animation: ambientBlobDrift var(--blob-duration, 50s) ease-in-out infinite
+    alternate;
+  animation-delay: var(--blob-delay, 0s);
+}
+
+@keyframes ambientBlobDrift {
+  from {
+    transform: translate3d(var(--blob-from-x, -6%), var(--blob-from-y, 5%), 0)
+      scale(0.94);
+  }
+  to {
+    transform: translate3d(var(--blob-to-x, 8%), var(--blob-to-y, -7%), 0)
+      scale(1.12);
+  }
+}
+
+/* Paused playback freezes the drift, matching the old fluid behaviour. */
+.ambientGlowPaused .ambientBlob {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ambientBlob {
+    animation: none;
+  }
+  .ambientGlowLayerInner {
+    animation: none;
+  }
 }
 
 .ambientBackdropScrim {

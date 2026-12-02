@@ -21,6 +21,12 @@ versioning once releases are published.
   removed, reordered, and restored without affecting the wrong occurrence.
 - Scrobbles count actual playing time instead of paused wall-clock time.
 - Restored legacy queues are upgraded with queue identities automatically.
+- The fullscreen ambient backdrop no longer flickers. It is now painted with
+  GPU-composited gradient layers (each rasterised once, then animated purely with
+  `transform`) instead of a per-frame WebGL canvas, whose presentation path
+  flickered under WebKitGTK while the lyrics animated above it. The resolved
+  cover URL also survives queue-driven track updates, so the palette no longer
+  resets to the default between songs.
 
 ### Added
 

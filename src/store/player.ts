@@ -97,6 +97,23 @@ function cancelScheduledSessionSave(): void {
   }
 }
 
+/**
+ * The queue only carries a cover *id*, while the engine's enriched `TrackInfo`
+ * also carries a resolved `coverUrl`. Dropping it during a transition made
+ * artwork-driven surfaces (the fullscreen ambient backdrop) fall back to their
+ * default palette and flash. Keep whatever we already resolved for the same
+ * track.
+ */
+function withKnownArt(next: TrackInfo, prev: TrackInfo | null): TrackInfo {
+  if (!prev || prev.id !== next.id) return next;
+  if (next.coverUrl && next.server) return next;
+  return {
+    ...next,
+    coverUrl: next.coverUrl ?? prev.coverUrl,
+    server: next.server ?? prev.server,
+  };
+}
+
 function findSongIndex(list: Song[], target: Song): number {
   const byRef = list.indexOf(target);
   if (byRef >= 0) return byRef;
@@ -387,7 +404,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         // Update the displayed track immediately from the queue. The engine's
         // `hush://track` event carries the enriched cover URL, but waiting for
         // it made the UI lag behind gapless transitions.
-        track: song ? toTrack(song) : state.track,
+        track: song ? withKnownArt(toTrack(song), state.track) : state.track,
         position: 0,
         duration: song?.duration ?? state.duration,
         status: "playing",
@@ -443,7 +460,9 @@ export const usePlayer = create<PlayerStore>((set, get) => {
           muted: snapshot.muted,
           replaygain: snapshot.replaygain,
           buffering: snapshot.buffering,
-          track: snapshot.track,
+          track: snapshot.track
+            ? withKnownArt(snapshot.track, state.track)
+            : snapshot.track,
         };
       });
     },
