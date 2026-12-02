@@ -178,7 +178,8 @@
   text-align: center;
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
+  color: rgba(255, 250, 242, 0.84);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.5);
 }
 .seek {
   flex: 1;
