@@ -36,7 +36,7 @@ versioning once releases are published.
 
 - Redesigned the mini player as a square, cover-art-backed glass card with
   remaining-time display, volume, shuffle/repeat, lyrics, queue, and
-  pin/minimize controls.
+  minimize/close window controls.
 - Bumped the app, relay, and protocol versions to `0.4.0`.
 - User-agent strings now derive from the crate version instead of hard-coded
   values.

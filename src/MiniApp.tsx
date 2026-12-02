@@ -7,7 +7,6 @@ import {
   Maximize2,
   Minus,
   Pause,
-  Pin,
   Play,
   Repeat,
   Repeat1,
@@ -57,7 +56,6 @@ export function MiniApp() {
 
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState<RepeatMode>("off");
-  const [pinned, setPinned] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -100,15 +98,6 @@ export function MiniApp() {
   }, []);
 
   useEffect(() => {
-    const appWindow = currentWindow();
-    if (!appWindow) return;
-    void appWindow
-      .isAlwaysOnTop()
-      .then(setPinned)
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
     if (!menuOpen) return;
     const onPointerDown = (event: PointerEvent) => {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
@@ -129,6 +118,7 @@ export function MiniApp() {
   useEffect(() => {
     setPreview(null);
   }, [track?.id]);
+
 
   const playing = status === "playing";
   const hasTrack = Boolean(track);
@@ -163,12 +153,6 @@ export function MiniApp() {
   const openLyrics = () => {
     void api.showMain();
     void api.emitUiCommand("openLyrics");
-  };
-
-  const togglePin = () => {
-    const next = !pinned;
-    setPinned(next);
-    void currentWindow()?.setAlwaysOnTop(next).catch(() => {});
   };
 
   const minimize = () => {
@@ -214,7 +198,6 @@ export function MiniApp() {
               size={600}
               alt=""
               eager
-              className={styles.backdropArt}
               style={{ width: "100%", height: "100%", objectFit: "cover" }}
             />
           </div>
@@ -225,16 +208,6 @@ export function MiniApp() {
       <div className={styles.chrome} data-tauri-drag-region>
         <div className={styles.chromeDrag} data-tauri-drag-region />
         <div className={styles.chromeActions}>
-          <button
-            type="button"
-            className={`${styles.chromeBtn} ${pinned ? styles.chromeBtnActive : ""}`}
-            onClick={togglePin}
-            aria-label={pinned ? "Unpin mini player" : "Pin mini player on top"}
-            aria-pressed={pinned}
-            title={pinned ? "Always on top" : "Keep on top"}
-          >
-            <Pin size={14} fill={pinned ? "currentColor" : "none"} />
-          </button>
           <button
             type="button"
             className={styles.chromeBtn}

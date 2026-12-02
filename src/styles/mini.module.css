@@ -9,10 +9,12 @@
   border-radius: 20px;
   background: #0c0f14;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: var(--glass-specular-strong), var(--glass-shadow-lg);
+  /* No outer shadow: the native window is transparent, so a box-shadow
+     would paint a dark halo into the square corners around the radius. */
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
 }
 
-/* ---------- Blurred cover backdrop ---------- */
+/* ---------- Cover backdrop ---------- */
 
 .backdrop {
   position: absolute;
@@ -27,12 +29,8 @@
 
 .backdropArtWrap {
   position: absolute;
-  inset: -10%;
-}
-
-.backdropArt {
-  filter: blur(24px) saturate(1.32) brightness(0.86);
-  transform: scale(1.05);
+  inset: 0;
+  overflow: hidden;
 }
 
 .backdropScrim {
@@ -99,18 +97,6 @@
   color: #fff;
 }
 
-.chromeBtnActive {
-  color: #fff;
-  background: transparent;
-  border-color: transparent;
-  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.45));
-}
-
-.chromeBtnActive:hover {
-  background: rgba(255, 255, 255, 0.14);
-  border-color: rgba(255, 255, 255, 0.16);
-}
-
 /* Empty area over the artwork: click-and-drag moves the window. */
 .dragArea {
   flex: 1;
@@ -122,12 +108,12 @@
 .card {
   position: relative;
   z-index: 1;
-  margin-top: auto;
+  margin: auto 10px 10px;
   display: flex;
   flex-direction: column;
   gap: 9px;
   padding: 13px 16px 14px;
-  border-radius: 16px 16px 0 0;
+  border-radius: 16px;
   background: rgba(14, 17, 23, 0.58);
   backdrop-filter: var(--glass-blur-heavy);
   -webkit-backdrop-filter: var(--glass-blur-heavy);
