@@ -155,6 +155,7 @@ export const api = {
   playerPause: () => invoke<void>("player_pause"),
   playerStop: () => invoke<void>("player_stop"),
   playerSeek: (position: number) => invoke<void>("player_seek", { position }),
+  playerSetRate: (rate: number) => invoke<void>("player_set_rate", { rate }),
   playerSetVolume: (volume: number) =>
     invoke<void>("player_set_volume", { volume }),
   playerSetMute: (muted: boolean) => invoke<void>("player_set_mute", { muted }),

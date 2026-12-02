@@ -788,6 +788,7 @@ export function LyricsEditorView() {
         </div>
       </header>
 
+      {editorMode === "lines" ? (
       <div className={styles.transport}>
         <button
           type="button"
@@ -819,6 +820,7 @@ export function LyricsEditorView() {
           {isCurrent ? "" : "Load the track to sync"}
         </span>
       </div>
+      ) : null}
 
       <div className={styles.modeSwitchRow}>
         <div className={ui.segmented} role="tablist" aria-label="Lyrics editor mode">
@@ -962,7 +964,7 @@ export function LyricsEditorView() {
         </div>
       ) : null}
 
-      {!isCurrent ? (
+      {!isCurrent && editorMode === "lines" ? (
         <div className={styles.banner}>
           <Info size={15} />
           <span>
@@ -997,9 +999,13 @@ export function LyricsEditorView() {
 
       {editorMode === "words" ? (
         <WordTimingEditor
+          trackId={trackId}
+          durationSec={duration}
           wordLines={wordLines}
           positionMs={position * 1000}
           isCurrent={isCurrent}
+          playing={playing}
+          onPlayToggle={handlePlay}
           onChange={handleWordLinesChange}
           onSeek={(sec) => {
             if (isCurrent) seek(sec);

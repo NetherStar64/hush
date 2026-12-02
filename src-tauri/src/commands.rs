@@ -788,6 +788,11 @@ pub fn player_seek(state: State<'_, AppState>, position: f64) {
 }
 
 #[tauri::command]
+pub fn player_set_rate(state: State<'_, AppState>, rate: f64) {
+    state.player.send(Command::SetRate(rate));
+}
+
+#[tauri::command]
 pub fn player_set_volume(state: State<'_, AppState>, volume: f64) {
     state.player.send(Command::SetVolume(volume));
 }

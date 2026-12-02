@@ -101,6 +101,7 @@ pub enum Command {
     Stop,
     Seek(f64),
     SeekBy(f64),
+    SetRate(f64),
     SetVolume(f64),
     SetMute(bool),
     SetReplayGain(ReplayGainMode),

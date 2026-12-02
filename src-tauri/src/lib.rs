@@ -293,6 +293,7 @@ pub fn run() {
             commands::player_pause,
             commands::player_stop,
             commands::player_seek,
+            commands::player_set_rate,
             commands::player_set_volume,
             commands::player_set_mute,
             commands::player_preload,

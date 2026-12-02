@@ -1078,3 +1078,254 @@
   margin-left: 1px;
   opacity: 0.35;
 }
+
+/* ---------- Stage v2: Transport, Speed, Zoomable Waveform & BG Lanes ---------- */
+.stageTransport {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stagePlayBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  transition: background var(--t), transform var(--t), border-color var(--t);
+}
+
+.stagePlayBtn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.stagePlayBtnActive {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.speedPills {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.speedPill {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.56);
+  font-variant-numeric: tabular-nums;
+  transition: background var(--t), color var(--t);
+}
+
+.speedPill:hover {
+  color: #fff;
+}
+
+.speedPillActive {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+.zoomGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 4px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.zoomLabel {
+  min-width: 22px;
+  text-align: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+
+.stageIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  color: rgba(255, 255, 255, 0.68);
+  transition: background var(--t), color var(--t);
+}
+
+.stageIconBtn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.stageIconBtn:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+.stageBgPreview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  margin-top: -8px;
+  padding: 0 4px;
+}
+
+.stageBgParen {
+  font-size: 15px;
+  color: rgba(255, 255, 255, 0.35);
+}
+
+.stageBgWord {
+  padding: 1px 4px;
+  border-radius: 6px;
+  font-size: 15px;
+  font-weight: 600;
+  background-image: linear-gradient(
+    to right,
+    rgba(255, 255, 255, 0.9) var(--fill, 0%),
+    rgba(255, 255, 255, 0.34) var(--fill, 0%)
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.stageTimelineViewport {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  scrollbar-width: thin;
+}
+
+.stageTimelineInner {
+  position: relative;
+  min-width: 100%;
+  user-select: none;
+  touch-action: none;
+}
+
+.stageRuler {
+  position: relative;
+  height: 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+}
+
+.stageRulerTick {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
+  font-size: 9.5px;
+  color: rgba(255, 255, 255, 0.36);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.stageLane {
+  position: relative;
+  height: 40px;
+}
+
+.stageWaveBg {
+  position: absolute;
+  inset: 3px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1px;
+  pointer-events: none;
+  opacity: 0.22;
+}
+
+.stageWaveBg span {
+  flex: 1;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.stageLaneBg {
+  position: relative;
+  height: 30px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.stageLaneTag {
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 10px;
+  font-weight: 650;
+  color: rgba(255, 255, 255, 0.3);
+  pointer-events: none;
+}
+
+.stagePillBg {
+  background: rgba(180, 150, 255, 0.14);
+  border-color: rgba(180, 150, 255, 0.32);
+  font-size: 10.5px;
+}
+
+.sheetLeftCol {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.overlapBadge {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--accent);
+  opacity: 0.85;
+}
+
+.sheetLineBody {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.sheetBgWords {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  padding-left: 6px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.sheetBgWord {
+  padding: 0 3px;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 550;
+  color: rgba(255, 255, 255, 0.52);
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.sheetBgWord:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.09);
+}
