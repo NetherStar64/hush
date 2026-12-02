@@ -1,9 +1,15 @@
 import { create } from "zustand";
 
-import type { Lyrics, LyricsProvider, LyricsSource } from "../lib/types";
+import type {
+  AlignModelId,
+  Lyrics,
+  LyricsProvider,
+  LyricsSource,
+} from "../lib/types";
 
 const PROVIDER_KEY = "hush.lyrics.provider";
 const AUTO_ALIGN_KEY = "hush.lyrics.autoAlign";
+const ALIGN_MODEL_KEY = "hush.lyrics.alignModel";
 
 export type LyricsSyncKind = "word" | "line" | "plain" | "none";
 
@@ -85,16 +91,32 @@ function initialAutoAlign(): boolean {
   }
 }
 
+function initialAlignModel(): AlignModelId {
+  try {
+    const saved = localStorage.getItem(ALIGN_MODEL_KEY);
+    return saved === "mms-300m-fa" ? "mms-300m-fa" : "wav2vec2-base";
+  } catch {
+    return "wav2vec2-base";
+  }
+}
+
 interface LyricsProviderStore {
   provider: LyricsProvider;
   resolved: ResolvedLyricsInfo | null;
   autoAlignUnsynced: boolean;
+  alignModelId: AlignModelId;
   aligningTrackId: string | null;
   alignStatusText: string | null;
+  alignProgressPct: number | null;
   setProvider: (provider: LyricsProvider) => void;
   setResolved: (info: ResolvedLyricsInfo | null) => void;
   setAutoAlignUnsynced: (enabled: boolean) => void;
-  setAligning: (trackId: string | null, statusText?: string | null) => void;
+  setAlignModelId: (modelId: AlignModelId) => void;
+  setAligning: (
+    trackId: string | null,
+    statusText?: string | null,
+    progressPct?: number | null,
+  ) => void;
   cycleProvider: () => void;
 }
 
@@ -102,8 +124,10 @@ export const useLyricsProvider = create<LyricsProviderStore>((set, get) => ({
   provider: initialProvider(),
   resolved: null,
   autoAlignUnsynced: initialAutoAlign(),
+  alignModelId: initialAlignModel(),
   aligningTrackId: null,
   alignStatusText: null,
+  alignProgressPct: null,
 
   setProvider: (provider) => {
     try {
@@ -125,8 +149,21 @@ export const useLyricsProvider = create<LyricsProviderStore>((set, get) => ({
     set({ autoAlignUnsynced: enabled });
   },
 
-  setAligning: (trackId, statusText = null) =>
-    set({ aligningTrackId: trackId, alignStatusText: statusText }),
+  setAlignModelId: (alignModelId) => {
+    try {
+      localStorage.setItem(ALIGN_MODEL_KEY, alignModelId);
+    } catch {
+      // Storage can be unavailable in private/locked-down contexts.
+    }
+    set({ alignModelId });
+  },
+
+  setAligning: (trackId, statusText = null, progressPct = null) =>
+    set({
+      aligningTrackId: trackId,
+      alignStatusText: statusText,
+      alignProgressPct: progressPct,
+    }),
 
   cycleProvider: () => {
     const current = get().provider;

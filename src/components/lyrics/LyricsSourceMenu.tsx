@@ -35,8 +35,12 @@ export function LyricsSourceMenu({
   const resolved = useLyricsProvider((s) => s.resolved);
   const autoAlignUnsynced = useLyricsProvider((s) => s.autoAlignUnsynced);
   const setAutoAlignUnsynced = useLyricsProvider((s) => s.setAutoAlignUnsynced);
+  const alignModelId = useLyricsProvider((s) => s.alignModelId);
+  const setAlignModelId = useLyricsProvider((s) => s.setAlignModelId);
   const aligningTrackId = useLyricsProvider((s) => s.aligningTrackId);
   const alignStatusText = useLyricsProvider((s) => s.alignStatusText);
+  const alignProgressPct = useLyricsProvider((s) => s.alignProgressPct);
+  const isAligningThisTrack = Boolean(trackId && aligningTrackId === trackId);
 
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -105,10 +109,32 @@ export function LyricsSourceMenu({
       >
         <Music2 size={13} />
         <span className={styles.sourceTriggerLabel}>{triggerLabel}</span>
-        {activeInfo?.mlSynced ? (
+        {isAligningThisTrack ? (
+          <span
+            className={styles.sourceProgressWrap}
+            title={alignStatusText ?? "Auto-syncing lyrics…"}
+            aria-label={alignStatusText ?? "Auto-syncing lyrics…"}
+          >
+            {alignProgressPct != null ? (
+              <svg className={styles.sourceRingSvg} viewBox="0 0 16 16">
+                <circle className={styles.sourceRingTrack} cx="8" cy="8" r="6" />
+                <circle
+                  className={styles.sourceRingFill}
+                  cx="8"
+                  cy="8"
+                  r="6"
+                  strokeDasharray={37.7}
+                  strokeDashoffset={37.7 * (1 - Math.min(100, Math.max(0, alignProgressPct)) / 100)}
+                />
+              </svg>
+            ) : (
+              <span className={styles.sourceSpinner} />
+            )}
+          </span>
+        ) : activeInfo?.mlSynced ? (
           <span
             className={styles.sourceMlBadge}
-            title="Synced locally using Wav2Vec2 ML model"
+            title="Synced locally using ML forced alignment"
           >
             ML
           </span>
@@ -214,7 +240,7 @@ export function LyricsSourceMenu({
                 <span className={styles.sourceOptionHint}>
                   {aligningTrackId && alignStatusText
                     ? alignStatusText
-                    : "Line-by-line sync via local Wav2Vec2"}
+                    : "Line-by-line sync via local ONNX"}
                 </span>
               </span>
               <span
@@ -226,6 +252,28 @@ export function LyricsSourceMenu({
                 <span className={styles.sourceSwitchThumb} />
               </span>
             </button>
+            <div className={styles.sourceModelRow} role="group" aria-label="ML alignment model">
+              <button
+                type="button"
+                className={`${styles.sourceModelPill} ${
+                  alignModelId === "wav2vec2-base" ? styles.sourceModelPillActive : ""
+                }`}
+                onClick={() => setAlignModelId("wav2vec2-base")}
+                title="Wav2Vec2-Base 960h INT8 (95 MB · fast English)"
+              >
+                Fast · 95 MB
+              </button>
+              <button
+                type="button"
+                className={`${styles.sourceModelPill} ${
+                  alignModelId === "mms-300m-fa" ? styles.sourceModelPillActive : ""
+                }`}
+                onClick={() => setAlignModelId("mms-300m-fa")}
+                title="Meta MMS-300M Forced Aligner INT8 (356 MB · best for music & multilingual)"
+              >
+                MMS-300M · 356 MB
+              </button>
+            </div>
           </div>
 
           {extraSections ? (

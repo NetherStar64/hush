@@ -189,6 +189,7 @@ export function LyricsEditorView() {
 
   const currentTrack = usePlayer((state) => state.track);
   const lyricsProvider = useLyricsProvider((state) => state.provider);
+  const alignModelId = useLyricsProvider((state) => state.alignModelId);
   const setResolvedLyrics = useLyricsProvider((state) => state.setResolved);
   const playerStatus = usePlayer((state) => state.status);
   const playerPosition = usePlayer((state) => state.position);
@@ -810,6 +811,7 @@ export function LyricsEditorView() {
       const aligned = await api.autoAlignLyricsLines(
         trackId,
         nonEmpty.map((l) => l.text),
+        alignModelId,
       );
       if (!aligned.length) {
         toast("Auto-sync did not produce any timestamps.");
@@ -840,7 +842,7 @@ export function LyricsEditorView() {
       unlisten?.();
       setAlignStatus(null);
     }
-  }, [trackId, alignStatus, toast, source, setResolvedLyrics]);
+  }, [trackId, alignStatus, toast, source, setResolvedLyrics, alignModelId]);
 
   const requestBack = () => {
     if (dirty) {

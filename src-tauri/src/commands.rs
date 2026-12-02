@@ -770,7 +770,7 @@ pub async fn auto_align_lyrics_lines(
     model_id: Option<crate::align::AlignModelId>,
 ) -> Result<Vec<crate::server::types::LyricLine>> {
     let model = model_id.unwrap_or_default();
-    if let Some(hit) = state.align.get_cached(&track_id, &plain_lines) {
+    if let Some(hit) = state.align.get_cached(&track_id, model, &plain_lines) {
         return Ok(hit);
     }
 
@@ -796,7 +796,7 @@ pub async fn auto_align_lyrics_lines(
 
     state
         .align
-        .put_cached(&track_id, &plain_lines, aligned.clone());
+        .put_cached(&track_id, model, &plain_lines, aligned.clone());
     Ok(aligned)
 }
 

@@ -105,6 +105,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   const provider = useLyricsProvider((state) => state.provider);
   const setResolved = useLyricsProvider((state) => state.setResolved);
   const autoAlignUnsynced = useLyricsProvider((state) => state.autoAlignUnsynced);
+  const alignModelId = useLyricsProvider((state) => state.alignModelId);
   const aligningTrackId = useLyricsProvider((state) => state.aligningTrackId);
   const alignStatusText = useLyricsProvider((state) => state.alignStatusText);
   const setAligning = useLyricsProvider((state) => state.setAligning);
@@ -253,19 +254,23 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
 
     let cancelled = false;
     let unlisten: (() => void) | null = null;
-    setAligning(trackId, "Auto-syncing lyrics…");
+    setAligning(trackId, "Auto-syncing lyrics…", null);
 
     void api
       .onAlignModelProgress((progress) => {
-        if (cancelled) return;
+        if (cancelled || progress.modelId !== alignModelId) return;
         if (progress.stage === "downloading") {
           const pct =
             progress.total && progress.total > 0
-              ? ` ${Math.min(100, Math.round((progress.downloaded / progress.total) * 100))}%`
-              : "";
-          setAligning(trackId, `Downloading model…${pct}`);
+              ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
+              : null;
+          setAligning(
+            trackId,
+            pct != null ? `Downloading model… ${pct}%` : "Downloading model…",
+            pct,
+          );
         } else if (progress.stage === "ready") {
-          setAligning(trackId, "Aligning lyrics…");
+          setAligning(trackId, "Aligning lyrics…", null);
         }
       })
       .then((fn) => {
@@ -275,7 +280,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
       .catch(() => {});
 
     void api
-      .autoAlignLyricsLines(trackId, plainLines)
+      .autoAlignLyricsLines(trackId, plainLines, alignModelId)
       .then((aligned) => {
         if (cancelled || !aligned.length) return;
         setMlAlignedLines(aligned);
@@ -283,15 +288,15 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
       .catch(() => {})
       .finally(() => {
         unlisten?.();
-        if (!cancelled) setAligning(null, null);
+        if (!cancelled) setAligning(null, null, null);
       });
 
     return () => {
       cancelled = true;
       unlisten?.();
-      setAligning(null, null);
+      setAligning(null, null, null);
     };
-  }, [autoAlignUnsynced, loading, lyrics, trackId, provider, setAligning]);
+  }, [autoAlignUnsynced, alignModelId, loading, lyrics, trackId, provider, setAligning]);
   const { items, isSyllableMode, hasDuetLines } = useMemo(
     () => buildPreparedItems(lines, duration, showMidInterludes),
     [lines, duration, showMidInterludes],

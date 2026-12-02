@@ -354,13 +354,24 @@ impl AlignEngine {
         }
     }
 
-    pub fn get_cached(&self, track_id: &str, lines: &[String]) -> Option<Vec<LyricLine>> {
-        let key = align_cache_key(track_id, lines);
+    pub fn get_cached(
+        &self,
+        track_id: &str,
+        model_id: AlignModelId,
+        lines: &[String],
+    ) -> Option<Vec<LyricLine>> {
+        let key = align_cache_key(track_id, model_id, lines);
         self.line_cache.lock().ok()?.get(&key).cloned()
     }
 
-    pub fn put_cached(&self, track_id: &str, lines: &[String], aligned: Vec<LyricLine>) {
-        let key = align_cache_key(track_id, lines);
+    pub fn put_cached(
+        &self,
+        track_id: &str,
+        model_id: AlignModelId,
+        lines: &[String],
+        aligned: Vec<LyricLine>,
+    ) {
+        let key = align_cache_key(track_id, model_id, lines);
         if let Ok(mut guard) = self.line_cache.lock() {
             if guard.len() >= 64 {
                 guard.clear();
@@ -662,7 +673,7 @@ impl AlignEngine {
     }
 }
 
-fn align_cache_key(track_id: &str, lines: &[String]) -> String {
+fn align_cache_key(track_id: &str, model_id: AlignModelId, lines: &[String]) -> String {
     let mut hash: u64 = 14695981039346656037;
     for line in lines {
         for b in line.trim().as_bytes() {
@@ -672,7 +683,7 @@ fn align_cache_key(track_id: &str, lines: &[String]) -> String {
         hash ^= b'\n' as u64;
         hash = hash.wrapping_mul(1099511628211);
     }
-    format!("{track_id}:{hash:016x}")
+    format!("{track_id}:{model_id:?}:{hash:016x}")
 }
 
 /// 2nd-order Butterworth high-pass (120 Hz) + low-pass (4200 Hz) vocal focus filter.
@@ -873,12 +884,28 @@ fn run_chunked_ctc(
             .map(|&x| ((x as f64 - mean) * inv_std) as f32)
             .collect();
 
-        let input_tensor = Tensor::from_array(([1usize, normalized.len()], normalized))
+        let needs_mask = session
+            .inputs()
+            .iter()
+            .any(|i| i.name() == "attention_mask");
+        let n_len = normalized.len();
+        let input_tensor = Tensor::from_array(([1usize, n_len], normalized))
             .map_err(|e| HushError::Other(format!("ONNX tensor creation failed: {e}")))?;
 
-        let outputs = session
-            .run(ort::inputs![input_tensor])
-            .map_err(|e| HushError::Other(format!("CTC ONNX inference failed: {e}")))?;
+        let outputs = if needs_mask {
+            let mask_tensor = Tensor::from_array(([1usize, n_len], vec![1i64; n_len]))
+                .map_err(|e| HushError::Other(format!("ONNX mask creation failed: {e}")))?;
+            session
+                .run(ort::inputs![
+                    "input_values" => input_tensor,
+                    "attention_mask" => mask_tensor,
+                ])
+                .map_err(|e| HushError::Other(format!("CTC ONNX inference failed: {e}")))?
+        } else {
+            session
+                .run(ort::inputs!["input_values" => input_tensor])
+                .map_err(|e| HushError::Other(format!("CTC ONNX inference failed: {e}")))?
+        };
 
         let (shape, raw) = outputs[0]
             .try_extract_tensor::<f32>()
