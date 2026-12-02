@@ -225,6 +225,9 @@ export interface Settings {
   discordUseCover: boolean;
   artistImages: ArtistImageMode;
   lyricsInterludeDots: boolean;
+  ambientVividness: number;
+  ambientSpeed: number;
+  ambientDither: boolean;
   autoUpdate: boolean;
   sessionName: string;
   sessionRelayUrl: string;

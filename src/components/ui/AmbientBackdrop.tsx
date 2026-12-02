@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 
+import { useSettings } from "../../store/settings";
 import styles from "../../styles/fullscreen.module.css";
 
 type RGB = [number, number, number];
@@ -13,8 +14,8 @@ const DEFAULT_PALETTE: Palette = [
   [0.07, 0.08, 0.12],
 ];
 
-/** How long a new palette takes to dissolve in over the previous one. */
-const CROSSFADE_MS = 1600;
+/** Base duration (ms) for a new palette to dissolve in over the previous one. */
+const BASE_CROSSFADE_MS = 1400;
 
 interface BlobSpec {
   /** Which palette entry paints this blob. */
@@ -24,61 +25,63 @@ interface BlobSpec {
   /** Diameter as a percentage of the backdrop's width. */
   size: number;
   opacity: number;
-  duration: string;
-  delay: string;
+  /** Base loop duration in seconds (scaled inversely by ambientSpeed). */
+  durationSec: number;
+  /** Initial phase offset in seconds (scaled inversely by ambientSpeed). */
+  delaySec: number;
   from: [string, string];
   to: [string, string];
 }
 
 /**
  * Four soft colour masses arranged like the quadrants of the fluid shader this
- * replaced: each one drifts on its own slow loop so the backdrop keeps moving
+ * replaced: each one drifts on its own loop so the backdrop keeps moving
  * without a single frame of JavaScript or canvas work.
  */
 const BLOBS: BlobSpec[] = [
   {
     color: 0,
     left: "-20%",
-    top: "18%",
-    size: 82,
-    opacity: 0.62,
-    duration: "52s",
-    delay: "0s",
-    from: ["-7%", "5%"],
-    to: ["9%", "-8%"],
+    top: "14%",
+    size: 86,
+    opacity: 0.72,
+    durationSec: 32,
+    delaySec: 0,
+    from: ["-12%", "9%"],
+    to: ["14%", "-12%"],
   },
   {
     color: 1,
-    left: "40%",
+    left: "36%",
     top: "-22%",
-    size: 86,
-    opacity: 0.52,
-    duration: "61s",
-    delay: "-14s",
-    from: ["6%", "-6%"],
-    to: ["-9%", "8%"],
+    size: 90,
+    opacity: 0.64,
+    durationSec: 38,
+    delaySec: -9,
+    from: ["11%", "-10%"],
+    to: ["-14%", "12%"],
   },
   {
     color: 2,
     left: "-14%",
     top: "-26%",
-    size: 74,
-    opacity: 0.56,
-    duration: "47s",
-    delay: "-27s",
-    from: ["5%", "7%"],
-    to: ["-6%", "-9%"],
+    size: 78,
+    opacity: 0.68,
+    durationSec: 29,
+    delaySec: -17,
+    from: ["9%", "11%"],
+    to: ["-11%", "-13%"],
   },
   {
     color: 3,
-    left: "44%",
-    top: "32%",
-    size: 80,
-    opacity: 0.58,
-    duration: "57s",
-    delay: "-8s",
-    from: ["-8%", "-5%"],
-    to: ["8%", "7%"],
+    left: "40%",
+    top: "28%",
+    size: 84,
+    opacity: 0.68,
+    durationSec: 35,
+    delaySec: -5,
+    from: ["-13%", "-9%"],
+    to: ["12%", "11%"],
   },
 ];
 
@@ -215,8 +218,8 @@ function extractPalette(img: HTMLImageElement): Palette {
     if (tooClose && ranked.length > 4) continue;
 
     // Normalize into a rich, luminous backdrop band (not too dark, not washed out)
-    const boostS = s > 0.08 ? Math.min(1, s * 1.28 + 0.08) : s;
-    const boostL = Math.max(0.16, Math.min(0.56, l * 0.92 + 0.05));
+    const boostS = s > 0.08 ? Math.min(1, s * 1.42 + 0.12) : s;
+    const boostL = Math.max(0.2, Math.min(0.6, l * 0.95 + 0.08));
     picked.push(hslToRgb(h, boostS, boostL));
     pickedHues.push(h);
   }
@@ -260,6 +263,18 @@ export function AmbientBackdrop({
   playing,
   className = "",
 }: AmbientBackdropProps) {
+  const vividness = useSettings(
+    (state) => state.settings?.ambientVividness ?? 1.25,
+  );
+  const speed = useSettings((state) => state.settings?.ambientSpeed ?? 1.5);
+  const dither = useSettings((state) => state.settings?.ambientDither ?? true);
+
+  const clampedVividness = Math.min(2, Math.max(0.5, vividness));
+  const clampedSpeed = Math.min(3, Math.max(0.25, speed));
+  const crossfadeMs = Math.round(
+    Math.min(2200, Math.max(450, BASE_CROSSFADE_MS / clampedSpeed)),
+  );
+
   const [palette, setPalette] = useState<Palette>(DEFAULT_PALETTE);
   const [layers, setLayers] = useState<BackdropLayer[]>(() => [
     { id: 0, palette: clonePalette(DEFAULT_PALETTE), entering: false },
@@ -300,47 +315,65 @@ export function AmbientBackdrop({
     if (layers.length < 2) return;
     const timer = window.setTimeout(() => {
       setLayers((current) => current.slice(-1));
-    }, CROSSFADE_MS + 120);
+    }, crossfadeMs + 120);
     return () => window.clearTimeout(timer);
-  }, [layers]);
+  }, [layers, crossfadeMs]);
 
-  const rootClass = [styles.ambientGlowLayer, playing ? "" : styles.ambientGlowPaused, className]
+  const rootClass = [
+    styles.ambientGlowLayer,
+    playing ? "" : styles.ambientGlowPaused,
+    className,
+  ]
     .filter(Boolean)
     .join(" ");
 
+  const rootStyle = {
+    "--ambient-saturate": (0.85 + clampedVividness * 0.45).toFixed(3),
+    "--ambient-brightness": (0.82 + clampedVividness * 0.22).toFixed(3),
+  } as CSSProperties;
+
   return (
-    <div className={rootClass} aria-hidden="true">
+    <div className={rootClass} style={rootStyle} aria-hidden="true">
       {layers.map((layer) => (
         <div
           key={layer.id}
           className={`${styles.ambientGlowLayerInner} ${
             layer.entering ? styles.ambientGlowEnter : ""
           }`}
-          style={{ animationDuration: `${CROSSFADE_MS}ms` }}
+          style={{ animationDuration: `${crossfadeMs}ms` }}
         >
-          {BLOBS.map((blob, index) => (
-            <div
-              key={index}
-              className={styles.ambientBlob}
-              style={
-                {
-                  left: blob.left,
-                  top: blob.top,
-                  width: `${blob.size}%`,
-                  "--blob-color": rgba(layer.palette[blob.color], blob.opacity),
-                  "--blob-fade": rgba(layer.palette[blob.color], 0),
-                  "--blob-duration": blob.duration,
-                  "--blob-delay": blob.delay,
-                  "--blob-from-x": blob.from[0],
-                  "--blob-from-y": blob.from[1],
-                  "--blob-to-x": blob.to[0],
-                  "--blob-to-y": blob.to[1],
-                } as CSSProperties
-              }
-            />
-          ))}
+          {BLOBS.map((blob, index) => {
+            const opacity = Math.min(
+              0.92,
+              blob.opacity * (0.62 + clampedVividness * 0.34),
+            );
+            const duration = `${(blob.durationSec / clampedSpeed).toFixed(2)}s`;
+            const delay = `${(blob.delaySec / clampedSpeed).toFixed(2)}s`;
+            return (
+              <div
+                key={index}
+                className={styles.ambientBlob}
+                style={
+                  {
+                    left: blob.left,
+                    top: blob.top,
+                    width: `${blob.size}%`,
+                    "--blob-color": rgba(layer.palette[blob.color], opacity),
+                    "--blob-fade": rgba(layer.palette[blob.color], 0),
+                    "--blob-duration": duration,
+                    "--blob-delay": delay,
+                    "--blob-from-x": blob.from[0],
+                    "--blob-from-y": blob.from[1],
+                    "--blob-to-x": blob.to[0],
+                    "--blob-to-y": blob.to[1],
+                  } as CSSProperties
+                }
+              />
+            );
+          })}
         </div>
       ))}
+      {dither ? <div className={styles.ambientDither} /> : null}
     </div>
   );
 }
