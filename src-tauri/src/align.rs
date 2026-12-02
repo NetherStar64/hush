@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use futures_util::StreamExt;
@@ -464,13 +464,11 @@ impl AlignEngine {
             .lock()
             .map_err(|_| HushError::Other("Aligner session lock poisoned.".into()))?;
         if let std::collections::hash_map::Entry::Vacant(entry) = guard.entry(model_id) {
-            let env = ort::init()
-                .build()
-                .map_err(|e| HushError::Other(format!("ONNX environment init failed: {e}")))?;
+            let env = shared_ort_env()?;
             let threads = std::thread::available_parallelism()
                 .map(|n| n.get().clamp(2, 6))
                 .unwrap_or(4);
-            let session = Session::builder(&env)
+            let session = Session::builder(env)
                 .map_err(|e| HushError::Other(format!("ONNX session builder failed: {e}")))?
                 .with_optimization_level(GraphOptimizationLevel::Level3)
                 .map_err(|e| HushError::Other(format!("ONNX optimization level failed: {e}")))?
@@ -671,6 +669,15 @@ impl AlignEngine {
             aligned_lines,
         })
     }
+}
+
+static ORT_ENV: OnceLock<std::result::Result<ort::environment::Environment, String>> =
+    OnceLock::new();
+
+fn shared_ort_env() -> Result<&'static ort::environment::Environment> {
+    let res = ORT_ENV.get_or_init(|| ort::init().build().map_err(|e| e.to_string()));
+    res.as_ref()
+        .map_err(|e| HushError::Other(format!("ONNX environment init failed: {e}")))
 }
 
 fn align_cache_key(track_id: &str, model_id: AlignModelId, lines: &[String]) -> String {
