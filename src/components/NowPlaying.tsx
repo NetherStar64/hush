@@ -2,7 +2,6 @@ import {
   Captions,
   ChevronDown,
   Heart,
-  Music2,
   Pause,
   Play,
   Repeat,
@@ -12,20 +11,16 @@ import {
   SkipForward,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import { formatTime, isExplicit } from "../lib/format";
 import type { TrackInfo } from "../lib/types";
 import { usePresence } from "../lib/usePresence";
 import { useLibrary } from "../store/library";
-import {
-  PROVIDER_HINTS,
-  PROVIDER_LABELS,
-  useLyricsProvider,
-} from "../store/lyrics";
 import { usePlayer } from "../store/player";
 import { useSettings } from "../store/settings";
 import fullscreen from "../styles/fullscreen.module.css";
+import { LyricsSourceMenu } from "./lyrics/LyricsSourceMenu";
 import { AmbientBackdrop } from "./ui/AmbientBackdrop";
 import { Artwork } from "./ui/Artwork";
 import { ExplicitBadge } from "./ui/ExplicitBadge";
@@ -38,12 +33,12 @@ import { WindowControls } from "./ui/WindowControls";
 export const LYRICS_VISIBLE_KEY = "hush.fullscreen.lyrics";
 
 export function NowPlaying() {
+  const navigate = useNavigate();
   const open = usePlayer((state) => state.nowPlayingOpen);
   const setOpen = usePlayer((state) => state.setNowPlayingOpen);
   const stars = useLibrary((state) => state.stars);
   const toggleStar = useLibrary((state) => state.toggleStar);
-  const provider = useLyricsProvider((state) => state.provider);
-  const cycleProvider = useLyricsProvider((state) => state.cycleProvider);
+  const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const [lyricsVisible, setLyricsVisible] = useState(() => {
     try {
       return localStorage.getItem(LYRICS_VISIBLE_KEY) !== "0";
@@ -127,11 +122,11 @@ export function NowPlaying() {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape" && !sourceMenuOpen) setOpen(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, setOpen]);
+  }, [open, setOpen, sourceMenuOpen]);
 
   // The mini player can ask the main window to open straight into lyrics.
   useEffect(() => {
@@ -361,17 +356,24 @@ export function NowPlaying() {
 
         {lyricsVisible ? (
           <div className={fullscreen.ambientLyrics}>
-            <div className={fullscreen.lyricsProviderBar}>
-              <button
-                type="button"
-                className={fullscreen.providerBtn}
-                onClick={cycleProvider}
-                title={`Lyrics provider: ${PROVIDER_LABELS[provider]} (${PROVIDER_HINTS[provider]}). Click to switch.`}
-                aria-label={`Lyrics provider: ${PROVIDER_LABELS[provider]}. Click to switch.`}
-              >
-                <Music2 size={13} />
-                {PROVIDER_LABELS[provider]}
-              </button>
+            <div
+              className={`${fullscreen.lyricsProviderBar} ${
+                sourceMenuOpen ? fullscreen.lyricsProviderBarOpen : ""
+              }`}
+            >
+              <LyricsSourceMenu
+                trackId={track?.id}
+                variant="fullscreen"
+                onOpenChange={setSourceMenuOpen}
+                onEditLyrics={
+                  track
+                    ? () => {
+                        setOpen(false);
+                        navigate(`/lyrics/${track.id}`);
+                      }
+                    : undefined
+                }
+              />
             </div>
             <div className={fullscreen.ambientLyricsBody}>
               {track ? (

@@ -13,6 +13,8 @@ export const BLUR_MULTIPLIER = 1.25;
 export const BLUR_MAX_PX = BLUR_MULTIPLIER * 5 + BLUR_MULTIPLIER * 0.465;
 
 const MIN_LETTER_CAPABLE_MS = 1000;
+const MIN_SYLLABLE_ACCENT_MS = 700;
+const SWEEP_PAUSE_GAP_MS = 80;
 const EMPHASIS_START_SHIFT_MS = 0;
 const EMPHASIS_END_SHIFT_MS = -250;
 
@@ -225,7 +227,15 @@ function joinSplitWords(syllables: JoinableSyllable[]): JoinableSyllable[] {
       end += 1;
     }
     const run = syllables.slice(i, end + 1);
-    if (run.length > 1 && isOneWord(run) && isSungSteadily(run)) {
+    const hasAccentedSyllable = run.some(
+      (p) => p.endMs - p.startMs >= MIN_SYLLABLE_ACCENT_MS,
+    );
+    if (
+      run.length > 1 &&
+      !hasAccentedSyllable &&
+      isOneWord(run) &&
+      isSungSteadily(run)
+    ) {
       joined.push({
         text: run.map((p) => p.text).join(""),
         startMs: run[0].startMs,
@@ -349,18 +359,27 @@ function prepareWords(
       continue;
     }
 
-    // Multi-syllable word kept split (e.g. uneven pace): judge as a whole for
-    // Bloom emphasis & wordLetters, sharing one FlameGroup if split.
+    // Multi-syllable word kept split: allow individual held syllables to be
+    // accented on their own instead of forcing whole-word emphasis.
     const slice = joined.slice(i, end + 1);
     const wholeDuration = slice[slice.length - 1].endMs - slice[0].startMs;
     const partChars = slice.map((p) => splitLetters(p.text));
     const totalLetters = partChars.reduce((s, arr) => s + arr.length, 0);
-    const split =
+    const isRtlWord = slice.some((p) => isRtlText(p.text));
+
+    // Check which individual syllables qualify for syllable-level accent.
+    const sylAccented = slice.map((syl, k) => {
+      if (isBackground || isRtlWord || partChars[k].length === 0) return false;
+      return syl.endMs - syl.startMs >= MIN_SYLLABLE_ACCENT_MS;
+    });
+    const anySylAccented = sylAccented.some(Boolean);
+    const splitWholeWord =
+      !anySylAccented &&
       totalLetters > 0 &&
       isLetterCapable(totalLetters, wholeDuration, isBackground) &&
-      !slice.some((p) => isRtlText(p.text));
+      !isRtlWord;
 
-    const flameGroup: FlameGroupSpec | undefined = split
+    const flameGroup: FlameGroupSpec | undefined = splitWholeWord
       ? {
           id: `${lineKey}-fg-${i}`,
           startMs: slice[0].startMs + EMPHASIS_START_SHIFT_MS,
@@ -377,7 +396,10 @@ function prepareWords(
       const syl = slice[k];
       const chars = partChars[k];
       const idx = i + k;
-      if (split && chars.length > 0 && flameGroup) {
+      const shouldSplitSyl =
+        chars.length > 0 && (splitWholeWord || sylAccented[k]);
+
+      if (shouldSplitSyl) {
         const startMs = syl.startMs + EMPHASIS_START_SHIFT_MS;
         const endMs = Math.max(startMs + 1, syl.endMs + EMPHASIS_END_SHIFT_MS);
         const times = computeLetterTimes(chars, startMs, endMs, syl);
@@ -387,9 +409,8 @@ function prepareWords(
           endMs,
           isPartOfWord: syl.isPartOfWord,
           isLastInLine: idx === joined.length - 1,
-          wordLetters: totalLetters,
-          flameGroup,
-          flameOffset,
+          wordLetters: splitWholeWord ? totalLetters : chars.length,
+          ...(flameGroup ? { flameGroup, flameOffset } : {}),
           letters: chars.map((char, cIdx) => ({
             char,
             isSpace: char.trim().length === 0,
@@ -405,7 +426,7 @@ function prepareWords(
           endMs: syl.endMs,
           isPartOfWord: syl.isPartOfWord,
           isLastInLine: idx === joined.length - 1,
-          wordLetters: totalLetters,
+          wordLetters: anySylAccented ? chars.length : totalLetters,
         });
       }
     }
@@ -475,6 +496,62 @@ function stripOuterParens(text: string): string {
   return trimmed;
 }
 
+/**
+ * When a provider embeds background vocals inline inside `syllables` using
+ * parentheses — e.g. `Now I'm so anxious at the function ('Merican girl)` —
+ * separate the parenthesized run into `background` so it renders as a smaller
+ * sibling `.bgLine` with its own independent timing.
+ */
+export function splitInlineBackground(line: LyricLine): {
+  leadText: string;
+  leadSyllables?: LyricSyllable[];
+  background?: LyricSyllable[];
+} {
+  if (line.background?.length || !line.syllables?.length) {
+    return {
+      leadText: line.text,
+      leadSyllables: line.syllables,
+      background: line.background,
+    };
+  }
+
+  let depth = 0;
+  const lead: LyricSyllable[] = [];
+  const bg: LyricSyllable[] = [];
+
+  for (const syl of line.syllables) {
+    const raw = syl.text;
+    const opens = (raw.match(/\(/g) ?? []).length;
+    const closes = (raw.match(/\)/g) ?? []).length;
+
+    if (depth > 0 || opens > 0) {
+      depth = Math.max(0, depth + opens - closes);
+      const cleaned = raw.replace(/[()]/g, "");
+      if (cleaned.trim()) {
+        bg.push({ ...syl, text: cleaned, isBackground: true });
+      }
+    } else {
+      lead.push(syl);
+    }
+  }
+
+  // Only split if there is BOTH lead vocal content AND cleanly closed paren BG
+  if (depth === 0 && lead.length > 0 && bg.length > 0) {
+    const leadText = lead.map((s) => s.text).join("").trim();
+    return {
+      leadText,
+      leadSyllables: lead,
+      background: bg,
+    };
+  }
+
+  return {
+    leadText: line.text,
+    leadSyllables: line.syllables,
+    background: line.background,
+  };
+}
+
 export function buildPreparedItems(
   lines: LyricLine[],
   durationSec: number,
@@ -542,10 +619,12 @@ export function buildPreparedItems(
 
     // Spring (Default) mode: line ends at its real vocal end time so pauses
     // between lines do not keep the previous line highlighted.
+    const splitLine = splitInlineBackground(line);
+    const effectiveText = splitLine.leadText.trim();
     const standaloneBg = isStandaloneAdlib(line);
     const lineKey = `line-${line.startMs}-${i}`;
-    const prepared = line.syllables?.length
-      ? prepareWords(line.syllables, standaloneBg, lineKey)
+    const prepared = splitLine.leadSyllables?.length
+      ? prepareWords(splitLine.leadSyllables, standaloneBg, lineKey)
       : undefined;
 
     items.push({
@@ -554,29 +633,29 @@ export function buildPreparedItems(
       startMs: line.startMs,
       endMs: leadEndMs,
       leadEndMs,
-      text: standaloneBg ? stripOuterParens(trimmed) : trimmed || "…",
+      text: standaloneBg ? stripOuterParens(effectiveText) : effectiveText || "…",
       oppositeAligned: Boolean(line.oppositeAligned),
       isBackground: standaloneBg,
-      isRtl: isRtlText(trimmed),
+      isRtl: isRtlText(effectiveText),
       wordGroups: prepared?.wordGroups,
       flatWords: prepared?.flatWords,
     });
 
     // Background vocals are SEPARATE sibling `.line.bg-line` items with their
     // own startMs/endMs (exact match to Syllable.ts lines 458-569).
-    if (line.background?.length) {
-      const bgStart = line.background[0].startMs;
+    if (splitLine.background?.length) {
+      const bgStart = splitLine.background[0].startMs;
       const bgEnd = Math.max(
         bgStart + 1,
-        line.background[line.background.length - 1].endMs,
+        splitLine.background[splitLine.background.length - 1].endMs,
       );
-      const bgText = line.background
+      const bgText = splitLine.background
         .map((s) => s.text)
         .join("")
         .trim();
       if (bgText) {
         const bgKey = `bg-${bgStart}-${i}`;
-        const bgPrepared = prepareWords(line.background, true, bgKey);
+        const bgPrepared = prepareWords(splitLine.background, true, bgKey);
         items.push({
           kind: "line",
           key: bgKey,
@@ -853,15 +932,22 @@ export function updateLineSweep(
   for (let i = 0; i < spans.length; i += 1) {
     const span = spans[i];
     const word = words[i];
+    const hasPauseBefore =
+      i > 0 && word.startMs - words[i - 1].endMs > SWEEP_PAUSE_GAP_MS;
+    const hasPauseAfter =
+      i + 1 < spans.length &&
+      words[i + 1].startMs - word.endMs > SWEEP_PAUSE_GAP_MS;
     const start = span.x - half;
-    const from = span.rowStart ? start : Math.max(start, carried);
-    const to = Math.max(from, span.x + span.w + sweep.fade * span.reach - half);
-    carried = to;
+    const from =
+      span.rowStart || hasPauseBefore ? start : Math.max(start, carried);
+    const reach = hasPauseAfter ? LINE_SWEEP.Reach.RowEnd : span.reach;
+    const to = Math.max(from, span.x + span.w + sweep.fade * reach - half);
+    carried = hasPauseAfter ? -Infinity : to;
     let at = -Infinity;
     if (positionMs >= word.endMs) {
       at = to;
       const lit = span.x + span.w + half;
-      if (span.rowEnd && to < lit) {
+      if ((span.rowEnd || hasPauseAfter) && to < lit) {
         at =
           to +
           (lit - to) *
@@ -881,8 +967,10 @@ export function updateLineSweep(
   let before = -Infinity;
   for (let i = 0; i < spans.length; i += 1) {
     const span = spans[i];
-    if (span.rowStart) before = -Infinity;
     const word = words[i];
+    const hasPauseBefore =
+      i > 0 && word.startMs - words[i - 1].endMs > SWEEP_PAUSE_GAP_MS;
+    if (span.rowStart || hasPauseBefore) before = -Infinity;
     const at = edges[i];
     if (positionMs >= word.endMs) edges[i] = reached;
     else if (positionMs <= word.startMs) edges[i] = before;

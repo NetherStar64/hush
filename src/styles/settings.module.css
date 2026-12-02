@@ -76,18 +76,11 @@
 }
 
 .settingsOverlay.settingsOverlay {
-  background: rgba(6, 6, 9, 0.48);
-  /* Keep the blur on the overlay only. Nesting another backdrop-filter on the
-     sheet makes WebKit drop the effect. */
-  backdrop-filter: blur(48px) saturate(180%);
-  -webkit-backdrop-filter: blur(48px) saturate(180%);
+  background: rgba(5, 5, 8, 0.56);
 }
 
 .settingsModal.settingsModal {
   max-width: 620px;
-  background: var(--glass-bg);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
 }
 .modalHead {
   display: flex;

@@ -270,6 +270,71 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
           />
         </div>
       ) : null}
+
+      <div>
+        <div className={styles.rowBetween}>
+          <div>
+            <div className={styles.rowLabel}>Ambient backdrop vividness</div>
+            <div className={styles.rowHint}>
+              Color richness and glow intensity behind the fullscreen player.
+            </div>
+          </div>
+          <span className={styles.preampValue}>
+            {Math.round((form.ambientVividness ?? 1.25) * 100)}%
+          </span>
+        </div>
+        <Slider
+          value={Math.round(((form.ambientVividness ?? 1.25) - 0.5) * 20)}
+          max={30}
+          step={1}
+          ariaLabel="Ambient backdrop vividness"
+          onChange={(value) =>
+            update({
+              ambientVividness: Math.round((0.5 + value / 20) * 100) / 100,
+            })
+          }
+        />
+      </div>
+
+      <div>
+        <div className={styles.rowBetween}>
+          <div>
+            <div className={styles.rowLabel}>Ambient backdrop speed</div>
+            <div className={styles.rowHint}>
+              How quickly the fullscreen color field drifts and transitions.
+            </div>
+          </div>
+          <span className={styles.preampValue}>
+            {(form.ambientSpeed ?? 1.5).toFixed(2).replace(/\.00$/, "")}x
+          </span>
+        </div>
+        <Slider
+          value={Math.round(((form.ambientSpeed ?? 1.5) - 0.25) * 4)}
+          max={11}
+          step={1}
+          ariaLabel="Ambient backdrop speed"
+          onChange={(value) =>
+            update({
+              ambientSpeed: Math.round((0.25 + value / 4) * 100) / 100,
+            })
+          }
+        />
+      </div>
+
+      <div className={styles.rowBetween}>
+        <div>
+          <div className={styles.rowLabel}>Backdrop dithering</div>
+          <div className={styles.rowHint}>
+            Add fine grain over the ambient gradients to reduce visible color
+            banding.
+          </div>
+        </div>
+        <Switch
+          checked={form.ambientDither ?? true}
+          onChange={(value) => update({ ambientDither: value })}
+          label="Backdrop dithering"
+        />
+      </div>
     </div>
   );
 }

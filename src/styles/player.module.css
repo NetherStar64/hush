@@ -675,6 +675,12 @@
   initial-value: 0.18;
 }
 
+@property --blur-amount {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
 @property --slm-gradient-position {
   syntax: "<percentage>";
   inherits: false;
@@ -757,7 +763,8 @@
   transition:
     scale 0.35s cubic-bezier(0.4, 0.1, 0, 1) 0.05s,
     opacity 0.2s cubic-bezier(0.61, 1, 0.88, 1),
-    --slr-sung-alpha 0.35s cubic-bezier(0.39, 0.575, 0.565, 1) 0.25s;
+    --blur-amount 0.45s cubic-bezier(0.39, 0.575, 0.565, 1),
+    --slr-sung-alpha 0.4s cubic-bezier(0.39, 0.575, 0.565, 1) 0.08s;
 }
 /* Rounded translucent hover pill behind non-interlude lines */
 .lyricsWrapAmbient .lyricLine:not(.musicalLine)::before {
@@ -839,7 +846,8 @@
 .lyricsWrapAmbient .lyricLine[data-line-state="sung"] .letter {
   text-shadow: 0 0 var(--blur-amount, 0px) rgba(255, 255, 255, var(--slr-sung-alpha));
 }
-.lyricsWrapAmbient .lyricLine[data-line-state="sung"]:not(.lineSettling) .letter {
+.lyricsWrapAmbient .lyricLine[data-line-state="sung"].lineSettling .word,
+.lyricsWrapAmbient .lyricLine[data-line-state="sung"].lineSettling .letter {
   text-shadow:
     0 0 var(--blur-amount, 0px) rgba(255, 255, 255, var(--slr-sung-alpha)),
     0 0 var(--text-shadow-blur-radius, 4px)
@@ -853,7 +861,8 @@
   transition:
     scale 0.5s cubic-bezier(0.4, 0.1, 0, 1) 0.15s,
     opacity 0.2s cubic-bezier(0.61, 1, 0.88, 1),
-    --slr-sung-alpha 0.35s cubic-bezier(0.39, 0.575, 0.565, 1) 0.25s;
+    --blur-amount 0.35s cubic-bezier(0.39, 0.575, 0.565, 1),
+    --slr-sung-alpha 0s;
 }
 
 /* Line-synced fallback (no word/syllable timings): whole-line smooth fade */
@@ -863,12 +872,14 @@
   transition:
     scale 0.35s cubic-bezier(0.4, 0.1, 0, 1) 0.05s,
     opacity 0.2s cubic-bezier(0.37, 0, 0.63, 1),
+    --blur-amount 0.45s cubic-bezier(0.39, 0.575, 0.565, 1),
     --slr-sung-alpha 0.4s cubic-bezier(0.33, 0, 0.2, 1) !important;
 }
 .lyricsWrapAmbient .lyricsScroll[data-lyrics-type="Line"] .lyricLine[data-line-state="active"]:not(.musicalLine) {
   transition:
     scale 0.5s cubic-bezier(0.4, 0.1, 0, 1) 0.15s,
     opacity 0.2s cubic-bezier(0.37, 0, 0.63, 1),
+    --blur-amount 0.35s cubic-bezier(0.39, 0.575, 0.565, 1),
     --slr-sung-alpha 0.3s cubic-bezier(0.33, 0, 0.2, 1) !important;
 }
 
@@ -921,8 +932,7 @@
 
 /* Continuous 0.882em Bloom sweep gradient + Spring luminous glow on active words & letters */
 .lyricsWrapAmbient .lyricLine[data-line-state="active"] .word,
-.lyricsWrapAmbient .lyricLine[data-line-state="active"] .letter,
-.lyricsWrapAmbient .lineSettling .letter {
+.lyricsWrapAmbient .lyricLine[data-line-state="active"] .letter {
   --slr-fade-width: 0.882em;
   background-image: linear-gradient(
     to right,

@@ -227,6 +227,9 @@ export interface Settings {
   lyricsInterludeDots: boolean;
   fullscreenAutoHideChrome: boolean;
   fullscreenAutoHideSeconds: number;
+  ambientVividness: number;
+  ambientSpeed: number;
+  ambientDither: boolean;
   autoUpdate: boolean;
   sessionName: string;
   sessionRelayUrl: string;
@@ -323,6 +326,11 @@ export interface GainEvent {
 export interface WaveformData {
   peaks: number[];
   complete: boolean;
+}
+
+export interface EditorWaveform {
+  hopMs: number;
+  peaks: number[];
 }
 
 export interface WaveformEvent {
