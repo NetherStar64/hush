@@ -40,6 +40,10 @@
 }
 
 /* ---------- Top bar ---------- */
+.overlayIdle,
+.overlayIdle * {
+  cursor: none !important;
+}
 .top {
   position: relative;
   z-index: 2;
@@ -48,6 +52,12 @@
   justify-content: flex-end;
   gap: 12px;
   padding: 16px 24px;
+  transition: opacity 260ms ease, transform 260ms ease;
+}
+.topHidden {
+  opacity: 0;
+  transform: translateY(-10px);
+  pointer-events: none;
 }
 .topActions {
   display: flex;

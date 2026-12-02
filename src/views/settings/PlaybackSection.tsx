@@ -231,6 +231,46 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
         />
       </div>
 
+      <div className={styles.rowBetween}>
+        <div>
+          <div className={styles.rowLabel}>Auto-hide fullscreen bar &amp; cursor</div>
+          <div className={styles.rowHint}>
+            Hide the top controls and mouse pointer after a period of inactivity
+            in fullscreen mode.
+          </div>
+        </div>
+        <Switch
+          checked={form.fullscreenAutoHideChrome ?? true}
+          onChange={(value) => update({ fullscreenAutoHideChrome: value })}
+          label="Auto-hide fullscreen bar and cursor"
+        />
+      </div>
+
+      {(form.fullscreenAutoHideChrome ?? true) ? (
+        <div>
+          <div className={styles.rowBetween}>
+            <div>
+              <div className={styles.rowLabel}>Auto-hide delay</div>
+              <div className={styles.rowHint}>
+                Seconds of inactivity before hiding the top bar and cursor.
+              </div>
+            </div>
+            <span className={styles.preampValue}>
+              {form.fullscreenAutoHideSeconds ?? 4}s
+            </span>
+          </div>
+          <Slider
+            value={Math.max(0, (form.fullscreenAutoHideSeconds ?? 4) - 2)}
+            max={13}
+            step={1}
+            ariaLabel="Fullscreen auto-hide delay"
+            onChange={(value) =>
+              update({ fullscreenAutoHideSeconds: Math.round(value) + 2 })
+            }
+          />
+        </div>
+      ) : null}
+
       <div>
         <div className={styles.rowBetween}>
           <div>

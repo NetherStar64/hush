@@ -10,7 +10,7 @@ import {
   SkipBack,
   SkipForward,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { formatTime, isExplicit } from "../lib/format";
@@ -18,6 +18,7 @@ import type { TrackInfo } from "../lib/types";
 import { usePresence } from "../lib/usePresence";
 import { useLibrary } from "../store/library";
 import { usePlayer } from "../store/player";
+import { useSettings } from "../store/settings";
 import fullscreen from "../styles/fullscreen.module.css";
 import { LyricsSourceMenu } from "./lyrics/LyricsSourceMenu";
 import { AmbientBackdrop } from "./ui/AmbientBackdrop";
@@ -61,6 +62,55 @@ export function NowPlaying() {
 
   const { mounted, closing } = usePresence(open, 220);
 
+  const autoHideChrome = useSettings(
+    (state) => state.settings?.fullscreenAutoHideChrome ?? true,
+  );
+  const autoHideSeconds = useSettings(
+    (state) => state.settings?.fullscreenAutoHideSeconds ?? 4,
+  );
+  const [chromeIdle, setChromeIdle] = useState(false);
+  const topBarHoverRef = useRef(false);
+
+  useEffect(() => {
+    if (!open || !autoHideChrome) {
+      setChromeIdle(false);
+      return;
+    }
+
+    const delayMs = Math.min(15, Math.max(2, autoHideSeconds)) * 1000;
+    let timer = 0;
+
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (!topBarHoverRef.current) {
+          setChromeIdle(true);
+        }
+      }, delayMs);
+    };
+
+    const onActivity = () => {
+      setChromeIdle(false);
+      schedule();
+    };
+
+    schedule();
+    window.addEventListener("mousemove", onActivity, { passive: true });
+    window.addEventListener("mousedown", onActivity, { passive: true });
+    window.addEventListener("keydown", onActivity);
+    window.addEventListener("touchstart", onActivity, { passive: true });
+    window.addEventListener("wheel", onActivity, { passive: true });
+
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("mousemove", onActivity);
+      window.removeEventListener("mousedown", onActivity);
+      window.removeEventListener("keydown", onActivity);
+      window.removeEventListener("touchstart", onActivity);
+      window.removeEventListener("wheel", onActivity);
+    };
+  }, [open, autoHideChrome, autoHideSeconds]);
+
   useEffect(() => {
     try {
       localStorage.setItem(LYRICS_VISIBLE_KEY, lyricsVisible ? "1" : "0");
@@ -100,7 +150,7 @@ export function NowPlaying() {
     <section
       className={`${fullscreen.overlay} ${fullscreen.overlayAmbient} ${
         closing ? fullscreen.overlayClosing : ""
-      }`}
+      } ${chromeIdle ? fullscreen.overlayIdle : ""}`}
       aria-label="Fullscreen player"
     >
       <div className={fullscreen.ambientBackdrop} aria-hidden="true">
@@ -108,7 +158,17 @@ export function NowPlaying() {
         <div className={fullscreen.ambientBackdropScrim} />
       </div>
 
-      <div className={fullscreen.top} data-tauri-drag-region>
+      <div
+        className={`${fullscreen.top} ${chromeIdle ? fullscreen.topHidden : ""}`}
+        data-tauri-drag-region
+        onMouseEnter={() => {
+          topBarHoverRef.current = true;
+          setChromeIdle(false);
+        }}
+        onMouseLeave={() => {
+          topBarHoverRef.current = false;
+        }}
+      >
         <div className={fullscreen.topActions}>
           <JamReactButton className={fullscreen.ctrlBtn} placement="down" />
 

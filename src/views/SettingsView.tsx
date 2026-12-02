@@ -135,6 +135,8 @@ function sectionPatch(key: SectionKey, form: Settings): Partial<Settings> {
         fadeSeconds: form.fadeSeconds,
         timelineStyle: form.timelineStyle,
         lyricsInterludeDots: form.lyricsInterludeDots,
+        fullscreenAutoHideChrome: form.fullscreenAutoHideChrome,
+        fullscreenAutoHideSeconds: form.fullscreenAutoHideSeconds,
         ambientVividness: form.ambientVividness,
         ambientSpeed: form.ambientSpeed,
         ambientDither: form.ambientDither,
