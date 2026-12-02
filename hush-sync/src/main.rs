@@ -6,7 +6,8 @@ use std::task::{Context, Poll};
 
 use futures_util::{SinkExt, StreamExt};
 use hush_session_protocol::{
-    ClientMessage, Member, ServerMessage, SessionState, CODE_LEN, MAX_MEMBERS, PROTOCOL_VERSION,
+    ClientMessage, Member, PublicRoom, ServerMessage, SessionState, CODE_LEN, MAX_MEMBERS,
+    PROTOCOL_VERSION,
 };
 use rand::Rng;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -82,6 +83,8 @@ struct Room {
     members: HashMap<String, MemberEntry>,
     last_state: Option<SessionState>,
     guest_queue_enabled: bool,
+    reactions_enabled: bool,
+    is_private: bool,
 }
 
 impl Room {
@@ -215,15 +218,16 @@ fn safe_content_type(value: Option<&str>) -> String {
     }
 }
 
-async fn write_http_response(
+async fn write_http_response_with_cache(
     stream: &mut TcpStream,
     status: &str,
     content_type: &str,
+    cache_control: &str,
     body: &[u8],
     include_body: bool,
 ) {
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nCache-Control: public, max-age=86400\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nCache-Control: {cache_control}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(head.as_bytes()).await;
@@ -231,6 +235,82 @@ async fn write_http_response(
         let _ = stream.write_all(body).await;
     }
     let _ = stream.shutdown().await;
+}
+
+async fn write_http_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+    include_body: bool,
+) {
+    write_http_response_with_cache(
+        stream,
+        status,
+        content_type,
+        "public, max-age=86400",
+        body,
+        include_body,
+    )
+    .await;
+}
+
+async fn handle_rooms_http(mut stream: TcpStream, registry: Registry, method: &str) {
+    if method != "GET" && method != "HEAD" {
+        write_http_response_with_cache(
+            &mut stream,
+            "405 Method Not Allowed",
+            "text/plain",
+            "no-store",
+            b"method not allowed",
+            true,
+        )
+        .await;
+        return;
+    }
+
+    let list: Vec<PublicRoom> = {
+        let rooms = registry.lock().await;
+        let mut out: Vec<PublicRoom> = rooms
+            .iter()
+            .filter(|(_, room)| !room.members.is_empty() && !room.is_private)
+            .map(|(code, room)| {
+                let host_name = room
+                    .members
+                    .get(&room.host_id)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| "Listener".to_string());
+                let (track, playing) = match &room.last_state {
+                    Some(state) => (state.track.clone(), state.playing),
+                    None => (None, false),
+                };
+                PublicRoom {
+                    code: code.clone(),
+                    host_name,
+                    member_count: room.members.len(),
+                    track,
+                    playing,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.member_count
+                .cmp(&a.member_count)
+                .then(a.host_name.cmp(&b.host_name))
+        });
+        out
+    };
+
+    let body = serde_json::to_vec(&list).unwrap_or_else(|_| b"[]".to_vec());
+    write_http_response_with_cache(
+        &mut stream,
+        "200 OK",
+        "application/json",
+        "no-store",
+        &body,
+        method == "GET",
+    )
+    .await;
 }
 
 async fn handle_cover_http(
@@ -373,6 +453,12 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
         return;
     }
 
+    let clean_path = path.split('?').next().unwrap_or(path);
+    if clean_path == "/rooms" || clean_path.ends_with("/rooms") {
+        handle_rooms_http(stream, registry, method).await;
+        return;
+    }
+
     let stream = PrefixedStream {
         prefix: std::io::Cursor::new(buffered),
         inner: stream,
@@ -448,7 +534,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                     name = trimmed;
                 }
             }
-            ClientMessage::Create => {
+            ClientMessage::Create { is_private } => {
                 if joined.is_some() {
                     let _ = tx.send(ServerMessage::Error {
                         message: "already in a session".into(),
@@ -464,6 +550,8 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                     members: HashMap::new(),
                     last_state: None,
                     guest_queue_enabled: true,
+                    reactions_enabled: true,
+                    is_private,
                 };
                 room.members.insert(
                     id.clone(),
@@ -474,6 +562,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 );
                 let members = room.member_list();
                 let guest_queue_enabled = room.guest_queue_enabled;
+                let reactions_enabled = room.reactions_enabled;
                 rooms.insert(code.clone(), room);
                 drop(rooms);
 
@@ -484,8 +573,10 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                     host_id: id.clone(),
                     members,
                     guest_queue_enabled,
+                    reactions_enabled,
+                    is_private,
                 });
-                eprintln!("[hush-sync] room {code} created by {name}");
+                eprintln!("[hush-sync] room {code} created by {name} (private={is_private})");
             }
             ClientMessage::Join { code } => {
                 if joined.is_some() {
@@ -521,6 +612,8 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 let host_id = room.host_id.clone();
                 let last_state = room.last_state.clone();
                 let guest_queue_enabled = room.guest_queue_enabled;
+                let reactions_enabled = room.reactions_enabled;
+                let is_private = room.is_private;
                 room.broadcast(
                     Some(&id),
                     &ServerMessage::MemberJoined {
@@ -539,6 +632,8 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                     host_id,
                     members,
                     guest_queue_enabled,
+                    reactions_enabled,
+                    is_private,
                 });
                 if let Some(state) = last_state {
                     let _ = tx.send(ServerMessage::State { state });
@@ -637,6 +732,65 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 room.guest_queue_enabled = enabled;
                 room.broadcast(None, &ServerMessage::GuestQueueChanged { enabled });
             }
+            ClientMessage::SetReactionsEnabled { enabled } => {
+                let mut rooms = registry.lock().await;
+                let Some(code) = joined.as_ref() else {
+                    continue;
+                };
+                let Some(room) = rooms.get_mut(code) else {
+                    continue;
+                };
+                if room.host_id != id {
+                    let _ = tx.send(ServerMessage::Error {
+                        message: "only the host can change Jam settings".into(),
+                    });
+                    continue;
+                }
+                room.reactions_enabled = enabled;
+                room.broadcast(None, &ServerMessage::ReactionsEnabledChanged { enabled });
+            }
+            ClientMessage::SetPrivate { is_private } => {
+                let mut rooms = registry.lock().await;
+                let Some(code) = joined.as_ref() else {
+                    continue;
+                };
+                let Some(room) = rooms.get_mut(code) else {
+                    continue;
+                };
+                if room.host_id != id {
+                    let _ = tx.send(ServerMessage::Error {
+                        message: "only the host can change Jam settings".into(),
+                    });
+                    continue;
+                }
+                room.is_private = is_private;
+                room.broadcast(None, &ServerMessage::PrivateChanged { is_private });
+            }
+            ClientMessage::Kick { id: target_id } => {
+                let mut rooms = registry.lock().await;
+                let Some(code) = joined.as_ref() else {
+                    continue;
+                };
+                let Some(room) = rooms.get_mut(code) else {
+                    continue;
+                };
+                if room.host_id != id {
+                    let _ = tx.send(ServerMessage::Error {
+                        message: "only the host can remove listeners".into(),
+                    });
+                    continue;
+                }
+                if target_id == id {
+                    continue;
+                }
+                if let Some(removed) = room.members.remove(&target_id) {
+                    room.order.retain(|m| m != &target_id);
+                    let _ = removed.tx.send(ServerMessage::Kicked {
+                        reason: "Removed by the host".into(),
+                    });
+                    room.broadcast(None, &ServerMessage::MemberLeft { id: target_id });
+                }
+            }
             ClientMessage::TransferHost { to } => {
                 let mut rooms = registry.lock().await;
                 let Some(code) = joined.as_ref() else {
@@ -676,6 +830,10 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 let Some(room) = rooms.get(code) else {
                     continue;
                 };
+                let is_host = room.host_id == id;
+                if !room.reactions_enabled && !is_host {
+                    continue;
+                }
                 room.broadcast(
                     None,
                     &ServerMessage::Reaction {

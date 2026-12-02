@@ -945,11 +945,13 @@ pub fn player_load(
 
 #[tauri::command]
 pub fn player_play(state: State<'_, AppState>) {
+    state.session.set_local_paused(false);
     state.player.send(Command::Play);
 }
 
 #[tauri::command]
 pub fn player_pause(state: State<'_, AppState>) {
+    state.session.set_local_paused(true);
     state.player.send(Command::Pause);
 }
 
@@ -1089,8 +1091,8 @@ pub fn clear_player_session(state: State<'_, AppState>) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn session_create(state: State<'_, AppState>) {
-    state.session.create();
+pub fn session_create(state: State<'_, AppState>, is_private: Option<bool>) {
+    state.session.create(is_private.unwrap_or(false));
 }
 
 #[tauri::command]
@@ -1120,6 +1122,48 @@ pub fn session_queue_add(
 #[tauri::command]
 pub fn session_set_guest_queue(state: State<'_, AppState>, enabled: bool) {
     state.session.set_guest_queue(enabled);
+}
+
+#[tauri::command]
+pub fn session_set_reactions_enabled(state: State<'_, AppState>, enabled: bool) {
+    state.session.set_reactions_enabled(enabled);
+}
+
+#[tauri::command]
+pub fn session_set_private(state: State<'_, AppState>, is_private: bool) {
+    state.session.set_private(is_private);
+}
+
+#[tauri::command]
+pub fn session_kick(state: State<'_, AppState>, id: String) {
+    state.session.kick(id);
+}
+
+#[tauri::command]
+pub async fn session_list_rooms(
+    state: State<'_, AppState>,
+) -> Result<Vec<hush_session_protocol::PublicRoom>> {
+    let settings = state.config.get();
+    let raw = settings.session_relay_url.trim();
+    let base = if raw.is_empty() {
+        "http://127.0.0.1:8787".to_string()
+    } else if let Some(rest) = raw.strip_prefix("ws://") {
+        format!("http://{rest}")
+    } else if let Some(rest) = raw.strip_prefix("wss://") {
+        format!("https://{rest}")
+    } else {
+        raw.to_string()
+    };
+    let url = format!("{}/rooms", base.trim_end_matches('/'));
+    let response = state.http.get(&url).send().await?;
+    if !response.status().is_success() {
+        return Ok(Vec::new());
+    }
+    let rooms = response
+        .json::<Vec<hush_session_protocol::PublicRoom>>()
+        .await
+        .unwrap_or_default();
+    Ok(rooms)
 }
 
 #[tauri::command]

@@ -86,6 +86,9 @@ struct Controller {
     members: Vec<Member>,
     connected: bool,
     guest_queue_enabled: bool,
+    reactions_enabled: bool,
+    is_private: bool,
+    local_paused: bool,
     sync: SyncStatus,
     drift_ms: Option<f64>,
     error: Option<String>,
@@ -135,6 +138,9 @@ pub async fn run(
         members: Vec::new(),
         connected: false,
         guest_queue_enabled: true,
+        reactions_enabled: true,
+        is_private: false,
+        local_paused: false,
         sync: SyncStatus::Idle,
         drift_ms: None,
         error: None,
@@ -160,7 +166,7 @@ pub async fn run(
         tokio::select! {
             command = commands.recv() => {
                 match command {
-                    Some(SessionCommand::Create) => controller.create(),
+                    Some(SessionCommand::Create { is_private }) => controller.create(is_private),
                     Some(SessionCommand::Join { code }) => controller.join(code),
                     Some(SessionCommand::Leave) => controller.leave(),
                     Some(SessionCommand::QueueAdd { track, play_next }) => {
@@ -169,11 +175,23 @@ pub async fn run(
                     Some(SessionCommand::SetGuestQueue { enabled }) => {
                         controller.set_guest_queue(enabled);
                     }
+                    Some(SessionCommand::SetReactionsEnabled { enabled }) => {
+                        controller.set_reactions_enabled(enabled);
+                    }
+                    Some(SessionCommand::SetPrivate { is_private }) => {
+                        controller.set_private(is_private);
+                    }
+                    Some(SessionCommand::Kick { id }) => {
+                        controller.kick(id);
+                    }
                     Some(SessionCommand::TransferHost { to }) => {
                         controller.transfer_host(to);
                     }
                     Some(SessionCommand::React { emoji }) => {
                         controller.react(emoji);
+                    }
+                    Some(SessionCommand::SetLocalPaused { paused }) => {
+                        controller.set_local_paused(paused);
                     }
                     None => break,
                 }
@@ -194,7 +212,7 @@ pub async fn run(
 }
 
 impl Controller {
-    fn create(&mut self) {
+    fn create(&mut self, is_private: bool) {
         if self.role != SessionRole::None {
             return;
         }
@@ -203,6 +221,7 @@ impl Controller {
         self.name = display_name(&settings);
         self.error = None;
         self.connected = false;
+        self.is_private = is_private;
         self.pending_role = Some(SessionRole::Host);
 
         self.start_connection(
@@ -212,7 +231,7 @@ impl Controller {
                     name: self.name.clone(),
                     protocol: PROTOCOL_VERSION,
                 },
-                ClientMessage::Create,
+                ClientMessage::Create { is_private },
             ],
         );
         self.publish();
@@ -262,6 +281,9 @@ impl Controller {
         self.members.clear();
         self.connected = false;
         self.guest_queue_enabled = true;
+        self.reactions_enabled = true;
+        self.is_private = false;
+        self.local_paused = false;
         self.sync = SyncStatus::Idle;
         self.drift_ms = None;
         self.error = None;
@@ -284,6 +306,43 @@ impl Controller {
             return;
         }
         self.send(ClientMessage::SetGuestQueue { enabled });
+    }
+
+    fn set_reactions_enabled(&mut self, enabled: bool) {
+        if self.role != SessionRole::Host || !self.connected {
+            return;
+        }
+        self.send(ClientMessage::SetReactionsEnabled { enabled });
+    }
+
+    fn set_private(&mut self, is_private: bool) {
+        if self.role != SessionRole::Host || !self.connected {
+            return;
+        }
+        self.send(ClientMessage::SetPrivate { is_private });
+    }
+
+    fn kick(&mut self, id: String) {
+        if self.role != SessionRole::Host || !self.connected {
+            return;
+        }
+        self.send(ClientMessage::Kick { id });
+    }
+
+    fn set_local_paused(&mut self, paused: bool) {
+        if self.role != SessionRole::Guest || !self.connected {
+            return;
+        }
+        if self.local_paused == paused {
+            return;
+        }
+        self.local_paused = paused;
+        if !paused {
+            if let Some(state) = self.last_host_state.clone() {
+                self.apply_guest_state(&state);
+            }
+        }
+        self.publish();
     }
 
     fn transfer_host(&mut self, to: String) {
@@ -373,11 +432,16 @@ impl Controller {
                 host_id,
                 members,
                 guest_queue_enabled,
+                reactions_enabled,
+                is_private,
             } => {
                 self.code = Some(code);
                 self.host_id = Some(host_id);
                 self.members = members;
                 self.guest_queue_enabled = guest_queue_enabled;
+                self.reactions_enabled = reactions_enabled;
+                self.is_private = is_private;
+                self.local_paused = false;
                 self.connected = true;
                 if self.pending_role == Some(SessionRole::Host) {
                     self.role = SessionRole::Host;
@@ -503,6 +567,19 @@ impl Controller {
                 self.guest_queue_enabled = enabled;
                 self.publish();
             }
+            ServerMessage::ReactionsEnabledChanged { enabled } => {
+                self.reactions_enabled = enabled;
+                self.publish();
+            }
+            ServerMessage::PrivateChanged { is_private } => {
+                self.is_private = is_private;
+                self.publish();
+            }
+            ServerMessage::Kicked { reason } => {
+                self.leave();
+                self.error = Some(reason);
+                self.publish();
+            }
             ServerMessage::Reaction {
                 from_id,
                 from_name,
@@ -604,6 +681,19 @@ impl Controller {
             return;
         }
 
+        if !state.playing {
+            // Host paused: clear any guest-local pause override so resuming
+            // follows the host cleanly.
+            self.local_paused = false;
+        }
+
+        if self.local_paused {
+            if local.playing {
+                self.player.send(Command::Pause);
+            }
+            return;
+        }
+
         if state.playing && !local.playing {
             self.player.send(Command::Play);
         } else if !state.playing && local.playing {
@@ -612,11 +702,14 @@ impl Controller {
 
         if state.playing {
             self.correct_drift(state, &local);
-        } else if (local.position - state.position).abs() > 0.75
-            && self.last_seek_at.elapsed() >= Duration::from_millis(500)
-        {
-            self.player.send(Command::Seek(state.position.max(0.0)));
-            self.last_seek_at = Instant::now();
+        } else {
+            if (local.position - state.position).abs() > 0.75
+                && self.last_seek_at.elapsed() >= Duration::from_millis(500)
+            {
+                self.player.send(Command::Seek(state.position.max(0.0)));
+                self.last_seek_at = Instant::now();
+            }
+            self.set_sync(SyncStatus::Synced, Some(0.0));
         }
     }
 
@@ -679,6 +772,13 @@ impl Controller {
                 .unwrap_or(false);
             if matched {
                 self.loading_track = None;
+                // Re-apply latest host state now that the track finished loading
+                // (e.g. if the host paused while this guest was still buffering).
+                if self.role == SessionRole::Guest {
+                    if let Some(state) = self.last_host_state.clone() {
+                        self.apply_guest_state(&state);
+                    }
+                }
             }
         }
 
@@ -697,6 +797,7 @@ impl Controller {
     fn on_drift_tick(&mut self) {
         if self.role != SessionRole::Guest
             || !self.connected
+            || self.local_paused
             || self.loading_track.is_some()
             || Instant::now() < self.settle_until
         {
@@ -750,8 +851,15 @@ impl Controller {
             Err(_) => return,
         };
 
-        if !force && (!local.playing || local.track.is_none()) {
-            return;
+        if !force {
+            if local.track.is_none() {
+                return;
+            }
+            // While paused, send a slower 2s heartbeat so late-settling guests
+            // converge to the host's paused state and position.
+            if !local.playing && now.duration_since(self.last_state_sent) < Duration::from_secs(2) {
+                return;
+            }
         }
 
         self.last_state_sent = now;
@@ -818,6 +926,9 @@ impl Controller {
             now_playing,
             playing,
             guest_queue_enabled: self.guest_queue_enabled,
+            reactions_enabled: self.reactions_enabled,
+            is_private: self.is_private,
+            local_paused: self.local_paused,
             error: self.error.clone(),
         }
     }

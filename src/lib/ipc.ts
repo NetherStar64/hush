@@ -32,6 +32,7 @@ import type {
   Playlist,
   PlaylistDetail,
   PositionEvent,
+  PublicRoom,
   RepeatMode,
   ReplayGainMode,
   SearchResults,
@@ -199,7 +200,8 @@ export const api = {
   emitUiCommand: (action: string, value: string | null = null) =>
     invoke<void>("emit_ui_command", { action, value }),
 
-  sessionCreate: () => invoke<void>("session_create"),
+  sessionCreate: (isPrivate = false) =>
+    invoke<void>("session_create", { isPrivate }),
   sessionJoin: (code: string) => invoke<void>("session_join", { code }),
   sessionLeave: () => invoke<void>("session_leave"),
   getSessionState: () => invoke<SessionSnapshot>("session_get_state"),
@@ -207,6 +209,12 @@ export const api = {
     invoke<void>("session_queue_add", { track, playNext }),
   sessionSetGuestQueue: (enabled: boolean) =>
     invoke<void>("session_set_guest_queue", { enabled }),
+  sessionSetReactionsEnabled: (enabled: boolean) =>
+    invoke<void>("session_set_reactions_enabled", { enabled }),
+  sessionSetPrivate: (isPrivate: boolean) =>
+    invoke<void>("session_set_private", { isPrivate }),
+  sessionKick: (id: string) => invoke<void>("session_kick", { id }),
+  sessionListRooms: () => invoke<PublicRoom[]>("session_list_rooms"),
   sessionTransferHost: (to: string) =>
     invoke<void>("session_transfer_host", { to }),
   sessionReact: (emoji: string) => invoke<void>("session_react", { emoji }),
