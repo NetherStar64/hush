@@ -840,7 +840,7 @@ export function LyricsEditorView() {
       unlisten?.();
       setAlignStatus(null);
     }
-  }, [trackId, alignStatus, toast]);
+  }, [trackId, alignStatus, toast, source, setResolvedLyrics]);
 
   const requestBack = () => {
     if (dirty) {

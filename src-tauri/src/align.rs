@@ -46,10 +46,11 @@ const CHUNK_OVERLAP_SAMPLES: usize = 2_500 * (SAMPLE_RATE / 1000);
 const MAX_PCM_SAMPLES: usize = 15 * 60 * SAMPLE_RATE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
 pub enum AlignModelId {
     #[default]
+    #[serde(rename = "wav2vec2-base")]
     Wav2Vec2Base,
+    #[serde(rename = "mms-300m-fa")]
     Mms300mFa,
 }
 
@@ -1081,7 +1082,21 @@ fn split_line_into_units(line: &str, granularity: AlignGranularity) -> Vec<Strin
     units
 }
 
+/// Sentinel token ID representing a penalized wildcard (`<*>`) blank state at
+/// line boundaries that absorbs unlisted ad-libs, vocal chops, or noisy gaps.
+const STAR_ID: usize = usize::MAX;
+/// Floor for individual character log-probabilities so one buried consonant
+/// cannot drag an entire line across the song.
+const EMISSION_FLOOR: f32 = -8.0;
+/// Penalty subtracted from a frame's best token log-prob for the `<*>` state.
+const STAR_PENALTY: f32 = 1.6;
+
 /// Core CTC Viterbi forced alignment over a contiguous frame range `[f_start, f_end)`.
+///
+/// `star_blank_positions` lists even CTC state indices (`0`, `2*k`, ..., `2*num_tokens`)
+/// that should act as `<*>` wildcard states (absorbing both `<blank>` and unlisted
+/// vocals with a small penalty).
+///
 /// Returns `(tok_first_frame, tok_last_frame, tok_mean_confidence)` with frame
 /// indices relative to `f_start`.
 fn run_ctc_viterbi_window(
@@ -1089,6 +1104,7 @@ fn run_ctc_viterbi_window(
     f_start: usize,
     f_end: usize,
     tokens: &[usize],
+    star_blank_positions: &[usize],
 ) -> Option<(Vec<usize>, Vec<usize>, Vec<f32>)> {
     let t_len = f_end.saturating_sub(f_start);
     let num_tokens = tokens.len();
@@ -1101,19 +1117,46 @@ fn run_ctc_viterbi_window(
     for (i, &tok) in tokens.iter().enumerate() {
         state_tok[2 * i + 1] = tok;
     }
+    for &pos in star_blank_positions {
+        if pos < s_len && pos % 2 == 0 {
+            state_tok[pos] = STAR_ID;
+        }
+    }
 
     let mut back = vec![0u8; t_len * s_len];
     let mut prev = vec![f32::NEG_INFINITY; s_len];
     let mut curr = vec![f32::NEG_INFINITY; s_len];
 
+    let frame_star_lp = |row: &[f32]| -> f32 {
+        let mut max_lp = row[BLANK_ID];
+        for &v in row.iter().skip(1) {
+            if v > max_lp {
+                max_lp = v;
+            }
+        }
+        row[BLANK_ID].max(max_lp - STAR_PENALTY).max(EMISSION_FLOOR)
+    };
+
+    let emit_lp = |row: &[f32], tok: usize, star_lp: f32| -> f32 {
+        if tok == STAR_ID {
+            star_lp
+        } else if tok == BLANK_ID {
+            row[BLANK_ID].max(EMISSION_FLOOR)
+        } else {
+            row[tok].max(EMISSION_FLOOR)
+        }
+    };
+
     let row0 = log_probs.row(f_start);
-    prev[0] = row0[BLANK_ID];
+    let star0 = frame_star_lp(row0);
+    prev[0] = emit_lp(row0, state_tok[0], star0);
     if s_len > 1 {
-        prev[1] = row0[state_tok[1]];
+        prev[1] = emit_lp(row0, state_tok[1], star0);
     }
 
     for t in 1..t_len {
         let lp = log_probs.row(f_start + t);
+        let star_lp = frame_star_lp(lp);
         let row_off = t * s_len;
         curr.fill(f32::NEG_INFINITY);
 
@@ -1128,17 +1171,13 @@ fn run_ctc_viterbi_window(
                 best = prev[s - 1];
                 bp = 1;
             }
-            if s >= 2
-                && state_tok[s] != BLANK_ID
-                && state_tok[s] != state_tok[s - 2]
-                && prev[s - 2] > best
-            {
+            if s >= 2 && s % 2 == 1 && state_tok[s] != state_tok[s - 2] && prev[s - 2] > best {
                 best = prev[s - 2];
                 bp = 2;
             }
 
             if best.is_finite() {
-                curr[s] = best + lp[state_tok[s]];
+                curr[s] = best + emit_lp(lp, state_tok[s], star_lp);
                 back[row_off + s] = bp;
             }
         }
@@ -1267,7 +1306,9 @@ fn align_line_window(
     }
 
     // Proportional fallback if audio window is too short (e.g. ultra-fast rap) or non-Latin.
-    let viterbi = run_ctc_viterbi_window(log_probs, f_start, f_end, &tokens);
+    // Put `<*>` at window start & end so bleed from adjacent lines is absorbed cleanly.
+    let star_ends = [0usize, 2 * tokens.len()];
+    let viterbi = run_ctc_viterbi_window(log_probs, f_start, f_end, &tokens, &star_ends);
     let Some((tok_first, tok_last, tok_conf)) = viterbi else {
         return (
             proportional_fallback(units, fallback_start_ms, fallback_end_ms),
@@ -1437,21 +1478,207 @@ fn regularize_syllables(syls: &mut [AlignedSyllableDebug], line_start: u64, line
     }
 }
 
-/// Exact CTC Viterbi forced alignment of `lines` against 50 Hz `log_probs`.
-pub fn ctc_viterbi_align_lines(
+/// Greedy CTC decode returning `(frame_idx, lowercase_char)` for every emitted
+/// non-blank, non-space letter in the song. Used by Pass 1 anchor discovery.
+fn greedy_ctc_letters(log_probs: &FrameLogProbs, model_id: AlignModelId) -> Vec<(usize, char)> {
+    let mut out = Vec::new();
+    let mut prev_id = BLANK_ID;
+    for f in 0..log_probs.frames {
+        let row = log_probs.row(f);
+        let mut best_id = 0usize;
+        let mut best_v = f32::NEG_INFINITY;
+        for (id, &v) in row.iter().enumerate() {
+            if v > best_v {
+                best_v = v;
+                best_id = id;
+            }
+        }
+        if best_id != prev_id && best_id != BLANK_ID {
+            if let Some(ch) = model_id.id_to_char(best_id) {
+                if ch.is_ascii_alphabetic() {
+                    out.push((f, ch));
+                }
+            }
+        }
+        prev_id = best_id;
+    }
+    out
+}
+
+fn normalize_letters_only(text: &str) -> Vec<char> {
+    text.chars()
+        .map(fold_latin)
+        .filter(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Normalized LCS similarity (`0.0..=1.0`) between a target line's letters and
+/// a slice of decoded greedy characters.
+fn lcs_similarity(target: &[char], window: &[(usize, char)]) -> f32 {
+    let m = target.len();
+    let n = window.len();
+    if m == 0 || n == 0 {
+        return 0.0;
+    }
+    let mut prev = vec![0u16; n + 1];
+    let mut curr = vec![0u16; n + 1];
+    for &tc in target {
+        curr[0] = 0;
+        for (j, &(_, wc)) in window.iter().enumerate() {
+            curr[j + 1] = if tc == wc {
+                prev[j] + 1
+            } else {
+                prev[j + 1].max(curr[j])
+            };
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    (prev[n] as f32) / (m as f32)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LineAnchor {
+    line_idx: usize,
+    start_frame: usize,
+    end_frame: usize,
+    score: f32,
+}
+
+/// Pass 1: Discover high-confidence, strictly monotonic anchor lines from the
+/// greedy CTC transcript. Only unique lines (`len >= 10` letters) with a clear
+/// margin over any second-best match are eligible, preventing chorus confusion.
+fn discover_line_anchors(
     log_probs: &FrameLogProbs,
     model_id: AlignModelId,
     lines: &[String],
-) -> Result<Vec<LyricLine>> {
-    let t_len = log_probs.frames;
-    if t_len == 0 || lines.is_empty() {
-        return Err(HushError::Other(
-            "Cannot run CTC alignment on empty audio or lyrics.".into(),
-        ));
+) -> Vec<LineAnchor> {
+    if lines.len() < 4 {
+        return Vec::new();
+    }
+    let decoded = greedy_ctc_letters(log_probs, model_id);
+    if decoded.len() < 20 {
+        return Vec::new();
+    }
+
+    let norm_lines: Vec<Vec<char>> = lines.iter().map(|l| normalize_letters_only(l)).collect();
+    let mut freq: HashMap<String, usize> = HashMap::new();
+    for chars in &norm_lines {
+        let key: String = chars.iter().collect();
+        *freq.entry(key).or_insert(0) += 1;
+    }
+
+    let mut candidates: Vec<LineAnchor> = Vec::new();
+    for (line_idx, target) in norm_lines.iter().enumerate() {
+        if target.len() < 10 {
+            continue;
+        }
+        let key: String = target.iter().collect();
+        if freq.get(&key).copied().unwrap_or(0) > 1 {
+            // Skip repeated lines (e.g. choruses) so we never anchor to the wrong repeat.
+            continue;
+        }
+
+        let win_len = ((target.len() as f32) * 1.15).round() as usize;
+        if win_len == 0 || win_len > decoded.len() {
+            continue;
+        }
+        let step = (target.len() / 5).max(1);
+        let mut best_score = 0.0f32;
+        let mut best_pos = 0usize;
+        let mut second_score = 0.0f32;
+
+        let mut pos = 0usize;
+        while pos + win_len <= decoded.len() {
+            let s = lcs_similarity(target, &decoded[pos..pos + win_len]);
+            if s > best_score {
+                if pos.abs_diff(best_pos) >= win_len {
+                    second_score = best_score;
+                }
+                best_score = s;
+                best_pos = pos;
+            } else if s > second_score && pos.abs_diff(best_pos) >= win_len {
+                second_score = s;
+            }
+            pos += step;
+        }
+
+        // Refine around best_pos at step = 1.
+        let lo = best_pos.saturating_sub(step);
+        let hi = (best_pos + step).min(decoded.len().saturating_sub(win_len));
+        for p in lo..=hi {
+            let s = lcs_similarity(target, &decoded[p..p + win_len]);
+            if s > best_score {
+                best_score = s;
+                best_pos = p;
+            }
+        }
+
+        if best_score >= 0.56 && (best_score - second_score) >= 0.09 {
+            let sf = decoded[best_pos].0;
+            let ef = decoded[(best_pos + win_len - 1).min(decoded.len() - 1)].0 + 1;
+            candidates.push(LineAnchor {
+                line_idx,
+                start_frame: sf,
+                end_frame: ef,
+                score: best_score,
+            });
+        }
+    }
+
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    // Weighted Longest Increasing Subsequence (strictly increasing in both line_idx and start_frame).
+    let n = candidates.len();
+    let mut dp = vec![0.0f32; n];
+    let mut parent = vec![usize::MAX; n];
+    let mut best_end = 0usize;
+
+    for i in 0..n {
+        dp[i] = candidates[i].score;
+        for j in 0..i {
+            if candidates[j].end_frame <= candidates[i].start_frame
+                && dp[j] + candidates[i].score > dp[i]
+            {
+                dp[i] = dp[j] + candidates[i].score;
+                parent[i] = j;
+            }
+        }
+        if dp[i] > dp[best_end] {
+            best_end = i;
+        }
+    }
+
+    let mut chain = Vec::new();
+    let mut cur = best_end;
+    while cur != usize::MAX {
+        chain.push(candidates[cur]);
+        cur = parent[cur];
+    }
+    chain.reverse();
+    chain
+}
+
+/// Align a contiguous slice of `lines` inside `[f_start, f_end)` using CTC
+/// Viterbi with inter-line `<*>` wildcard states and emission floor.
+fn align_line_segment(
+    log_probs: &FrameLogProbs,
+    model_id: AlignModelId,
+    lines: &[String],
+    f_start: usize,
+    f_end: usize,
+) -> Vec<(u64, u64)> {
+    let seg_start_ms = ((f_start as f64) * FRAME_MS).round() as u64;
+    let seg_end_ms = ((f_end as f64) * FRAME_MS).round() as u64;
+    if lines.is_empty() {
+        return Vec::new();
     }
 
     let mut tokens: Vec<usize> = Vec::new();
     let mut line_spans: Vec<Option<(usize, usize)>> = Vec::with_capacity(lines.len());
+    let mut star_positions: Vec<usize> = vec![0];
     let space_id = model_id.space_id();
 
     for line in lines {
@@ -1464,50 +1691,153 @@ pub fn ctc_viterbi_align_lines(
             if let Some(sp) = space_id {
                 tokens.push(sp);
             }
+            // Place a `<*>` wildcard in the blank slot right before each new line.
+            star_positions.push(2 * tokens.len());
         }
         let start = tokens.len();
         tokens.extend_from_slice(&toks);
         let end = tokens.len();
         line_spans.push(Some((start, end)));
     }
+    star_positions.push(2 * tokens.len());
 
-    if tokens.is_empty() {
+    let viterbi = if !tokens.is_empty() {
+        run_ctc_viterbi_window(log_probs, f_start, f_end, &tokens, &star_positions)
+    } else {
+        None
+    };
+
+    let Some((tok_first, tok_last, _)) = viterbi else {
+        // Proportional fallback if segment window is shorter than token count.
+        let span = seg_end_ms
+            .saturating_sub(seg_start_ms)
+            .max(lines.len() as u64 * 250) as f64;
+        let step = span / (lines.len() as f64);
+        return (0..lines.len())
+            .map(|i| {
+                let s = seg_start_ms + (i as f64 * step).round() as u64;
+                let e = seg_start_ms + (((i + 1) as f64) * step).round() as u64;
+                (s, e.max(s + 150))
+            })
+            .collect();
+    };
+
+    let mut out = Vec::with_capacity(lines.len());
+    let mut prev_ms = seg_start_ms;
+    for span in &line_spans {
+        if let Some((ts, te)) = *span {
+            let f0 = (ts..te)
+                .map(|k| tok_first[k])
+                .filter(|&f| f != usize::MAX)
+                .min();
+            let f1 = (ts..te).map(|k| tok_last[k]).max().unwrap_or(0);
+            if let Some(rel0) = f0 {
+                let s = (((f_start + rel0) as f64) * FRAME_MS).round() as u64;
+                let e = (((f_start + f1 + 1) as f64) * FRAME_MS).round() as u64;
+                let cs = s.max(prev_ms);
+                let ce = e.max(cs + 150);
+                prev_ms = cs;
+                out.push((cs, ce));
+                continue;
+            }
+        }
+        let cs = prev_ms;
+        let ce = (cs + 1500).min(seg_end_ms.max(cs + 150));
+        out.push((cs, ce));
+    }
+    out
+}
+
+/// Two-pass Anchor-and-Refine CTC Viterbi forced alignment of `lines` against
+/// 50 Hz `log_probs`.
+///
+/// 1. Pass 1 discovers unique, high-confidence anchor lines from the greedy CTC
+///    transcript in strictly monotonic order.
+/// 2. Pass 2 aligns each segment between consecutive anchors independently with
+///    inter-line `<*>` wildcard states and an emission floor, so one missed or
+///    garbled line cannot cascade to the rest of the song.
+pub fn ctc_viterbi_align_lines(
+    log_probs: &FrameLogProbs,
+    model_id: AlignModelId,
+    lines: &[String],
+) -> Result<Vec<LyricLine>> {
+    let t_len = log_probs.frames;
+    if t_len == 0 || lines.is_empty() {
+        return Err(HushError::Other(
+            "Cannot run CTC alignment on empty audio or lyrics.".into(),
+        ));
+    }
+
+    let has_any_tokens = lines.iter().any(|l| !tokenize_text(l, model_id).is_empty());
+    if !has_any_tokens {
         return Err(HushError::Other(
             "Lyrics contain no alignable Latin characters.".into(),
         ));
     }
 
-    let Some((tok_first, tok_last, _)) = run_ctc_viterbi_window(log_probs, 0, t_len, &tokens)
-    else {
-        return Err(HushError::Other(
-            "Audio is shorter than the lyric token count.".into(),
-        ));
-    };
+    let anchors = discover_line_anchors(log_probs, model_id, lines);
+    let mut times: Vec<(u64, u64)> = vec![(0, 0); lines.len()];
+
+    if anchors.is_empty() {
+        times = align_line_segment(log_probs, model_id, lines, 0, t_len);
+    } else {
+        // Align each segment between anchors (including the anchor line itself
+        // inside a tight padded window so its start/end gets exact CTC refinement).
+        let mut prev_line = 0usize;
+        let mut prev_frame = 0usize;
+
+        for anchor in &anchors {
+            // Segment BEFORE this anchor: [prev_line .. anchor.line_idx)
+            if anchor.line_idx > prev_line {
+                let seg_end_f = (anchor.start_frame + 15).min(t_len);
+                let seg_start_f = prev_frame.min(seg_end_f.saturating_sub(1));
+                let seg_times = align_line_segment(
+                    log_probs,
+                    model_id,
+                    &lines[prev_line..anchor.line_idx],
+                    seg_start_f,
+                    seg_end_f,
+                );
+                for (off, t) in seg_times.into_iter().enumerate() {
+                    times[prev_line + off] = t;
+                }
+            }
+
+            // Refine the anchor line itself in a tight ±400ms (20-frame) window.
+            let a_lo = anchor.start_frame.saturating_sub(20);
+            let a_hi = (anchor.end_frame + 20).min(t_len);
+            let refined = align_line_segment(
+                log_probs,
+                model_id,
+                &lines[anchor.line_idx..=anchor.line_idx],
+                a_lo,
+                a_hi,
+            );
+            times[anchor.line_idx] = refined[0];
+
+            prev_line = anchor.line_idx + 1;
+            prev_frame = anchor.end_frame.saturating_sub(10).min(t_len);
+        }
+
+        // Trailing segment AFTER the last anchor: [prev_line .. lines.len())
+        if prev_line < lines.len() {
+            let seg_start_f = prev_frame.min(t_len.saturating_sub(1));
+            let seg_times =
+                align_line_segment(log_probs, model_id, &lines[prev_line..], seg_start_f, t_len);
+            for (off, t) in seg_times.into_iter().enumerate() {
+                times[prev_line + off] = t;
+            }
+        }
+    }
 
     let total_ms = (t_len as f64 * FRAME_MS).round() as u64;
     let mut results: Vec<LyricLine> = Vec::with_capacity(lines.len());
     let mut prev_start_ms: u64 = 0;
 
     for (i, line_text) in lines.iter().enumerate() {
-        let (start_ms, end_ms) = if let Some((tok_start, tok_end)) = line_spans[i] {
-            let first_f = (tok_start..tok_end)
-                .map(|k| tok_first[k])
-                .filter(|&f| f != usize::MAX)
-                .min();
-            let last_f = (tok_start..tok_end).map(|k| tok_last[k]).max().unwrap_or(0);
-            if let Some(f0) = first_f {
-                let s_ms = ((f0 as f64) * FRAME_MS).round() as u64;
-                let e_ms = (((last_f + 1) as f64) * FRAME_MS).round() as u64;
-                (s_ms, e_ms.max(s_ms + 200))
-            } else {
-                (prev_start_ms, (prev_start_ms + 2000).min(total_ms))
-            }
-        } else {
-            (prev_start_ms, (prev_start_ms + 2000).min(total_ms))
-        };
-
-        let clamped_start = start_ms.max(prev_start_ms);
-        let clamped_end = end_ms
+        let (raw_start, raw_end) = times[i];
+        let clamped_start = raw_start.max(prev_start_ms);
+        let clamped_end = raw_end
             .max(clamped_start + 150)
             .min(total_ms.max(clamped_start + 150));
         prev_start_ms = clamped_start;
@@ -1595,5 +1925,53 @@ mod tests {
         assert!((syls[0].start_ms as i64 - 200).abs() <= 40);
         assert!((syls[1].start_ms as i64 - 1200).abs() <= 40);
         assert!(syls[0].confidence > 0.7);
+    }
+
+    fn emit_phrase(
+        lp: &mut FrameLogProbs,
+        model_id: AlignModelId,
+        start_frame: usize,
+        text: &str,
+        frames_per_char: usize,
+    ) {
+        let mut cursor = start_frame;
+        for ch in text.chars() {
+            if let Some(id) = model_id.char_to_id(ch) {
+                set_active(lp, cursor..cursor + frames_per_char, id);
+                cursor += frames_per_char + 1;
+            } else if ch.is_whitespace() {
+                cursor += 2;
+            }
+        }
+    }
+
+    #[test]
+    fn anchor_and_star_prevent_cascade_desync_on_garbled_line() {
+        // 700 frames = 14.0 seconds.
+        let mut lp = make_log_probs(700, 32);
+        let m = AlignModelId::Wav2Vec2Base;
+        // Line 0 at frame 50 (1000ms)
+        emit_phrase(&mut lp, m, 50, "walking through the midnight rain", 2);
+        // Unlisted ad-lib between lines at frame 165 (3300ms)
+        emit_phrase(&mut lp, m, 165, "yeah oh baby", 2);
+        // Line 1 is completely garbled/buried at frame 240 (4800ms)
+        emit_phrase(&mut lp, m, 240, "zzzz qqqq xxxx", 2);
+        // Line 2 at frame 350 (7000ms)
+        emit_phrase(&mut lp, m, 350, "never gonna let you fade away", 2);
+        // Line 3 at frame 520 (10400ms)
+        emit_phrase(&mut lp, m, 520, "dancing under silver neon lights", 2);
+
+        let lines = vec![
+            "Walking through the midnight rain".to_string(),
+            "Completely buried rap line here".to_string(),
+            "Never gonna let you fade away".to_string(),
+            "Dancing under silver neon lights".to_string(),
+        ];
+
+        let aligned = ctc_viterbi_align_lines(&lp, m, &lines).expect("alignment ok");
+        assert_eq!(aligned.len(), 4);
+        assert!((aligned[0].start_ms as i64 - 1000).abs() <= 60);
+        assert!((aligned[2].start_ms as i64 - 7000).abs() <= 60);
+        assert!((aligned[3].start_ms as i64 - 10400).abs() <= 60);
     }
 }
