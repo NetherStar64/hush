@@ -145,7 +145,10 @@ async fn main() {
                 return;
             }
             Ok(None) => {
-                eprintln!("[hush-sync] already up to date ({})", env!("CARGO_PKG_VERSION"));
+                eprintln!(
+                    "[hush-sync] already up to date ({})",
+                    env!("CARGO_PKG_VERSION")
+                );
                 return;
             }
             Err(err) => {

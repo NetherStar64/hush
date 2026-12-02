@@ -43,7 +43,12 @@ pub struct UpdateConfig {
 impl UpdateConfig {
     pub fn from_env() -> Self {
         let enabled = std::env::var("HUSH_SYNC_AUTO_UPDATE")
-            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
             .unwrap_or(false);
         let repo = std::env::var("HUSH_SYNC_UPDATE_REPO")
             .ok()
