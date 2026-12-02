@@ -110,7 +110,6 @@ export function LyricsSourceMenu({
             className={styles.sourceMlBadge}
             title="Synced locally using Wav2Vec2 ML model"
           >
-            <Sparkles size={10} />
             ML
           </span>
         ) : null}
