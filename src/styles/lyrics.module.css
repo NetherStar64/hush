@@ -670,271 +670,411 @@
   }
 }
 
-/* ---------- Visual Word / TTML Timing Studio ---------- */
+/* ---------- Visual Word / TTML Timing Studio (Aesthetic-First) ---------- */
 .modeSwitchRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-top: 16px;
+  margin-top: 14px;
 }
 
 .wordStudio {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 18px;
   margin-top: 14px;
-  padding-bottom: 48px;
+  padding-bottom: 110px;
 }
 
-.wordStudioBar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.wordInspector {
+/* Sticky luminous Karaoke Stage + Draggable Timeline */
+.stageCard {
   position: sticky;
-  top: 76px;
-  z-index: 3;
+  top: 74px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px 14px;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: radial-gradient(
+      120% 140% at 15% 0%,
+      color-mix(in srgb, var(--accent) 14%, transparent),
+      transparent 55%
+    ),
+    rgba(18, 19, 24, 0.86);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 18px 42px rgba(0, 0, 0, 0.42);
+}
+
+.stageTopRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.stageBadge {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: rgba(255, 255, 255, 0.56);
+  font-variant-numeric: tabular-nums;
+}
+
+.stageTopActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Big luminous live-preview typography */
+.stagePreview {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 12px;
-  padding: 12px 14px;
-  border: 1px solid var(--glass-border);
-  border-radius: 14px;
-  background: var(--glass-bg-elevated);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  box-shadow: var(--glass-specular);
+  align-items: baseline;
+  gap: 0.34em 0.32em;
+  min-height: 44px;
+  padding: 4px 2px;
 }
 
-.wordInspectorGroup {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.stagePreviewRight {
+  justify-content: flex-end;
 }
 
-.wordInspectorLabel {
-  font-size: 10px;
-  font-weight: 680;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-faint);
-}
-
-.wordTextInput {
-  height: 30px;
-  min-width: 140px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  background: var(--surface);
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 560;
-}
-
-.wordTimeStepper {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.wordTimeInput {
-  width: 78px;
-  height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  background: var(--surface);
-  color: var(--text);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-}
-
-.nudgeBtn {
-  height: 30px;
-  padding: 0 7px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  background: var(--surface);
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  transition: background var(--t), color var(--t);
-}
-
-.nudgeBtn:hover {
-  background: var(--surface-2);
-  color: var(--text);
-}
-
-.wordInspectorActions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-}
-
-.wordLinesList {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.wordLineCard {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--surface);
-  transition: border-color var(--t), background var(--t);
-}
-
-.wordLineCardActive {
-  border-color: var(--accent-dim);
-  background: color-mix(in srgb, var(--accent-ghost) 60%, var(--surface));
-}
-
-.wordLineHead {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.wordLineIndex {
-  min-width: 22px;
-  font-size: 11px;
-  font-weight: 680;
-  color: var(--text-faint);
-  font-variant-numeric: tabular-nums;
-}
-
-.wordLineTimeBtn {
-  padding: 3px 8px;
-  border-radius: var(--radius-xs);
-  background: var(--surface-2);
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-  transition: background var(--t), color var(--t);
-}
-
-.wordLineTimeBtn:hover:not(:disabled) {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.wordTimeline {
+.stageWord {
   position: relative;
-  height: 26px;
+  padding: 2px 4px;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  overflow: hidden;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  background-image: linear-gradient(
+    to right,
+    rgba(255, 255, 255, 0.98) var(--fill, 0%),
+    rgba(255, 255, 255, 0.34) var(--fill, 0%)
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  transition: transform 140ms ease, filter 140ms ease;
 }
 
-.wordBarBlock {
+.stageWord:hover {
+  transform: translateY(-1px);
+  filter: drop-shadow(0 0 10px rgba(255, 255, 255, 0.25));
+}
+
+.stageWordSelected {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.stageWordJoined {
+  margin-right: -0.28em;
+}
+
+/* Interactive DAW-style draggable pill timeline */
+.stageTimeline {
+  position: relative;
+  height: 36px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+}
+
+.stagePill {
   position: absolute;
-  top: 2px;
-  bottom: 2px;
+  top: 4px;
+  bottom: 4px;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 0 4px;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.1);
+  padding: 0 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.09);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  color: var(--text-secondary);
-  font-size: 10.5px;
-  font-weight: 560;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: grab;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-.wordBarBlock:hover {
-  background: rgba(255, 255, 255, 0.18);
-  color: var(--text);
+.stagePill:active {
+  cursor: grabbing;
 }
 
-.wordBarBlockSelected {
-  background: var(--accent-ghost);
+.stagePill:hover {
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+}
+
+.stagePillSelected {
+  background: color-mix(in srgb, var(--accent) 26%, rgba(255, 255, 255, 0.08));
   border-color: var(--accent);
-  color: var(--text);
+  color: #fff;
+  box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 28%, transparent);
+  z-index: 2;
 }
 
-.wordBarBlockPlaying {
+.stagePillPlaying {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-contrast);
+  z-index: 3;
 }
 
-.wordTimelineCursor {
+.stagePillLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.stageHandleLeft,
+.stageHandleRight {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+}
+
+.stageHandleLeft {
+  left: 0;
+  border-radius: 8px 0 0 8px;
+}
+
+.stageHandleRight {
+  right: 0;
+  border-radius: 0 8px 8px 0;
+}
+
+.stageHandleLeft:hover,
+.stageHandleRight:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.stagePlayhead {
   position: absolute;
   top: 0;
   bottom: 0;
   width: 2px;
   background: #fff;
-  box-shadow: 0 0 8px rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.9);
   pointer-events: none;
+  z-index: 4;
 }
 
-.wordChips {
+/* Compact glass inspector strip */
+.stageInspector {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  gap: 10px;
+  padding-top: 2px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
 }
 
-.wordChip {
+.stageWordInput {
+  height: 28px;
+  width: 130px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: border-color var(--t), background var(--t);
+}
+
+.stageWordInput:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.stageTimeSpan {
   display: inline-flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-  padding: 5px 9px;
-  border-radius: 9px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text);
-  transition: border-color 120ms ease, background 120ms ease, transform 120ms ease;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.6);
+  font-variant-numeric: tabular-nums;
 }
 
-.wordChip:hover {
-  border-color: var(--border-strong);
-  background: var(--surface-hover);
+.stageDur {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 10.5px;
+  font-weight: 600;
 }
 
-.wordChipSelected {
+.stageInspectorBtns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.stageChipBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.76);
+  font-size: 11.5px;
+  font-weight: 560;
+  transition: background var(--t), color var(--t), border-color var(--t);
+}
+
+.stageChipBtn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.stageChipBtn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.stageChipBtnActive {
   border-color: var(--accent);
   background: var(--accent-ghost);
+  color: var(--accent-strong);
 }
 
-.wordChipPlaying {
-  border-color: var(--accent);
+.stageTapBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
   background: var(--accent);
   color: var(--accent-contrast);
-  transform: translateY(-1px);
+  font-size: 12px;
+  font-weight: 700;
 }
 
-.wordChipJoined {
-  border-style: dashed;
-}
-
-.wordChipText {
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.2;
-}
-
-.wordChipMs {
+.stageTapBtn kbd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.18);
+  font-family: inherit;
   font-size: 10px;
-  opacity: 0.65;
+}
+
+/* Airy, flowing lyrics sheet (no boxy clutter) */
+.lyricSheet {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sheetRow {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 14px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease;
+}
+
+.sheetRow:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.sheetRowFocused {
+  background: rgba(255, 255, 255, 0.065);
+  border-color: rgba(255, 255, 255, 0.11);
+}
+
+.sheetRowPlaying {
+  background: color-mix(in srgb, var(--accent-ghost) 55%, rgba(255, 255, 255, 0.04));
+}
+
+.sheetRowRight .sheetWords {
+  justify-content: flex-end;
+  text-align: right;
+}
+
+.sheetTime {
+  font-size: 11.5px;
+  font-weight: 560;
+  color: rgba(255, 255, 255, 0.36);
   font-variant-numeric: tabular-nums;
+  text-align: left;
+  transition: color 140ms ease;
+}
+
+.sheetRow:hover .sheetTime,
+.sheetRowFocused .sheetTime {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.sheetWords {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 7px;
+}
+
+.sheetWord {
+  padding: 1px 3px;
+  border-radius: 6px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.62);
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.sheetRowFocused .sheetWord {
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.sheetWord:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.sheetWordSelected {
+  color: #fff !important;
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 65%, transparent);
+}
+
+.sheetWordPlaying {
+  color: var(--accent-contrast) !important;
+  background: var(--accent);
+}
+
+.sheetWordJoined {
+  margin-right: -6px;
+}
+
+.sheetWordJoined::after {
+  content: "·";
+  margin-left: 1px;
+  opacity: 0.35;
 }

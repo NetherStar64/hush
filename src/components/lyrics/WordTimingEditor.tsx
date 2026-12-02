@@ -4,12 +4,14 @@ import {
   Crosshair,
   Merge,
   Play,
+  RotateCcw,
   Scissors,
   Sparkles,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 
-import { formatLrcTime, parseLrcTime } from "../../lib/lyrics";
+import { formatLrcTime } from "../../lib/lyrics";
 import type { LyricLine, LyricSyllable } from "../../lib/types";
 import styles from "../../styles/lyrics.module.css";
 import ui from "../../styles/ui.module.css";
@@ -125,58 +127,24 @@ export function wordLinesToLyricLines(lines: EditableWordLine[]): LyricLine[] {
     });
 }
 
-function WordTimeInput({
-  value,
-  label,
-  onCommit,
-}: {
-  value: number;
-  label: string;
-  onCommit: (ms: number) => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(formatLrcTime(value));
+function formatShortTime(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
 
-  useEffect(() => {
-    if (!editing) setDraft(formatLrcTime(value));
-  }, [value, editing]);
+type DragKind = "move" | "start" | "end";
 
-  const commit = () => {
-    const parsed = parseLrcTime(draft);
-    setEditing(false);
-    if (parsed != null && parsed >= 0) {
-      onCommit(parsed);
-      setDraft(formatLrcTime(parsed));
-    } else {
-      setDraft(formatLrcTime(value));
-    }
-  };
-
-  return (
-    <input
-      className={styles.wordTimeInput}
-      value={draft}
-      aria-label={label}
-      spellCheck={false}
-      onFocus={(e) => {
-        setEditing(true);
-        e.currentTarget.select();
-      }}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          e.currentTarget.blur();
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          setDraft(formatLrcTime(value));
-          setEditing(false);
-          e.currentTarget.blur();
-        }
-      }}
-    />
-  );
+interface DragState {
+  lineIdx: number;
+  wordIdx: number;
+  kind: DragKind;
+  originX: number;
+  origStartMs: number;
+  origEndMs: number;
+  windowSpanMs: number;
+  trackWidth: number;
 }
 
 interface WordTimingEditorProps {
@@ -198,26 +166,43 @@ export function WordTimingEditor({
   onConvertFromLines,
   getExactPositionMs,
 }: WordTimingEditorProps) {
-  const [selected, setSelected] = useState<{ lineIdx: number; wordIdx: number } | null>(
-    () => (wordLines[0]?.syllables.length ? { lineIdx: 0, wordIdx: 0 } : null),
+  const [selected, setSelected] = useState<{ lineIdx: number; wordIdx: number }>(
+    () => ({ lineIdx: 0, wordIdx: 0 }),
   );
   const [tapSyncActive, setTapSyncActive] = useState(false);
 
+  const dragRef = useRef<DragState | null>(null);
+  const timelineRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const wordLinesRef = useRef(wordLines);
   wordLinesRef.current = wordLines;
 
-  // Keep selection valid if lines change
+  // Keep selection within bounds if lines change
   useEffect(() => {
-    if (!selected) return;
-    const line = wordLines[selected.lineIdx];
-    if (!line || !line.syllables[selected.wordIdx]) {
-      setSelected(
-        wordLines[0]?.syllables.length ? { lineIdx: 0, wordIdx: 0 } : null,
-      );
+    if (!wordLines.length) return;
+    const lineIdx = Math.min(selected.lineIdx, wordLines.length - 1);
+    const line = wordLines[lineIdx];
+    const wordIdx = Math.min(
+      selected.wordIdx,
+      Math.max(0, (line?.syllables.length ?? 1) - 1),
+    );
+    if (lineIdx !== selected.lineIdx || wordIdx !== selected.wordIdx) {
+      setSelected({ lineIdx, wordIdx });
     }
   }, [wordLines, selected]);
+
+  // Auto-follow playing line in the stage (unless user is actively dragging or tap-syncing)
+  const playingLineIdx = useMemo(() => {
+    if (!isCurrent) return -1;
+    return wordLines.findIndex(
+      (l) => positionMs >= l.startMs && positionMs <= l.endMs,
+    );
+  }, [isCurrent, positionMs, wordLines]);
+
+  const activeLineIdx = selected.lineIdx;
+  const focusedLine = wordLines[activeLineIdx] ?? null;
+  const focusedWord = focusedLine?.syllables[selected.wordIdx] ?? null;
 
   const updateSyllable = useCallback(
     (lineIdx: number, wordIdx: number, patch: Partial<LyricSyllable>) => {
@@ -225,18 +210,17 @@ export function WordTimingEditor({
         if (lIdx !== lineIdx) return line;
         const syls = line.syllables.map((s, wIdx) => {
           if (wIdx !== wordIdx) return s;
-          const updated = { ...s, ...patch };
-          updated.startMs = Math.max(0, Math.round(updated.startMs));
-          updated.endMs = Math.max(
-            updated.startMs + 20,
-            Math.round(updated.endMs),
-          );
-          return updated;
+          const startMs = Math.max(0, Math.round(patch.startMs ?? s.startMs));
+          const endMs = Math.max(startMs + 30, Math.round(patch.endMs ?? s.endMs));
+          return { ...s, ...patch, startMs, endMs };
         });
         return {
           ...line,
           startMs: syls[0]?.startMs ?? line.startMs,
-          endMs: syls[syls.length - 1]?.endMs ?? line.endMs,
+          endMs: Math.max(
+            syls[0]?.startMs ?? line.startMs,
+            ...syls.map((s) => s.endMs),
+          ),
           syllables: syls,
         };
       });
@@ -247,7 +231,6 @@ export function WordTimingEditor({
 
   const splitSelectedSyllable = useCallback(() => {
     const sel = selectedRef.current;
-    if (!sel) return;
     const line = wordLinesRef.current[sel.lineIdx];
     const syl = line?.syllables[sel.wordIdx];
     if (!syl) return;
@@ -271,10 +254,14 @@ export function WordTimingEditor({
       syls.splice(
         sel.wordIdx,
         1,
-        { startMs: syl.startMs, endMs: Math.max(syl.startMs + 20, midMs), text: leftText },
         {
-          startMs: Math.max(syl.startMs + 20, midMs),
-          endMs: Math.max(midMs + 20, syl.endMs),
+          startMs: syl.startMs,
+          endMs: Math.max(syl.startMs + 30, midMs),
+          text: leftText,
+        },
+        {
+          startMs: Math.max(syl.startMs + 30, midMs),
+          endMs: Math.max(midMs + 30, syl.endMs),
           text: rightText,
         },
       );
@@ -285,7 +272,6 @@ export function WordTimingEditor({
 
   const mergeWithNext = useCallback(() => {
     const sel = selectedRef.current;
-    if (!sel) return;
     const line = wordLinesRef.current[sel.lineIdx];
     if (!line || sel.wordIdx >= line.syllables.length - 1) return;
     const a = line.syllables[sel.wordIdx];
@@ -296,7 +282,7 @@ export function WordTimingEditor({
       const syls = [...l.syllables];
       syls.splice(sel.wordIdx, 2, {
         startMs: a.startMs,
-        endMs: Math.max(a.startMs + 20, b.endMs),
+        endMs: Math.max(a.startMs + 30, b.endMs),
         text: `${a.text}${b.text}`,
       });
       return { ...l, syllables: syls };
@@ -318,15 +304,14 @@ export function WordTimingEditor({
     const sel = selectedRef.current;
     const lines = wordLinesRef.current;
     if (!lines.length) return;
-    const lIdx = sel?.lineIdx ?? 0;
-    const wIdx = sel?.wordIdx ?? 0;
+    const lIdx = sel.lineIdx;
+    const wIdx = sel.wordIdx;
     const line = lines[lIdx];
     if (!line || !line.syllables[wIdx]) return;
 
     const nowMs = Math.max(0, Math.round(await getExactPositionMs()));
 
     const next = lines.map((l, idx) => {
-      // Close previous word on the same line (or last word of previous line)
       if (idx === lIdx) {
         const syls = l.syllables.map((s, k) => {
           if (k === wIdx - 1) {
@@ -341,7 +326,7 @@ export function WordTimingEditor({
         return {
           ...l,
           startMs: syls[0].startMs,
-          endMs: Math.max(l.endMs, syls[syls.length - 1].endMs),
+          endMs: Math.max(l.endMs, ...syls.map((s) => s.endMs)),
           syllables: syls,
         };
       }
@@ -363,7 +348,6 @@ export function WordTimingEditor({
 
     onChange(next);
 
-    // Advance selection to next word or first word of next line
     if (wIdx + 1 < line.syllables.length) {
       setSelected({ lineIdx: lIdx, wordIdx: wIdx + 1 });
     } else if (lIdx + 1 < lines.length && lines[lIdx + 1].syllables.length > 0) {
@@ -371,9 +355,8 @@ export function WordTimingEditor({
     }
   }, [getExactPositionMs, onChange]);
 
-  // Keyboard shortcut: Space taps next word when Tap-Sync mode is enabled
+  // Keyboard shortcuts: Space for tap-sync, Left/Right arrows to nudge selected word ±25ms
   useEffect(() => {
-    if (!tapSyncActive) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (
@@ -384,22 +367,85 @@ export function WordTimingEditor({
       ) {
         return;
       }
-      if (event.code === "Space") {
+      if (tapSyncActive && event.code === "Space") {
         event.preventDefault();
         void tapWord();
+        return;
+      }
+      const sel = selectedRef.current;
+      const syl = wordLinesRef.current[sel.lineIdx]?.syllables[sel.wordIdx];
+      if (!syl) return;
+      if (event.key === "ArrowLeft" && event.altKey) {
+        event.preventDefault();
+        updateSyllable(sel.lineIdx, sel.wordIdx, {
+          startMs: Math.max(0, syl.startMs - 25),
+          endMs: Math.max(30, syl.endMs - 25),
+        });
+      } else if (event.key === "ArrowRight" && event.altKey) {
+        event.preventDefault();
+        updateSyllable(sel.lineIdx, sel.wordIdx, {
+          startMs: syl.startMs + 25,
+          endMs: syl.endMs + 25,
+        });
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [tapSyncActive, tapWord]);
+  }, [tapSyncActive, tapWord, updateSyllable]);
 
-  const selectedWord = useMemo(() => {
-    if (!selected) return null;
-    const line = wordLines[selected.lineIdx];
-    const syl = line?.syllables[selected.wordIdx];
-    if (!line || !syl) return null;
-    return { line, syl, ...selected };
-  }, [selected, wordLines]);
+  // Direct-manipulation drag handlers for the Stage timeline pills
+  const startDrag = (
+    event: ReactPointerEvent,
+    lineIdx: number,
+    wordIdx: number,
+    kind: DragKind,
+    windowSpanMs: number,
+  ) => {
+    event.stopPropagation();
+    const track = timelineRef.current;
+    const syl = wordLinesRef.current[lineIdx]?.syllables[wordIdx];
+    if (!track || !syl) return;
+    setSelected({ lineIdx, wordIdx });
+    dragRef.current = {
+      lineIdx,
+      wordIdx,
+      kind,
+      originX: event.clientX,
+      origStartMs: syl.startMs,
+      origEndMs: syl.endMs,
+      windowSpanMs,
+      trackWidth: Math.max(1, track.clientWidth),
+    };
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  };
+
+  const onDragMove = (event: ReactPointerEvent) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const dx = event.clientX - drag.originX;
+    const deltaMs = Math.round((dx / drag.trackWidth) * drag.windowSpanMs);
+    if (drag.kind === "move") {
+      const dur = drag.origEndMs - drag.origStartMs;
+      const nextStart = Math.max(0, drag.origStartMs + deltaMs);
+      updateSyllable(drag.lineIdx, drag.wordIdx, {
+        startMs: nextStart,
+        endMs: nextStart + dur,
+      });
+    } else if (drag.kind === "start") {
+      const nextStart = Math.max(
+        0,
+        Math.min(drag.origEndMs - 40, drag.origStartMs + deltaMs),
+      );
+      updateSyllable(drag.lineIdx, drag.wordIdx, { startMs: nextStart });
+    } else {
+      const nextEnd = Math.max(drag.origStartMs + 40, drag.origEndMs + deltaMs);
+      updateSyllable(drag.lineIdx, drag.wordIdx, { endMs: nextEnd });
+    }
+  };
+
+  const endDrag = () => {
+    dragRef.current = null;
+  };
 
   if (!wordLines.length) {
     return (
@@ -421,288 +467,295 @@ export function WordTimingEditor({
     );
   }
 
+  // Compute padded time window for the focused line's interactive stage timeline
+  const padMs = 160;
+  const winStart = focusedLine ? Math.max(0, focusedLine.startMs - padMs) : 0;
+  const winEnd = focusedLine
+    ? Math.max(winStart + 600, focusedLine.endMs + padMs)
+    : 1000;
+  const winSpan = Math.max(1, winEnd - winStart);
+  const stagePlayheadPct =
+    isCurrent && positionMs >= winStart && positionMs <= winEnd
+      ? ((positionMs - winStart) / winSpan) * 100
+      : null;
+
   return (
     <div className={styles.wordStudio}>
-      <div className={styles.wordStudioBar}>
-        <button
-          type="button"
-          className={`${ui.button} ${tapSyncActive ? ui.primary : ui.ghost}`}
-          onClick={() => setTapSyncActive((v) => !v)}
-        >
-          <Crosshair size={14} />
-          {tapSyncActive ? "Tap-sync ON (Space)" : "Tap-sync words"}
-        </button>
-        {tapSyncActive ? (
-          <button
-            type="button"
-            className={styles.tapButton}
-            onClick={() => void tapWord()}
-            disabled={!isCurrent}
-          >
-            Tap word <kbd>Space</kbd>
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className={`${ui.button} ${ui.ghost}`}
-          onClick={onConvertFromLines}
-          title="Rebuild word timings from the Lines (LRC) view"
-        >
-          <Sparkles size={14} />
-          Re-split from lines
-        </button>
-      </div>
+      {/* Live Karaoke Stage + Direct-Manipulation Draggable Timeline */}
+      {focusedLine && focusedWord ? (
+        <section className={styles.stageCard}>
+          <div className={styles.stageTopRow}>
+            <span className={styles.stageBadge}>
+              Line {activeLineIdx + 1} · {formatLrcTime(focusedLine.startMs)} –{" "}
+              {formatLrcTime(focusedLine.endMs)}
+            </span>
+            <div className={styles.stageTopActions}>
+              {playingLineIdx >= 0 && playingLineIdx !== activeLineIdx ? (
+                <button
+                  type="button"
+                  className={styles.stageChipBtn}
+                  onClick={() =>
+                    setSelected({ lineIdx: playingLineIdx, wordIdx: 0 })
+                  }
+                >
+                  Follow playback
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className={`${styles.stageChipBtn} ${
+                  tapSyncActive ? styles.stageChipBtnActive : ""
+                }`}
+                onClick={() => setTapSyncActive((v) => !v)}
+              >
+                <Crosshair size={12} />
+                {tapSyncActive ? "Tap-sync ON (Space)" : "Tap-sync"}
+              </button>
+              <button
+                type="button"
+                className={styles.stageChipBtn}
+                onClick={onConvertFromLines}
+                title="Re-split all lines from LRC view"
+              >
+                <RotateCcw size={12} />
+                Re-split
+              </button>
+            </div>
+          </div>
 
-      {selectedWord ? (
-        <div className={styles.wordInspector}>
-          <div className={styles.wordInspectorGroup}>
-            <span className={styles.wordInspectorLabel}>Word / syllable</span>
+          {/* Big luminous live-preview line */}
+          <div
+            className={`${styles.stagePreview} ${
+              focusedLine.oppositeAligned ? styles.stagePreviewRight : ""
+            }`}
+          >
+            {focusedLine.syllables.map((syl, wIdx) => {
+              const isSel = selected.wordIdx === wIdx;
+              const fillPct =
+                !isCurrent || positionMs <= syl.startMs
+                  ? 0
+                  : positionMs >= syl.endMs
+                    ? 100
+                    : ((positionMs - syl.startMs) /
+                        Math.max(1, syl.endMs - syl.startMs)) *
+                      100;
+              const joined =
+                !syl.text.endsWith(" ") && wIdx < focusedLine.syllables.length - 1;
+              return (
+                <button
+                  key={`${focusedLine.id}-pv-${wIdx}`}
+                  type="button"
+                  className={`${styles.stageWord} ${
+                    isSel ? styles.stageWordSelected : ""
+                  } ${joined ? styles.stageWordJoined : ""}`}
+                  style={{ ["--fill" as string]: `${fillPct.toFixed(1)}%` }}
+                  onClick={() => {
+                    setSelected({ lineIdx: activeLineIdx, wordIdx: wIdx });
+                    if (isCurrent) onSeek(syl.startMs / 1000);
+                  }}
+                >
+                  {syl.text.trim() || "·"}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Interactive Draggable Pill Timeline */}
+          <div
+            ref={timelineRef}
+            className={styles.stageTimeline}
+            onPointerMove={onDragMove}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+          >
+            {focusedLine.syllables.map((syl, wIdx) => {
+              const leftPct = ((syl.startMs - winStart) / winSpan) * 100;
+              const widthPct = Math.max(
+                3.5,
+                ((syl.endMs - syl.startMs) / winSpan) * 100,
+              );
+              const isSel = selected.wordIdx === wIdx;
+              const isPlaying =
+                isCurrent && positionMs >= syl.startMs && positionMs < syl.endMs;
+              return (
+                <div
+                  key={`${focusedLine.id}-pill-${wIdx}`}
+                  className={`${styles.stagePill} ${
+                    isSel ? styles.stagePillSelected : ""
+                  } ${isPlaying ? styles.stagePillPlaying : ""}`}
+                  style={{
+                    left: `${Math.max(0, Math.min(96.5, leftPct))}%`,
+                    width: `${Math.min(100 - Math.max(0, leftPct), widthPct)}%`,
+                  }}
+                  onPointerDown={(e) =>
+                    startDrag(e, activeLineIdx, wIdx, "move", winSpan)
+                  }
+                  title="Drag to slide timing; drag left/right edge to resize"
+                >
+                  <span
+                    className={styles.stageHandleLeft}
+                    onPointerDown={(e) =>
+                      startDrag(e, activeLineIdx, wIdx, "start", winSpan)
+                    }
+                  />
+                  <span className={styles.stagePillLabel}>
+                    {syl.text.trim() || "·"}
+                  </span>
+                  <span
+                    className={styles.stageHandleRight}
+                    onPointerDown={(e) =>
+                      startDrag(e, activeLineIdx, wIdx, "end", winSpan)
+                    }
+                  />
+                </div>
+              );
+            })}
+            {stagePlayheadPct != null ? (
+              <div
+                className={styles.stagePlayhead}
+                style={{ left: `${stagePlayheadPct}%` }}
+              />
+            ) : null}
+          </div>
+
+          {/* Sleek single-row inspector bar */}
+          <div className={styles.stageInspector}>
             <input
-              className={styles.wordTextInput}
-              value={selectedWord.syl.text}
+              className={styles.stageWordInput}
+              value={focusedWord.text}
               onChange={(e) =>
-                updateSyllable(selectedWord.lineIdx, selectedWord.wordIdx, {
+                updateSyllable(activeLineIdx, selected.wordIdx, {
                   text: e.target.value,
                 })
               }
-              aria-label="Word text"
+              aria-label="Selected word text"
             />
-          </div>
-
-          <div className={styles.wordInspectorGroup}>
-            <span className={styles.wordInspectorLabel}>Start</span>
-            <div className={styles.wordTimeStepper}>
+            <span className={styles.stageTimeSpan}>
+              {formatLrcTime(focusedWord.startMs)} → {formatLrcTime(focusedWord.endMs)}
+              <span className={styles.stageDur}>
+                {Math.round(focusedWord.endMs - focusedWord.startMs)}ms
+              </span>
+            </span>
+            <div className={styles.stageInspectorBtns}>
               <button
                 type="button"
-                className={styles.nudgeBtn}
-                onClick={() =>
-                  updateSyllable(selectedWord.lineIdx, selectedWord.wordIdx, {
-                    startMs: Math.max(0, selectedWord.syl.startMs - 50),
-                  })
-                }
+                className={styles.stageChipBtn}
+                onClick={splitSelectedSyllable}
+                title="Split word into two syllables"
               >
-                −50
+                <Scissors size={12} />
+                Split
               </button>
-              <WordTimeInput
-                value={selectedWord.syl.startMs}
-                label="Word start time"
-                onCommit={(ms) =>
-                  updateSyllable(selectedWord.lineIdx, selectedWord.wordIdx, {
-                    startMs: ms,
-                  })
-                }
-              />
               <button
                 type="button"
-                className={styles.nudgeBtn}
-                onClick={() =>
-                  updateSyllable(selectedWord.lineIdx, selectedWord.wordIdx, {
-                    startMs: selectedWord.syl.startMs + 50,
-                  })
-                }
+                className={styles.stageChipBtn}
+                onClick={mergeWithNext}
+                disabled={selected.wordIdx >= focusedLine.syllables.length - 1}
+                title="Merge with next syllable"
               >
-                +50
+                <Merge size={12} />
+                Merge
               </button>
+              <button
+                type="button"
+                className={styles.stageChipBtn}
+                onClick={() => toggleDuet(activeLineIdx)}
+                title="Toggle duet vocal alignment (v1 / v2)"
+              >
+                {focusedLine.oppositeAligned ? (
+                  <>
+                    <AlignRight size={12} /> v2
+                  </>
+                ) : (
+                  <>
+                    <AlignLeft size={12} /> v1
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                className={styles.stageChipBtn}
+                onClick={() => onSeek(focusedWord.startMs / 1000)}
+                disabled={!isCurrent}
+                title="Play from selected word"
+              >
+                <Play size={12} />
+                Play
+              </button>
+              {tapSyncActive ? (
+                <button
+                  type="button"
+                  className={styles.stageTapBtn}
+                  onClick={() => void tapWord()}
+                  disabled={!isCurrent}
+                >
+                  Tap <kbd>Space</kbd>
+                </button>
+              ) : null}
             </div>
           </div>
-
-          <div className={styles.wordInspectorGroup}>
-            <span className={styles.wordInspectorLabel}>End</span>
-            <div className={styles.wordTimeStepper}>
-              <button
-                type="button"
-                className={styles.nudgeBtn}
-                onClick={() =>
-                  updateSyllable(selectedWord.lineIdx, selectedWord.wordIdx, {
-                    endMs: Math.max(
-                      selectedWord.syl.startMs + 20,
-                      selectedWord.syl.endMs - 50,
-                    ),
-                  })
-                }
-              >
-                −50
-              </button>
-              <WordTimeInput
-                value={selectedWord.syl.endMs}
-                label="Word end time"
-                onCommit={(ms) =>
-                  updateSyllable(selectedWord.lineIdx, selectedWord.wordIdx, {
-                    endMs: ms,
-                  })
-                }
-              />
-              <button
-                type="button"
-                className={styles.nudgeBtn}
-                onClick={() =>
-                  updateSyllable(selectedWord.lineIdx, selectedWord.wordIdx, {
-                    endMs: selectedWord.syl.endMs + 50,
-                  })
-                }
-              >
-                +50
-              </button>
-            </div>
-          </div>
-
-          <div className={styles.wordInspectorActions}>
-            <button
-              type="button"
-              className={styles.toolButton}
-              onClick={splitSelectedSyllable}
-              title="Split into two syllables"
-            >
-              <Scissors size={13} />
-              Split
-            </button>
-            <button
-              type="button"
-              className={styles.toolButton}
-              onClick={mergeWithNext}
-              disabled={
-                selectedWord.wordIdx >= selectedWord.line.syllables.length - 1
-              }
-              title="Merge with next syllable"
-            >
-              <Merge size={13} />
-              Merge
-            </button>
-            <button
-              type="button"
-              className={styles.toolButton}
-              onClick={() => onSeek(selectedWord.syl.startMs / 1000)}
-              disabled={!isCurrent}
-              title="Jump playback to this word"
-            >
-              <Play size={13} />
-              Play
-            </button>
-          </div>
-        </div>
+        </section>
       ) : null}
 
-      <div className={styles.wordLinesList}>
+      {/* Clean, Airy Flowing Lyrics Sheet */}
+      <div className={styles.lyricSheet}>
         {wordLines.map((line, lIdx) => {
-          const lineSpan = Math.max(1, line.endMs - line.startMs);
-          const isLinePlaying =
-            isCurrent && positionMs >= line.startMs && positionMs <= line.endMs;
-          const playheadPct = isLinePlaying
-            ? Math.min(100, Math.max(0, ((positionMs - line.startMs) / lineSpan) * 100))
-            : null;
-
+          const isFocused = lIdx === activeLineIdx;
+          const isLinePlaying = lIdx === playingLineIdx;
           return (
             <div
               key={line.id}
-              className={`${styles.wordLineCard} ${
-                isLinePlaying ? styles.wordLineCardActive : ""
+              className={`${styles.sheetRow} ${
+                isFocused ? styles.sheetRowFocused : ""
+              } ${isLinePlaying ? styles.sheetRowPlaying : ""} ${
+                line.oppositeAligned ? styles.sheetRowRight : ""
               }`}
+              onClick={() => {
+                if (activeLineIdx !== lIdx) {
+                  setSelected({ lineIdx: lIdx, wordIdx: 0 });
+                }
+              }}
             >
-              <div className={styles.wordLineHead}>
-                <span className={styles.wordLineIndex}>{lIdx + 1}</span>
-                <button
-                  type="button"
-                  className={styles.wordLineTimeBtn}
-                  onClick={() => onSeek(line.startMs / 1000)}
-                  disabled={!isCurrent}
-                  title="Seek to line start"
-                >
-                  {formatLrcTime(line.startMs)} – {formatLrcTime(line.endMs)}
-                </button>
-                <button
-                  type="button"
-                  className={styles.toolButton}
-                  onClick={() => toggleDuet(lIdx)}
-                  title="Toggle duet / opposite alignment (v1 / v2)"
-                >
-                  {line.oppositeAligned ? (
-                    <>
-                      <AlignRight size={13} /> v2
-                    </>
-                  ) : (
-                    <>
-                      <AlignLeft size={13} /> v1
-                    </>
-                  )}
-                </button>
-              </div>
-
-              {/* Visual proportional timeline bar */}
-              <div className={styles.wordTimeline}>
+              <button
+                type="button"
+                className={styles.sheetTime}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSelected({ lineIdx: lIdx, wordIdx: 0 });
+                  if (isCurrent) onSeek(line.startMs / 1000);
+                }}
+                title="Select line & seek"
+              >
+                {formatShortTime(line.startMs)}
+              </button>
+              <div className={styles.sheetWords}>
                 {line.syllables.map((syl, wIdx) => {
-                  const leftPct = ((syl.startMs - line.startMs) / lineSpan) * 100;
-                  const widthPct = Math.max(
-                    2,
-                    ((syl.endMs - syl.startMs) / lineSpan) * 100,
-                  );
-                  const isSel =
-                    selected?.lineIdx === lIdx && selected?.wordIdx === wIdx;
+                  const isSel = isFocused && selected.wordIdx === wIdx;
                   const isWordPlaying =
                     isCurrent &&
                     positionMs >= syl.startMs &&
                     positionMs < syl.endMs;
-                  return (
-                    <button
-                      key={`${line.id}-bar-${wIdx}`}
-                      type="button"
-                      className={`${styles.wordBarBlock} ${
-                        isSel ? styles.wordBarBlockSelected : ""
-                      } ${isWordPlaying ? styles.wordBarBlockPlaying : ""}`}
-                      style={{
-                        left: `${Math.max(0, Math.min(98, leftPct))}%`,
-                        width: `${Math.min(100 - Math.max(0, leftPct), widthPct)}%`,
-                      }}
-                      onClick={() => {
-                        setSelected({ lineIdx: lIdx, wordIdx: wIdx });
-                        if (isCurrent) onSeek(syl.startMs / 1000);
-                      }}
-                      title={`${syl.text.trim()} (${formatLrcTime(syl.startMs)} – ${formatLrcTime(syl.endMs)})`}
-                    >
-                      <span>{syl.text.trim()}</span>
-                    </button>
-                  );
-                })}
-                {playheadPct != null ? (
-                  <div
-                    className={styles.wordTimelineCursor}
-                    style={{ left: `${playheadPct}%` }}
-                  />
-                ) : null}
-              </div>
-
-              {/* Clickable word / syllable chips */}
-              <div className={styles.wordChips}>
-                {line.syllables.map((syl, wIdx) => {
-                  const isSel =
-                    selected?.lineIdx === lIdx && selected?.wordIdx === wIdx;
-                  const isWordPlaying =
-                    isCurrent &&
-                    positionMs >= syl.startMs &&
-                    positionMs < syl.endMs;
-                  const joinedToNext =
+                  const joined =
                     !syl.text.endsWith(" ") && wIdx < line.syllables.length - 1;
                   return (
                     <button
-                      key={`${line.id}-chip-${wIdx}`}
+                      key={`${line.id}-sw-${wIdx}`}
                       type="button"
-                      className={`${styles.wordChip} ${
-                        isSel ? styles.wordChipSelected : ""
-                      } ${isWordPlaying ? styles.wordChipPlaying : ""} ${
-                        joinedToNext ? styles.wordChipJoined : ""
+                      className={`${styles.sheetWord} ${
+                        isSel ? styles.sheetWordSelected : ""
+                      } ${isWordPlaying ? styles.sheetWordPlaying : ""} ${
+                        joined ? styles.sheetWordJoined : ""
                       }`}
-                      onClick={() => {
+                      onClick={(e) => {
+                        e.stopPropagation();
                         setSelected({ lineIdx: lIdx, wordIdx: wIdx });
                       }}
-                      onDoubleClick={() => {
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
                         if (isCurrent) onSeek(syl.startMs / 1000);
                       }}
                     >
-                      <span className={styles.wordChipText}>
-                        {syl.text.trim() || "·"}
-                      </span>
-                      <span className={styles.wordChipMs}>
-                        {formatLrcTime(syl.startMs)}
-                      </span>
+                      {syl.text.trim() || "·"}
                     </button>
                   );
                 })}
