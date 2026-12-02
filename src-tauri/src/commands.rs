@@ -1240,6 +1240,7 @@ pub async fn toggle_mini_player(app: AppHandle) -> Result<()> {
         .resizable(false)
         .decorations(false)
         .transparent(true)
+        .shadow(false)
         .theme(Some(tauri::Theme::Dark))
         .background_color(tauri::window::Color(0, 0, 0, 0))
         .always_on_top(true)
