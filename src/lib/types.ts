@@ -227,6 +227,11 @@ export interface Settings {
   discordUseCover: boolean;
   artistImages: ArtistImageMode;
   lyricsInterludeDots: boolean;
+  fullscreenAutoHideChrome: boolean;
+  fullscreenAutoHideSeconds: number;
+  ambientVividness: number;
+  ambientSpeed: number;
+  ambientDither: boolean;
   autoUpdate: boolean;
   sessionName: string;
   sessionRelayUrl: string;
@@ -415,6 +420,14 @@ export interface SessionTrack {
   duration: number;
 }
 
+export interface PublicRoom {
+  code: string;
+  hostName: string;
+  memberCount: number;
+  track?: SessionTrack | null;
+  playing: boolean;
+}
+
 export interface SessionSnapshot {
   role: SessionRole;
   code?: string | null;
@@ -428,6 +441,9 @@ export interface SessionSnapshot {
   nowPlaying?: SessionTrack | null;
   playing: boolean;
   guestQueueEnabled?: boolean;
+  reactionsEnabled?: boolean;
+  isPrivate?: boolean;
+  localPaused?: boolean;
   error?: string | null;
 }
 

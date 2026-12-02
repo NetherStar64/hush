@@ -102,6 +102,16 @@ pub struct Settings {
     pub artist_images: ArtistImageMode,
     /// Show animated waiting dots during mid-song instrumental breaks (intro dots always show).
     pub lyrics_interlude_dots: bool,
+    /// Auto-hide the fullscreen top bar and mouse cursor after inactivity.
+    pub fullscreen_auto_hide_chrome: bool,
+    /// Seconds of inactivity before hiding the fullscreen top bar and cursor (2–15).
+    pub fullscreen_auto_hide_seconds: u32,
+    /// Fullscreen ambient backdrop vividness multiplier (0.5–2.0).
+    pub ambient_vividness: f64,
+    /// Fullscreen ambient backdrop motion speed multiplier (0.25–3.0).
+    pub ambient_speed: f64,
+    /// Subtle noise dithering overlay on the ambient backdrop to reduce gradient banding.
+    pub ambient_dither: bool,
 
     // --- updates ---
     /// Check for a new release shortly after launch.
@@ -147,6 +157,11 @@ impl Default for Settings {
             timeline_style: TimelineStyle::Normal,
             artist_images: ArtistImageMode::Auto,
             lyrics_interlude_dots: true,
+            fullscreen_auto_hide_chrome: true,
+            fullscreen_auto_hide_seconds: 4,
+            ambient_vividness: 1.25,
+            ambient_speed: 1.5,
+            ambient_dither: true,
 
             auto_update: true,
 
@@ -190,6 +205,11 @@ pub struct PublicSettings {
     pub timeline_style: TimelineStyle,
     pub artist_images: ArtistImageMode,
     pub lyrics_interlude_dots: bool,
+    pub fullscreen_auto_hide_chrome: bool,
+    pub fullscreen_auto_hide_seconds: u32,
+    pub ambient_vividness: f64,
+    pub ambient_speed: f64,
+    pub ambient_dither: bool,
     pub auto_update: bool,
 
     pub session_name: String,
@@ -234,6 +254,11 @@ impl PublicSettings {
             timeline_style: settings.timeline_style,
             artist_images: settings.artist_images,
             lyrics_interlude_dots: settings.lyrics_interlude_dots,
+            fullscreen_auto_hide_chrome: settings.fullscreen_auto_hide_chrome,
+            fullscreen_auto_hide_seconds: settings.fullscreen_auto_hide_seconds,
+            ambient_vividness: settings.ambient_vividness,
+            ambient_speed: settings.ambient_speed,
+            ambient_dither: settings.ambient_dither,
             auto_update: settings.auto_update,
             session_name: settings.session_name.clone(),
             session_relay_url: settings.session_relay_url.clone(),
@@ -270,6 +295,11 @@ impl PublicSettings {
         settings.timeline_style = self.timeline_style;
         settings.artist_images = self.artist_images;
         settings.lyrics_interlude_dots = self.lyrics_interlude_dots;
+        settings.fullscreen_auto_hide_chrome = self.fullscreen_auto_hide_chrome;
+        settings.fullscreen_auto_hide_seconds = self.fullscreen_auto_hide_seconds.clamp(2, 15);
+        settings.ambient_vividness = self.ambient_vividness.clamp(0.5, 2.0);
+        settings.ambient_speed = self.ambient_speed.clamp(0.25, 3.0);
+        settings.ambient_dither = self.ambient_dither;
         settings.auto_update = self.auto_update;
         settings.session_name = self.session_name.clone();
         settings.session_relay_url = self.session_relay_url.clone();

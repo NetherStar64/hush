@@ -61,6 +61,7 @@ export function Modal({
 
     const modalId = Symbol("modal");
     openModalStack.push(modalId);
+    document.documentElement.dataset.modalOpen = "1";
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (openModalStack[openModalStack.length - 1] !== modalId) return;
@@ -106,6 +107,9 @@ export function Modal({
     return () => {
       const idx = openModalStack.lastIndexOf(modalId);
       if (idx !== -1) openModalStack.splice(idx, 1);
+      if (openModalStack.length === 0) {
+        delete document.documentElement.dataset.modalOpen;
+      }
       window.clearTimeout(focusTimer);
       document.removeEventListener("keydown", onKeyDown, true);
       restoreRef.current?.focus?.();

@@ -353,5 +353,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          cp hush-sync/target/release/hush-sync "hush-sync-${RELEASE_TAG}-linux-x86_64"
-          gh release upload "$RELEASE_TAG" "hush-sync-${RELEASE_TAG}-linux-x86_64" --clobber
+          BIN="hush-sync-${RELEASE_TAG}-linux-x86_64"
+          cp hush-sync/target/release/hush-sync "$BIN"
+          sha256sum "$BIN" > "${BIN}.sha256"
+          gh release upload "$RELEASE_TAG" "$BIN" "${BIN}.sha256" --clobber
