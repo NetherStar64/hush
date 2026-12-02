@@ -21,7 +21,10 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 
 import { api } from "../../lib/ipc";
 import { formatLrcTime } from "../../lib/lyrics";
-import { SYNC_TIME_OFFSET_MS } from "../../lib/lyricsEngine";
+import {
+  splitInlineBackground,
+  SYNC_TIME_OFFSET_MS,
+} from "../../lib/lyricsEngine";
 import type { EditorWaveform, LyricLine, LyricSyllable } from "../../lib/types";
 import styles from "../../styles/lyrics.module.css";
 import ui from "../../styles/ui.module.css";
@@ -91,17 +94,18 @@ export function lyricLinesToWordLines(
             ? Math.min(durationMs, startMs + 4000)
             : startMs + 3000;
 
-    const syllables: LyricSyllable[] = line.syllables?.length
-      ? line.syllables.map((s) => ({
+    const split = splitInlineBackground(line);
+    const syllables: LyricSyllable[] = split.leadSyllables?.length
+      ? split.leadSyllables.map((s) => ({
           startMs: Math.max(0, Math.round(s.startMs)),
           endMs: Math.max(Math.round(s.startMs) + 1, Math.round(s.endMs)),
           text: s.text,
           isBackground: s.isBackground,
         }))
-      : splitTextToWords(line.text, startMs, fallbackEnd);
+      : splitTextToWords(split.leadText, startMs, fallbackEnd);
 
-    const background: LyricSyllable[] = line.background?.length
-      ? line.background.map((s) => ({
+    const background: LyricSyllable[] = split.background?.length
+      ? split.background.map((s) => ({
           startMs: Math.max(0, Math.round(s.startMs)),
           endMs: Math.max(Math.round(s.startMs) + 1, Math.round(s.endMs)),
           text: s.text,
@@ -284,7 +288,7 @@ export function WordTimingEditor({
     };
     raf = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(raf);
-  }, [playing, isCurrent, positionMs]);
+  }, [playing, isCurrent]);
 
   // Fetch high-resolution 20ms (50fps) waveform for syllable-level alignment
   useEffect(() => {

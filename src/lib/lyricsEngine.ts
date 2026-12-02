@@ -481,7 +481,7 @@ function stripOuterParens(text: string): string {
  * separate the parenthesized run into `background` so it renders as a smaller
  * sibling `.bgLine` with its own independent timing.
  */
-function splitInlineBackground(line: LyricLine): {
+export function splitInlineBackground(line: LyricLine): {
   leadText: string;
   leadSyllables?: LyricSyllable[];
   background?: LyricSyllable[];

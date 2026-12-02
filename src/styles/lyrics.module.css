@@ -748,11 +748,11 @@
 
 .stageWord {
   position: relative;
-  padding: 2px 4px;
-  border-radius: 8px;
+  padding: 2px 1px;
+  border-radius: 6px;
   font-size: 24px;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
   line-height: 1.25;
   background-image: linear-gradient(
     to right,
@@ -775,7 +775,7 @@
 }
 
 .stageWordJoined {
-  margin-right: -0.28em;
+  margin-right: -0.34em;
 }
 
 /* Interactive DAW-style draggable pill timeline */
