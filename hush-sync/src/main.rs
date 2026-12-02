@@ -3,7 +3,6 @@ use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use hush_session_protocol::{
@@ -73,17 +72,9 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PrefixedStream<S> {
     }
 }
 
-/// Reaction anti-spam thresholds enforced server-side for non-host guests.
-const REACTION_JOIN_GRACE: Duration = Duration::from_secs(3);
-const REACTION_COOLDOWN: Duration = Duration::from_millis(2500);
-const REACTION_WINDOW: Duration = Duration::from_secs(15);
-const REACTION_WINDOW_MAX: usize = 3;
-
 struct MemberEntry {
     name: String,
     tx: mpsc::UnboundedSender<ServerMessage>,
-    joined_at: Instant,
-    recent_reactions: Vec<Instant>,
 }
 
 struct Room {
@@ -93,6 +84,7 @@ struct Room {
     last_state: Option<SessionState>,
     guest_queue_enabled: bool,
     reactions_enabled: bool,
+    is_private: bool,
 }
 
 impl Room {
@@ -281,7 +273,7 @@ async fn handle_rooms_http(mut stream: TcpStream, registry: Registry, method: &s
         let rooms = registry.lock().await;
         let mut out: Vec<PublicRoom> = rooms
             .iter()
-            .filter(|(_, room)| !room.members.is_empty())
+            .filter(|(_, room)| !room.members.is_empty() && !room.is_private)
             .map(|(code, room)| {
                 let host_name = room
                     .members
@@ -301,7 +293,11 @@ async fn handle_rooms_http(mut stream: TcpStream, registry: Registry, method: &s
                 }
             })
             .collect();
-        out.sort_by(|a, b| b.member_count.cmp(&a.member_count).then(a.host_name.cmp(&b.host_name)));
+        out.sort_by(|a, b| {
+            b.member_count
+                .cmp(&a.member_count)
+                .then(a.host_name.cmp(&b.host_name))
+        });
         out
     };
 
@@ -538,7 +534,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                     name = trimmed;
                 }
             }
-            ClientMessage::Create => {
+            ClientMessage::Create { is_private } => {
                 if joined.is_some() {
                     let _ = tx.send(ServerMessage::Error {
                         message: "already in a session".into(),
@@ -555,14 +551,13 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                     last_state: None,
                     guest_queue_enabled: true,
                     reactions_enabled: true,
+                    is_private,
                 };
                 room.members.insert(
                     id.clone(),
                     MemberEntry {
                         name: name.clone(),
                         tx: tx.clone(),
-                        joined_at: Instant::now(),
-                        recent_reactions: Vec::new(),
                     },
                 );
                 let members = room.member_list();
@@ -579,8 +574,9 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                     members,
                     guest_queue_enabled,
                     reactions_enabled,
+                    is_private,
                 });
-                eprintln!("[hush-sync] room {code} created by {name}");
+                eprintln!("[hush-sync] room {code} created by {name} (private={is_private})");
             }
             ClientMessage::Join { code } => {
                 if joined.is_some() {
@@ -610,8 +606,6 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                     MemberEntry {
                         name: name.clone(),
                         tx: tx.clone(),
-                        joined_at: Instant::now(),
-                        recent_reactions: Vec::new(),
                     },
                 );
                 let members = room.member_list();
@@ -619,6 +613,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 let last_state = room.last_state.clone();
                 let guest_queue_enabled = room.guest_queue_enabled;
                 let reactions_enabled = room.reactions_enabled;
+                let is_private = room.is_private;
                 room.broadcast(
                     Some(&id),
                     &ServerMessage::MemberJoined {
@@ -638,6 +633,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                     members,
                     guest_queue_enabled,
                     reactions_enabled,
+                    is_private,
                 });
                 if let Some(state) = last_state {
                     let _ = tx.send(ServerMessage::State { state });
@@ -753,6 +749,23 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 room.reactions_enabled = enabled;
                 room.broadcast(None, &ServerMessage::ReactionsEnabledChanged { enabled });
             }
+            ClientMessage::SetPrivate { is_private } => {
+                let mut rooms = registry.lock().await;
+                let Some(code) = joined.as_ref() else {
+                    continue;
+                };
+                let Some(room) = rooms.get_mut(code) else {
+                    continue;
+                };
+                if room.host_id != id {
+                    let _ = tx.send(ServerMessage::Error {
+                        message: "only the host can change Jam settings".into(),
+                    });
+                    continue;
+                }
+                room.is_private = is_private;
+                room.broadcast(None, &ServerMessage::PrivateChanged { is_private });
+            }
             ClientMessage::Kick { id: target_id } => {
                 let mut rooms = registry.lock().await;
                 let Some(code) = joined.as_ref() else {
@@ -810,38 +823,16 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 if trimmed.is_empty() || trimmed.chars().count() > 16 || trimmed.len() > 64 {
                     continue;
                 }
-                let mut rooms = registry.lock().await;
+                let rooms = registry.lock().await;
                 let Some(code) = joined.as_ref() else {
                     continue;
                 };
-                let Some(room) = rooms.get_mut(code) else {
+                let Some(room) = rooms.get(code) else {
                     continue;
                 };
                 let is_host = room.host_id == id;
                 if !room.reactions_enabled && !is_host {
                     continue;
-                }
-                if !is_host {
-                    let now = Instant::now();
-                    if let Some(member) = room.members.get_mut(&id) {
-                        if now.duration_since(member.joined_at) < REACTION_JOIN_GRACE {
-                            continue;
-                        }
-                        member
-                            .recent_reactions
-                            .retain(|t| now.duration_since(*t) < REACTION_WINDOW);
-                        if let Some(last) = member.recent_reactions.last() {
-                            if now.duration_since(*last) < REACTION_COOLDOWN {
-                                continue;
-                            }
-                        }
-                        if member.recent_reactions.len() >= REACTION_WINDOW_MAX {
-                            continue;
-                        }
-                        member.recent_reactions.push(now);
-                    } else {
-                        continue;
-                    }
                 }
                 room.broadcast(
                     None,

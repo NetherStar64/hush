@@ -378,6 +378,7 @@ export interface SessionSnapshot {
   playing: boolean;
   guestQueueEnabled?: boolean;
   reactionsEnabled?: boolean;
+  isPrivate?: boolean;
   localPaused?: boolean;
   error?: string | null;
 }

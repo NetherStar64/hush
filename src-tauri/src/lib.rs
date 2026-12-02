@@ -315,6 +315,7 @@ pub fn run() {
             commands::session_queue_add,
             commands::session_set_guest_queue,
             commands::session_set_reactions_enabled,
+            commands::session_set_private,
             commands::session_kick,
             commands::session_list_rooms,
             commands::session_transfer_host,

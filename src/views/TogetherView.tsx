@@ -140,9 +140,11 @@ function SetupPanel({
   onRefreshRooms: () => void;
   onJoinCode: (code: string) => void;
   onJoin: () => void;
-  onCreate: () => void;
+  onCreate: (isPrivate: boolean) => void;
   loading: boolean;
 }) {
+  const [createPrivate, setCreatePrivate] = useState(false);
+
   return (
     <div className={styles.setupWrap}>
       <section className={styles.lobbyCard}>
@@ -229,10 +231,23 @@ function SetupPanel({
             </span>
             <Link to="/settings">Change</Link>
           </div>
+          <div className={styles.settingRow}>
+            <div className={styles.settingText}>
+              <div className={styles.settingTitle}>Private session</div>
+              <div className={styles.settingSub}>
+                Hide from the live lobby so people can only join with your code.
+              </div>
+            </div>
+            <Switch
+              checked={createPrivate}
+              onChange={setCreatePrivate}
+              label="Private session"
+            />
+          </div>
           <button
             type="button"
             className={`${ui.button} ${ui.primary}`}
-            onClick={onCreate}
+            onClick={() => onCreate(createPrivate)}
             disabled={loading}
           >
             <Plus size={15} />
@@ -306,10 +321,12 @@ function ActiveSession({
   const isHost = session.role === "host";
   const setGuestQueue = useSession((state) => state.setGuestQueue);
   const setReactionsEnabled = useSession((state) => state.setReactionsEnabled);
+  const setPrivate = useSession((state) => state.setPrivate);
   const kick = useSession((state) => state.kick);
   const transferHost = useSession((state) => state.transferHost);
   const guestQueueEnabled = session.guestQueueEnabled !== false;
   const reactionsEnabled = session.reactionsEnabled !== false;
+  const isPrivate = Boolean(session.isPrivate);
   const localPaused = Boolean(session.localPaused);
   const host = session.members.find((member) => member.id === session.hostId);
   const hostName = host?.name ?? (isHost ? session.name : "the host");
@@ -423,6 +440,19 @@ function ActiveSession({
                   checked={reactionsEnabled}
                   onChange={(value) => void setReactionsEnabled(value)}
                   label="Allow guest emoji reactions"
+                />
+              </div>
+              <div className={styles.settingRow}>
+                <div className={styles.settingText}>
+                  <div className={styles.settingTitle}>Private session</div>
+                  <div className={styles.settingSub}>
+                    Hidden from the server lobby; invite-code only.
+                  </div>
+                </div>
+                <Switch
+                  checked={isPrivate}
+                  onChange={(value) => void setPrivate(value)}
+                  label="Private session"
                 />
               </div>
             </>
@@ -624,7 +654,7 @@ export function TogetherView() {
             onRefreshRooms={() => void refreshRooms()}
             onJoinCode={(targetCode) => void join(targetCode)}
             onJoin={() => void join(code)}
-            onCreate={() => void create()}
+            onCreate={(isPrivate) => void create(isPrivate)}
             loading={loading}
           />
         )

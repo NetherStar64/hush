@@ -27,12 +27,13 @@ interface SessionStore {
   load: () => Promise<void>;
   setSnapshot: (snapshot: SessionSnapshot) => void;
   addReaction: (fromName: string, emoji: string) => void;
-  create: () => Promise<void>;
+  create: (isPrivate?: boolean) => Promise<void>;
   join: (code: string) => Promise<void>;
   leave: () => Promise<void>;
   queueAdd: (song: Song, playNext?: boolean) => Promise<void>;
   setGuestQueue: (enabled: boolean) => Promise<void>;
   setReactionsEnabled: (enabled: boolean) => Promise<void>;
+  setPrivate: (isPrivate: boolean) => Promise<void>;
   kick: (id: string) => Promise<void>;
   transferHost: (to: string) => Promise<void>;
   react: (emoji: string) => Promise<void>;
@@ -115,10 +116,10 @@ export const useSession = create<SessionStore>((set) => ({
     }, durationMs + 150);
   },
 
-  create: async () => {
+  create: async (isPrivate = false) => {
     set({ loading: true, error: null });
     try {
-      await api.sessionCreate();
+      await api.sessionCreate(isPrivate);
     } catch (err) {
       set({ loading: false, error: String(err) });
     }
@@ -164,6 +165,10 @@ export const useSession = create<SessionStore>((set) => ({
 
   setReactionsEnabled: async (enabled) => {
     await api.sessionSetReactionsEnabled(enabled);
+  },
+
+  setPrivate: async (isPrivate) => {
+    await api.sessionSetPrivate(isPrivate);
   },
 
   kick: async (id) => {

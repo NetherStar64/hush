@@ -876,8 +876,8 @@ pub fn clear_player_session(state: State<'_, AppState>) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn session_create(state: State<'_, AppState>) {
-    state.session.create();
+pub fn session_create(state: State<'_, AppState>, is_private: Option<bool>) {
+    state.session.create(is_private.unwrap_or(false));
 }
 
 #[tauri::command]
@@ -912,6 +912,11 @@ pub fn session_set_guest_queue(state: State<'_, AppState>, enabled: bool) {
 #[tauri::command]
 pub fn session_set_reactions_enabled(state: State<'_, AppState>, enabled: bool) {
     state.session.set_reactions_enabled(enabled);
+}
+
+#[tauri::command]
+pub fn session_set_private(state: State<'_, AppState>, is_private: bool) {
+    state.session.set_private(is_private);
 }
 
 #[tauri::command]

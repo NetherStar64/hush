@@ -87,6 +87,7 @@ struct Controller {
     connected: bool,
     guest_queue_enabled: bool,
     reactions_enabled: bool,
+    is_private: bool,
     local_paused: bool,
     sync: SyncStatus,
     drift_ms: Option<f64>,
@@ -138,6 +139,7 @@ pub async fn run(
         connected: false,
         guest_queue_enabled: true,
         reactions_enabled: true,
+        is_private: false,
         local_paused: false,
         sync: SyncStatus::Idle,
         drift_ms: None,
@@ -164,7 +166,7 @@ pub async fn run(
         tokio::select! {
             command = commands.recv() => {
                 match command {
-                    Some(SessionCommand::Create) => controller.create(),
+                    Some(SessionCommand::Create { is_private }) => controller.create(is_private),
                     Some(SessionCommand::Join { code }) => controller.join(code),
                     Some(SessionCommand::Leave) => controller.leave(),
                     Some(SessionCommand::QueueAdd { track, play_next }) => {
@@ -175,6 +177,9 @@ pub async fn run(
                     }
                     Some(SessionCommand::SetReactionsEnabled { enabled }) => {
                         controller.set_reactions_enabled(enabled);
+                    }
+                    Some(SessionCommand::SetPrivate { is_private }) => {
+                        controller.set_private(is_private);
                     }
                     Some(SessionCommand::Kick { id }) => {
                         controller.kick(id);
@@ -207,7 +212,7 @@ pub async fn run(
 }
 
 impl Controller {
-    fn create(&mut self) {
+    fn create(&mut self, is_private: bool) {
         if self.role != SessionRole::None {
             return;
         }
@@ -216,6 +221,7 @@ impl Controller {
         self.name = display_name(&settings);
         self.error = None;
         self.connected = false;
+        self.is_private = is_private;
         self.pending_role = Some(SessionRole::Host);
 
         self.start_connection(
@@ -225,7 +231,7 @@ impl Controller {
                     name: self.name.clone(),
                     protocol: PROTOCOL_VERSION,
                 },
-                ClientMessage::Create,
+                ClientMessage::Create { is_private },
             ],
         );
         self.publish();
@@ -276,6 +282,7 @@ impl Controller {
         self.connected = false;
         self.guest_queue_enabled = true;
         self.reactions_enabled = true;
+        self.is_private = false;
         self.local_paused = false;
         self.sync = SyncStatus::Idle;
         self.drift_ms = None;
@@ -306,6 +313,13 @@ impl Controller {
             return;
         }
         self.send(ClientMessage::SetReactionsEnabled { enabled });
+    }
+
+    fn set_private(&mut self, is_private: bool) {
+        if self.role != SessionRole::Host || !self.connected {
+            return;
+        }
+        self.send(ClientMessage::SetPrivate { is_private });
     }
 
     fn kick(&mut self, id: String) {
@@ -419,12 +433,14 @@ impl Controller {
                 members,
                 guest_queue_enabled,
                 reactions_enabled,
+                is_private,
             } => {
                 self.code = Some(code);
                 self.host_id = Some(host_id);
                 self.members = members;
                 self.guest_queue_enabled = guest_queue_enabled;
                 self.reactions_enabled = reactions_enabled;
+                self.is_private = is_private;
                 self.local_paused = false;
                 self.connected = true;
                 if self.pending_role == Some(SessionRole::Host) {
@@ -553,6 +569,10 @@ impl Controller {
             }
             ServerMessage::ReactionsEnabledChanged { enabled } => {
                 self.reactions_enabled = enabled;
+                self.publish();
+            }
+            ServerMessage::PrivateChanged { is_private } => {
+                self.is_private = is_private;
                 self.publish();
             }
             ServerMessage::Kicked { reason } => {
@@ -907,6 +927,7 @@ impl Controller {
             playing,
             guest_queue_enabled: self.guest_queue_enabled,
             reactions_enabled: self.reactions_enabled,
+            is_private: self.is_private,
             local_paused: self.local_paused,
             error: self.error.clone(),
         }

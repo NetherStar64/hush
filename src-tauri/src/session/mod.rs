@@ -40,12 +40,15 @@ pub struct SessionSnapshot {
     pub playing: bool,
     pub guest_queue_enabled: bool,
     pub reactions_enabled: bool,
+    pub is_private: bool,
     pub local_paused: bool,
     pub error: Option<String>,
 }
 
 pub enum SessionCommand {
-    Create,
+    Create {
+        is_private: bool,
+    },
     Join {
         code: String,
     },
@@ -59,6 +62,9 @@ pub enum SessionCommand {
     },
     SetReactionsEnabled {
         enabled: bool,
+    },
+    SetPrivate {
+        is_private: bool,
     },
     Kick {
         id: String,
@@ -117,8 +123,8 @@ impl SessionHandle {
         Self { commands, snapshot }
     }
 
-    pub fn create(&self) {
-        let _ = self.commands.send(SessionCommand::Create);
+    pub fn create(&self, is_private: bool) {
+        let _ = self.commands.send(SessionCommand::Create { is_private });
     }
 
     pub fn join(&self, code: String) {
@@ -145,6 +151,12 @@ impl SessionHandle {
         let _ = self
             .commands
             .send(SessionCommand::SetReactionsEnabled { enabled });
+    }
+
+    pub fn set_private(&self, is_private: bool) {
+        let _ = self
+            .commands
+            .send(SessionCommand::SetPrivate { is_private });
     }
 
     pub fn kick(&self, id: String) {
