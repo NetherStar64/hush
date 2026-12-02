@@ -10,6 +10,14 @@ body,
   height: 100%;
 }
 
+#root {
+  transition: filter 180ms ease;
+}
+
+:root[data-modal-open="1"] #root {
+  filter: blur(16px) saturate(1.15) brightness(0.82);
+}
+
 :root[data-maximized="1"],
 :root[data-maximized="1"] body {
   background: var(--bg-deep);
