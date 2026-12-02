@@ -225,6 +225,8 @@ export interface Settings {
   discordUseCover: boolean;
   artistImages: ArtistImageMode;
   lyricsInterludeDots: boolean;
+  fullscreenAutoHideChrome: boolean;
+  fullscreenAutoHideSeconds: number;
   autoUpdate: boolean;
   sessionName: string;
   sessionRelayUrl: string;

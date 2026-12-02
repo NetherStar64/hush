@@ -102,6 +102,10 @@ pub struct Settings {
     pub artist_images: ArtistImageMode,
     /// Show animated waiting dots during mid-song instrumental breaks (intro dots always show).
     pub lyrics_interlude_dots: bool,
+    /// Auto-hide the fullscreen top bar and mouse cursor after inactivity.
+    pub fullscreen_auto_hide_chrome: bool,
+    /// Seconds of inactivity before hiding the fullscreen top bar and cursor (2–15).
+    pub fullscreen_auto_hide_seconds: u32,
 
     // --- updates ---
     /// Check for a new release shortly after launch.
@@ -147,6 +151,8 @@ impl Default for Settings {
             timeline_style: TimelineStyle::Normal,
             artist_images: ArtistImageMode::Auto,
             lyrics_interlude_dots: true,
+            fullscreen_auto_hide_chrome: true,
+            fullscreen_auto_hide_seconds: 4,
 
             auto_update: true,
 
@@ -190,6 +196,8 @@ pub struct PublicSettings {
     pub timeline_style: TimelineStyle,
     pub artist_images: ArtistImageMode,
     pub lyrics_interlude_dots: bool,
+    pub fullscreen_auto_hide_chrome: bool,
+    pub fullscreen_auto_hide_seconds: u32,
     pub auto_update: bool,
 
     pub session_name: String,
@@ -234,6 +242,8 @@ impl PublicSettings {
             timeline_style: settings.timeline_style,
             artist_images: settings.artist_images,
             lyrics_interlude_dots: settings.lyrics_interlude_dots,
+            fullscreen_auto_hide_chrome: settings.fullscreen_auto_hide_chrome,
+            fullscreen_auto_hide_seconds: settings.fullscreen_auto_hide_seconds,
             auto_update: settings.auto_update,
             session_name: settings.session_name.clone(),
             session_relay_url: settings.session_relay_url.clone(),
@@ -270,6 +280,8 @@ impl PublicSettings {
         settings.timeline_style = self.timeline_style;
         settings.artist_images = self.artist_images;
         settings.lyrics_interlude_dots = self.lyrics_interlude_dots;
+        settings.fullscreen_auto_hide_chrome = self.fullscreen_auto_hide_chrome;
+        settings.fullscreen_auto_hide_seconds = self.fullscreen_auto_hide_seconds.clamp(2, 15);
         settings.auto_update = self.auto_update;
         settings.session_name = self.session_name.clone();
         settings.session_relay_url = self.session_relay_url.clone();
