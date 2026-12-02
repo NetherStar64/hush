@@ -21,7 +21,6 @@ import {
   getSweepGradientPosition,
   getSweepLetterPosition,
   getWordLift,
-  LINE_SWEEP,
   type LineSweep,
   measureLineSweep,
   normalizeLines,
@@ -699,21 +698,13 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
           const liftLeft = 1 - getWordLift(pos - sungAt);
           if (liftLeft > 0) settled = false;
 
-          if (rt.sweep) {
-            const sweepInputs = buildSweepInputs(wordNodes);
-            updateLineSweep(rt.sweep, sweepInputs, pos);
-            let lastEnd = -Infinity;
-            for (const wn of wordNodes) {
-              if (wn.word.endMs > lastEnd) lastEnd = wn.word.endMs;
-            }
-            if (pos < lastEnd + LINE_SWEEP.RushMs) settled = false;
-          }
+          rt.sweep = null;
 
           let floatCap = 1;
           for (let wIdx = 0; wIdx < wordNodes.length; wIdx += 1) {
             const wn = wordNodes[wIdx];
             if (wn.letters?.length) {
-              if (stepLetterSprings(wn, pos, dt, "Sung", rt.sweep, wIdx)) {
+              if (stepLetterSprings(wn, pos, dt, "Sung", null, wIdx)) {
                 settled = false;
               }
             } else {
@@ -773,6 +764,8 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
           for (const wn of wordNodes) {
             if (wn.el.style.transform) wn.el.style.transform = "";
             if (wn.el.style.scale) wn.el.style.scale = "";
+            wn.el.style.setProperty("--slm-gradient-position", "-50%");
+            wn.el.style.setProperty("--text-shadow-alpha", "0");
             wn.wordSprings?.scale.setGoal(1, true);
             wn.wordSprings?.glow.setGoal(0, true);
             if (wn.letters) {
@@ -780,6 +773,8 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
                 const lNode = wn.letters[k];
                 if (lNode.el.style.transform) lNode.el.style.transform = "";
                 if (lNode.el.style.scale) lNode.el.style.scale = "";
+                lNode.el.style.setProperty("--slm-gradient-position", "-50%");
+                lNode.el.style.setProperty("--text-shadow-alpha", "0");
                 wn.letterSprings?.[k]?.scale.setGoal(1, true);
                 wn.letterSprings?.[k]?.y.setGoal(0, true);
                 wn.letterSprings?.[k]?.glow.setGoal(0, true);
