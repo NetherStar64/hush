@@ -105,6 +105,15 @@ export function LyricsSourceMenu({
       >
         <Music2 size={13} />
         <span className={styles.sourceTriggerLabel}>{triggerLabel}</span>
+        {activeInfo?.mlSynced ? (
+          <span
+            className={styles.sourceMlBadge}
+            title="Synced locally using Wav2Vec2 ML model"
+          >
+            <Sparkles size={10} />
+            ML
+          </span>
+        ) : null}
         <ChevronDown
           size={12}
           className={`${styles.sourceChevron} ${open ? styles.sourceChevronOpen : ""}`}
@@ -128,14 +137,18 @@ export function LyricsSourceMenu({
               </span>
               <span
                 className={`${styles.sourceSyncPill} ${
-                  activeInfo.syncKind === "word"
-                    ? styles.sourceSyncPillWord
-                    : activeInfo.syncKind === "line"
-                      ? styles.sourceSyncPillLine
-                      : ""
+                  activeInfo.mlSynced
+                    ? styles.sourceSyncPillMl
+                    : activeInfo.syncKind === "word"
+                      ? styles.sourceSyncPillWord
+                      : activeInfo.syncKind === "line"
+                        ? styles.sourceSyncPillLine
+                        : ""
                 }`}
               >
-                {SYNC_KIND_LABELS[activeInfo.syncKind]}
+                {activeInfo.mlSynced
+                  ? "ML-synced"
+                  : SYNC_KIND_LABELS[activeInfo.syncKind]}
               </span>
             </div>
           ) : null}

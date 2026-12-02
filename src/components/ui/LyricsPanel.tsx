@@ -131,6 +131,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   const [lyrics, setLyrics] = useState<Lyrics | null>(
     () => cachedLyrics(trackId, provider) ?? null,
   );
+  const [mlAlignedLines, setMlAlignedLines] = useState<Lyrics["synced"]>(null);
   const [loading, setLoading] = useState(!cachedLyrics(trackId, provider));
   const [error, setError] = useState<string | null>(null);
 
@@ -214,9 +215,17 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
     };
   }, [trackId, reloadKey, meta, provider]);
 
+  const effectiveLyrics = useMemo(() => {
+    if (!lyrics) return null;
+    if (autoAlignUnsynced && !lyrics.synced?.length && mlAlignedLines?.length) {
+      return { ...lyrics, synced: mlAlignedLines, mlSynced: true };
+    }
+    return lyrics;
+  }, [lyrics, autoAlignUnsynced, mlAlignedLines]);
+
   const lines = useMemo(
-    () => normalizeLines(lyrics, duration),
-    [lyrics, duration],
+    () => normalizeLines(effectiveLyrics, duration),
+    [effectiveLyrics, duration],
   );
 
   // Report the active resolved source & sync kind to the shared source menu
@@ -224,13 +233,15 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
     if (loading) return;
     setResolved({
       trackId,
-      source: lyrics?.source ?? "none",
-      syncKind: detectSyncKind(lyrics),
+      source: effectiveLyrics?.source ?? "none",
+      syncKind: detectSyncKind(effectiveLyrics),
+      mlSynced: Boolean(effectiveLyrics?.mlSynced),
     });
-  }, [trackId, lyrics, loading, setResolved]);
+  }, [trackId, effectiveLyrics, loading, setResolved]);
 
   // Live ML auto-sync when enabled and only plain unsynced lyrics are available
   useEffect(() => {
+    setMlAlignedLines(null);
     if (!autoAlignUnsynced || loading || !lyrics?.plain || lyrics.synced?.length) {
       return;
     }
@@ -267,9 +278,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
       .autoAlignLyricsLines(trackId, plainLines)
       .then((aligned) => {
         if (cancelled || !aligned.length) return;
-        const upgraded: Lyrics = { ...lyrics, synced: aligned };
-        rememberLyrics(trackId, upgraded, provider);
-        setLyrics(upgraded);
+        setMlAlignedLines(aligned);
       })
       .catch(() => {})
       .finally(() => {

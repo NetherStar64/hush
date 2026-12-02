@@ -147,6 +147,8 @@ export interface Lyrics {
   album: string | null;
   source: LyricsSource;
   songWriters?: string[];
+  /** True when timestamps were generated locally by the ML forced aligner. */
+  mlSynced?: boolean;
 }
 
 export interface LrcLine {

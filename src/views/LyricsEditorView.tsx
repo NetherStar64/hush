@@ -308,6 +308,7 @@ export function LyricsEditorView() {
         trackId,
         source: resolvedSource,
         syncKind: detectSyncKind(loadedLyrics),
+        mlSynced: Boolean(loadedLyrics?.mlSynced),
       });
       if (!songResult && !hasContent) {
         setError("Could not load this track. The server may be unreachable.");
@@ -824,6 +825,12 @@ export function LyricsEditorView() {
       });
       setLines(updated);
       setDirty(true);
+      setResolvedLyrics({
+        trackId,
+        source,
+        syncKind: "line",
+        mlSynced: true,
+      });
       toast(`Auto-synced ${aligned.length} lines with Wav2Vec2.`);
     } catch (err) {
       usePlayer.getState().reportError(String(err));

@@ -11,6 +11,7 @@ export interface ResolvedLyricsInfo {
   trackId: string;
   source: LyricsSource;
   syncKind: LyricsSyncKind;
+  mlSynced?: boolean;
 }
 
 /** Order shown in the lyrics source dropdown menu. */
