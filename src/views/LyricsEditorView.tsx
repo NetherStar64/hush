@@ -28,6 +28,7 @@ import { WaveformSeek } from "../components/ui/WaveformSeek";
 import { formatTime } from "../lib/format";
 import { api } from "../lib/ipc";
 import {
+  cachedLyrics,
   countUntimed,
   formatLrcTime,
   isOutOfOrder,
@@ -36,13 +37,16 @@ import {
   notifyLyricsChanged,
   orderLrcLines,
   parseLrcTime,
+  rememberLyrics,
 } from "../lib/lyrics";
+import { normalizeLines } from "../lib/lyricsEngine";
 import type {
   LrcLine,
   LrcMeta,
   LyricsSource,
   Song,
 } from "../lib/types";
+import { useLyricsProvider } from "../store/lyrics";
 import { usePlayer } from "../store/player";
 import { useToast } from "../store/toast";
 import styles from "../styles/lyrics.module.css";
@@ -179,6 +183,7 @@ export function LyricsEditorView() {
   linesRef.current = lines;
 
   const currentTrack = usePlayer((state) => state.track);
+  const lyricsProvider = useLyricsProvider((state) => state.provider);
   const playerStatus = usePlayer((state) => state.status);
   const playerPosition = usePlayer((state) => state.position);
   const playerDuration = usePlayer((state) => state.duration);
@@ -205,73 +210,97 @@ export function LyricsEditorView() {
       undoStack.current = [];
       setUndoCount(0);
 
-      const [songResult, local] = await Promise.all([
-        api.getSong(trackId).catch(() => null),
-        api.getLocalLyrics(trackId).catch(() => null),
-      ]);
-
+      const songResult = await api.getSong(trackId).catch(() => null);
       if (cancelled) return;
-
       if (songResult) setSong(songResult);
 
-      if (local) {
-        setLines(toEditable(local.lines));
-        setBaseMeta(local.meta);
-        setSource("local");
-        const hasWordTimings = Boolean(
-          local.synced?.some((l) => l.syllables && l.syllables.length > 0),
-        );
-        if (local.synced?.length) {
-          setWordLines(
-            lyricLinesToWordLines(local.synced, local.meta.durationMs),
-          );
-          setEditorMode(hasWordTimings ? "words" : "lines");
-        } else {
-          setWordLines([]);
-          setEditorMode("lines");
-        }
-      } else {
-        let serverLyrics = null;
-        try {
-          serverLyrics = await api.getLyrics(
-            trackId,
-            songResult ? lyricsMeta(songResult) : undefined,
-          );
-        } catch {
-          serverLyrics = null;
-        }
-        if (cancelled) return;
+      // Build lookup metadata identically to LyricsPanel so the backend cache
+      // key and LyricsPlus auto-upgrade always resolve the exact same lyrics.
+      const activeTrack = usePlayer.getState().track;
+      const reqMeta =
+        activeTrack?.id === trackId
+          ? lyricsMeta({
+              title: activeTrack.title,
+              artist: activeTrack.artist ?? "",
+              album: activeTrack.album ?? "",
+              duration: activeTrack.duration,
+            })
+          : songResult
+            ? lyricsMeta(songResult)
+            : undefined;
 
-        const hasContent =
-          Boolean(serverLyrics?.synced?.length) || Boolean(serverLyrics?.plain);
-        setLines(toEditable(lyricsToLrcLines(serverLyrics)));
-        const hasWordTimings = Boolean(
-          serverLyrics?.synced?.some((l) => l.syllables && l.syllables.length > 0),
-        );
-        if (serverLyrics?.synced?.length) {
-          setWordLines(
-            lyricLinesToWordLines(
-              serverLyrics.synced,
-              songResult?.duration ? Math.round(songResult.duration * 1000) : null,
-            ),
+      let loadedLyrics = cachedLyrics(trackId, lyricsProvider) ?? null;
+      if (!loadedLyrics) {
+        try {
+          loadedLyrics = await api.getLyrics(trackId, reqMeta, lyricsProvider);
+          rememberLyrics(trackId, loadedLyrics, lyricsProvider);
+        } catch {
+          loadedLyrics = null;
+        }
+      }
+
+      // Match LyricsPanel's exact auto-upgrade to LyricsPlus for word-synced
+      // lyrics so the editor and player always operate on the exact same timings.
+      if (
+        !cancelled &&
+        loadedLyrics &&
+        lyricsProvider === "auto" &&
+        loadedLyrics.source !== "local" &&
+        !loadedLyrics.synced?.some((line) => line.syllables?.length) &&
+        reqMeta
+      ) {
+        try {
+          const upgraded = await api.getLyrics(trackId, reqMeta, "lyricsplus");
+          const hasWords = Boolean(
+            upgraded.synced?.some((line) => line.syllables?.length),
           );
-          setEditorMode(hasWordTimings ? "words" : "lines");
-        } else {
-          setWordLines([]);
-          setEditorMode("lines");
+          const hasFallback =
+            !loadedLyrics.synced?.length &&
+            !loadedLyrics.plain &&
+            Boolean(upgraded.synced?.length || upgraded.plain);
+          if (hasWords || hasFallback) {
+            rememberLyrics(trackId, upgraded, "auto");
+            rememberLyrics(trackId, upgraded, "lyricsplus");
+            loadedLyrics = upgraded;
+          }
+        } catch {
+          // Keep initial lyrics if LyricsPlus upgrade fails.
         }
-        setBaseMeta({
-          title: serverLyrics?.title ?? songResult?.title ?? null,
-          artist: serverLyrics?.artist ?? songResult?.artist ?? null,
-          album: serverLyrics?.album ?? songResult?.album ?? null,
-          durationMs: songResult?.duration
-            ? Math.round(songResult.duration * 1000)
-            : null,
-        });
-        setSource(hasContent ? serverLyrics?.source ?? "server" : "none");
-        if (!songResult && !hasContent) {
-          setError("Could not load this track. The server may be unreachable.");
-        }
+      }
+      if (cancelled) return;
+
+      const durSec =
+        (activeTrack?.id === trackId ? activeTrack.duration : undefined) ??
+        songResult?.duration ??
+        0;
+      const normalized = normalizeLines(loadedLyrics, durSec);
+      const hasContent =
+        Boolean(normalized.length) || Boolean(loadedLyrics?.plain);
+      setLines(toEditable(lyricsToLrcLines(loadedLyrics)));
+      const hasWordTimings = Boolean(
+        normalized.some((l) => l.syllables && l.syllables.length > 0),
+      );
+      if (normalized.length) {
+        setWordLines(
+          lyricLinesToWordLines(
+            normalized,
+            durSec > 0 ? Math.round(durSec * 1000) : null,
+          ),
+        );
+        setEditorMode(hasWordTimings ? "words" : "lines");
+      } else {
+        setWordLines([]);
+        setEditorMode("lines");
+      }
+      setBaseMeta({
+        title: loadedLyrics?.title ?? songResult?.title ?? activeTrack?.title ?? null,
+        artist: loadedLyrics?.artist ?? songResult?.artist ?? activeTrack?.artist ?? null,
+        album: loadedLyrics?.album ?? songResult?.album ?? activeTrack?.album ?? null,
+        durationMs: durSec > 0 ? Math.round(durSec * 1000) : null,
+      });
+      setSource(hasContent ? loadedLyrics?.source ?? "server" : "none");
+      if (!songResult && !hasContent) {
+        setError("Could not load this track. The server may be unreachable.");
       }
 
       setSelectedId(null);
@@ -282,7 +311,7 @@ export function LyricsEditorView() {
     return () => {
       cancelled = true;
     };
-  }, [trackId, reloadKey]);
+  }, [trackId, reloadKey, lyricsProvider]);
 
   const timedLines = useMemo(
     () => lines.filter((line) => line.startMs != null),

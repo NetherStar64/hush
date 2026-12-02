@@ -603,7 +603,12 @@ pub fn serialize(lines: &[LyricLine], title: Option<&str>, artist: Option<&str>)
                     .and_then(|s| s.last().map(|w| w.end_ms))
                     .filter(|&e| e > start_ms)
             })
-            .or_else(|| lines.get(idx + 1).map(|n| n.start_ms).filter(|&e| e > start_ms))
+            .or_else(|| {
+                lines
+                    .get(idx + 1)
+                    .map(|n| n.start_ms)
+                    .filter(|&e| e > start_ms)
+            })
             .unwrap_or(start_ms + 3_000);
 
         let agent = if line.opposite_aligned { "v2" } else { "v1" };

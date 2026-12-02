@@ -26,6 +26,7 @@ import {
   SYNC_TIME_OFFSET_MS,
 } from "../../lib/lyricsEngine";
 import type { EditorWaveform, LyricLine, LyricSyllable } from "../../lib/types";
+import { usePlayer } from "../../store/player";
 import styles from "../../styles/lyrics.module.css";
 import ui from "../../styles/ui.module.css";
 
@@ -237,12 +238,14 @@ export function WordTimingEditor({
   const [hiResWave, setHiResWave] = useState<EditorWaveform | null>(null);
   const [loadingWave, setLoadingWave] = useState(false);
 
-  // 60fps rate-aware interpolated clock matching LyricsPanel's exact SYNC_TIME_OFFSET_MS
-  const [smoothPosMs, setSmoothPosMs] = useState<number>(positionMs);
+  // 60fps monotonic clock subscribed directly to usePlayer (identical to LyricsPanel)
+  const [smoothPosMs, setSmoothPosMs] = useState<number>(
+    () => (isCurrent ? usePlayer.getState().position * 1000 : 0) + SYNC_TIME_OFFSET_MS,
+  );
   const clockRef = useRef({
-    targetMs: positionMs,
+    targetMs: isCurrent ? usePlayer.getState().position * 1000 : 0,
     targetAt: performance.now(),
-    smoothMs: positionMs,
+    smoothMs: isCurrent ? usePlayer.getState().position * 1000 : 0,
     lastFrameAt: performance.now(),
   });
   const rateRef = useRef(rate);
@@ -250,19 +253,41 @@ export function WordTimingEditor({
 
   useEffect(() => {
     const now = performance.now();
-    const clock = clockRef.current;
-    clock.targetMs = positionMs;
-    clock.targetAt = now;
-    if (!playing || Math.abs(positionMs - clock.smoothMs) > 400) {
-      clock.smoothMs = positionMs;
-      clock.lastFrameAt = now;
-      setSmoothPosMs(positionMs + SYNC_TIME_OFFSET_MS);
-    }
-  }, [positionMs, playing]);
+    const initial = isCurrent ? usePlayer.getState().position * 1000 : 0;
+    clockRef.current = {
+      targetMs: initial,
+      targetAt: now,
+      smoothMs: initial,
+      lastFrameAt: now,
+    };
+    setSmoothPosMs(initial + SYNC_TIME_OFFSET_MS);
+
+    return usePlayer.subscribe((state, prev) => {
+      if (!isCurrent) return;
+      if (state.position !== prev.position || state.status !== prev.status) {
+        const t = performance.now();
+        const rawMs = state.position * 1000;
+        const clock = clockRef.current;
+        clock.targetMs = rawMs;
+        clock.targetAt = t;
+        if (
+          Math.abs(rawMs - clock.smoothMs) > 450 ||
+          state.status !== "playing"
+        ) {
+          clock.smoothMs = rawMs;
+          clock.lastFrameAt = t;
+          setSmoothPosMs(rawMs + SYNC_TIME_OFFSET_MS);
+        }
+      }
+    });
+  }, [trackId, isCurrent]);
 
   useEffect(() => {
     if (!playing || !isCurrent) {
-      setSmoothPosMs(positionMs + SYNC_TIME_OFFSET_MS);
+      const rawMs = isCurrent ? usePlayer.getState().position * 1000 : 0;
+      clockRef.current.targetMs = rawMs;
+      clockRef.current.smoothMs = rawMs;
+      setSmoothPosMs(rawMs + SYNC_TIME_OFFSET_MS);
       return;
     }
     let raf = 0;
@@ -274,12 +299,12 @@ export function WordTimingEditor({
       clock.lastFrameAt = now;
       const r = rateRef.current;
       const estimated =
-        clock.targetMs + Math.min(now - clock.targetAt, 450) * r;
+        clock.targetMs + Math.min(now - clock.targetAt, 400) * r;
       const diff = estimated - clock.smoothMs;
       if (Math.abs(diff) > 450) {
         clock.smoothMs = estimated;
       } else if (diff >= 0) {
-        clock.smoothMs += dtMs * r + diff * 0.16;
+        clock.smoothMs += dtMs * r + diff * 0.14;
       } else {
         clock.smoothMs += dtMs * r * Math.max(0.55, 1 + diff / 250);
       }
@@ -1030,13 +1055,15 @@ export function WordTimingEditor({
                       : ((smoothPosMs - syl.startMs) /
                           Math.max(1, syl.endMs - syl.startMs)) *
                         100;
+                const isWordActive =
+                  isCurrent && smoothPosMs >= syl.startMs && smoothPosMs < syl.endMs;
                 return (
                   <button
                     key={`${focusedLine.id}-bgpv-${wIdx}`}
                     type="button"
                     className={`${styles.stageBgWord} ${
                       isSel ? styles.stageWordSelected : ""
-                    }`}
+                    } ${isWordActive ? styles.stageWordActive : ""}`}
                     style={{ ["--fill" as string]: `${fillPct.toFixed(1)}%` }}
                     onClick={() => {
                       setSelected({ lineIdx: activeLineIdx, lane: "bg", wordIdx: wIdx });
@@ -1348,8 +1375,8 @@ export function WordTimingEditor({
                       selected.wordIdx === wIdx;
                     const isWordPlaying =
                       isCurrent &&
-                      positionMs >= syl.startMs &&
-                      positionMs < syl.endMs;
+                      smoothPosMs >= syl.startMs &&
+                      smoothPosMs < syl.endMs;
                     const joined =
                       !syl.text.endsWith(" ") && wIdx < line.syllables.length - 1;
                     return (
@@ -1383,16 +1410,24 @@ export function WordTimingEditor({
                         isFocused &&
                         selected.lane === "bg" &&
                         selected.wordIdx === wIdx;
+                      const isBgPlaying =
+                        isCurrent &&
+                        smoothPosMs >= syl.startMs &&
+                        smoothPosMs < syl.endMs;
                       return (
                         <button
                           key={`${line.id}-sbg-${wIdx}`}
                           type="button"
                           className={`${styles.sheetBgWord} ${
                             isSel ? styles.sheetWordSelected : ""
-                          }`}
+                          } ${isBgPlaying ? styles.sheetWordPlaying : ""}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             setSelected({ lineIdx: lIdx, lane: "bg", wordIdx: wIdx });
+                          }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            if (isCurrent) onSeek(syl.startMs / 1000);
                           }}
                         >
                           {syl.text.trim() || "·"}
