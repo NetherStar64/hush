@@ -15,6 +15,11 @@ Environment variables:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `HUSH_SYNC_BIND` | `0.0.0.0:8787` | Bind address/port |
+| `HUSH_SYNC_AUTO_UPDATE` | `false` | Set to `1` / `true` to periodically self-update from GitHub Releases when idle |
+| `HUSH_SYNC_UPDATE_INTERVAL_SECS` | `21600` | Check interval in seconds (minimum `300`) |
+| `HUSH_SYNC_UPDATE_REPO` | `highimnoah/hush` | GitHub repository (`owner/repo`) to check for releases |
+
+You can also run a one-shot update check manually with `hush-sync --update`. When enabling `HUSH_SYNC_AUTO_UPDATE=1` under systemd with `ProtectSystem=strict`, add `ReadWritePaths=/usr/local/bin` and `Restart=always` to the unit file.
 
 Point hush at it in **Settings → Listen together → Relay URL**:
 

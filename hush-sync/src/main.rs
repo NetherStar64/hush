@@ -1,3 +1,5 @@
+mod updater;
+
 use std::collections::HashMap;
 use std::io;
 use std::pin::Pin;
@@ -11,7 +13,7 @@ use hush_session_protocol::{
 use rand::Rng;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 
 type Registry = Arc<Mutex<HashMap<String, Room>>>;
@@ -129,6 +131,30 @@ fn generate_code(rooms: &HashMap<String, Room>) -> String {
 
 #[tokio::main]
 async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let update_cfg = updater::UpdateConfig::from_env();
+
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("hush-sync {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if args.iter().any(|a| a == "--update") {
+        match updater::check_and_install(&update_cfg.repo).await {
+            Ok(Some(tag)) => {
+                eprintln!("[hush-sync] updated to {tag}");
+                return;
+            }
+            Ok(None) => {
+                eprintln!("[hush-sync] already up to date ({})", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            Err(err) => {
+                eprintln!("[hush-sync] update failed: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     let bind = std::env::var("HUSH_SYNC_BIND").unwrap_or_else(|_| "0.0.0.0:8787".to_string());
     let listener = match TcpListener::bind(&bind).await {
         Ok(listener) => listener,
@@ -138,24 +164,82 @@ async fn main() {
         }
     };
 
-    eprintln!("[hush-sync] listening on {bind}");
+    eprintln!(
+        "[hush-sync] v{} listening on {bind}",
+        env!("CARGO_PKG_VERSION")
+    );
     let registry: Registry = Arc::new(Mutex::new(HashMap::new()));
     let covers: CoverStore = Arc::new(Mutex::new(HashMap::new()));
+    let (restart_tx, mut restart_rx) = watch::channel(false);
 
-    loop {
-        match listener.accept().await {
-            Ok((stream, _)) => {
-                let registry = registry.clone();
-                let covers = covers.clone();
-                tokio::spawn(async move {
-                    handle_connection(stream, registry, covers).await;
-                });
+    if update_cfg.enabled {
+        eprintln!(
+            "[hush-sync] auto-update enabled (repo: {}, interval: {}s)",
+            update_cfg.repo,
+            update_cfg.interval.as_secs()
+        );
+        let update_registry = registry.clone();
+        let update_restart = restart_tx.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(update_cfg.interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Wait 30s after boot before the first check so startup is instant.
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            loop {
+                match updater::check_and_install(&update_cfg.repo).await {
+                    Ok(Some(tag)) => {
+                        eprintln!(
+                            "[hush-sync] installed update {tag}; waiting for active sessions to finish before restarting"
+                        );
+                        loop {
+                            let active_rooms = update_registry.lock().await.len();
+                            if active_rooms == 0 {
+                                eprintln!("[hush-sync] restarting into {tag}");
+                                let _ = update_restart.send(true);
+                                return;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        eprintln!("[hush-sync] auto-update check failed: {err}");
+                    }
+                }
+                ticker.tick().await;
             }
-            Err(err) => {
-                eprintln!("[hush-sync] accept error: {err}");
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        });
+    }
+
+    let should_restart = loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                match accepted {
+                    Ok((stream, _)) => {
+                        let registry = registry.clone();
+                        let covers = covers.clone();
+                        tokio::spawn(async move {
+                            handle_connection(stream, registry, covers).await;
+                        });
+                    }
+                    Err(err) => {
+                        eprintln!("[hush-sync] accept error: {err}");
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    }
+                }
+            }
+            changed = restart_rx.changed() => {
+                if changed.is_ok() && *restart_rx.borrow() {
+                    break true;
+                }
             }
         }
+    };
+
+    // Release the listening socket before exec'ing the updated binary.
+    drop(listener);
+    if should_restart {
+        updater::restart_self();
     }
 }
 
@@ -370,6 +454,25 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
         || path.contains("/cover/");
     if is_cover_path {
         handle_cover_http(stream, covers, method, path, &head, head_len, &buffered).await;
+        return;
+    }
+
+    let clean_path = path.split('?').next().unwrap_or(path);
+    if clean_path == "/health" || clean_path.ends_with("/health") {
+        let rooms = registry.lock().await.len();
+        let body = format!(
+            "{{\"version\":\"{}\",\"rooms\":{rooms}}}",
+            env!("CARGO_PKG_VERSION")
+        );
+        let mut stream = stream;
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            body.as_bytes(),
+            method == "GET",
+        )
+        .await;
         return;
     }
 
