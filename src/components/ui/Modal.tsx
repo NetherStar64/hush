@@ -40,6 +40,15 @@ export function Modal({
   busyRef.current = busy;
 
   const { mounted, closing } = usePresence(open, 120);
+  const cachedRef = useRef<{ title: string; children: ReactNode }>({
+    title,
+    children,
+  });
+  if (open) {
+    cachedRef.current = { title, children };
+  }
+  const displayTitle = open ? title : cachedRef.current.title;
+  const displayChildren = open ? children : cachedRef.current.children;
 
   useEffect(() => {
     if (!open) return;
@@ -133,10 +142,10 @@ export function Modal({
         className={`${ui.modal} ${className}`.trim()}
         role="dialog"
         aria-modal="true"
-        aria-label={title}
+        aria-label={displayTitle}
         tabIndex={-1}
       >
-        {children}
+        {displayChildren}
       </div>
     </div>,
     document.body,

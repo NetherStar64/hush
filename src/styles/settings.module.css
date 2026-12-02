@@ -185,6 +185,17 @@
   justify-content: space-between;
   gap: 18px;
 }
+.rowText {
+  min-width: 0;
+  flex: 1;
+}
+.rowActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .rowLabel {
   font-size: 14px;
   font-weight: 550;

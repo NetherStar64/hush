@@ -49,7 +49,7 @@ export function UpdatesSection({
       ) : null}
 
       <div className={styles.rowBetween}>
-        <div>
+        <div className={styles.rowText}>
           <div className={styles.rowLabel}>
             Version {currentVersion ? currentVersion : "unknown"}
           </div>
@@ -60,7 +60,7 @@ export function UpdatesSection({
               : "This build is updated manually from GitHub Releases."}
           </div>
         </div>
-        <div className={styles.actions}>
+        <div className={styles.rowActions}>
           {updaterSupported &&
           (updaterStatus === "available" || updaterStatus === "ready") ? (
             <button
