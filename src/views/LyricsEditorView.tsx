@@ -17,6 +17,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
+import { LyricsSourceMenu } from "../components/lyrics/LyricsSourceMenu";
 import {
   type EditableWordLine,
   lyricLinesToWordLines,
@@ -46,7 +47,7 @@ import type {
   LyricsSource,
   Song,
 } from "../lib/types";
-import { useLyricsProvider } from "../store/lyrics";
+import { detectSyncKind, useLyricsProvider } from "../store/lyrics";
 import { usePlayer } from "../store/player";
 import { useToast } from "../store/toast";
 import styles from "../styles/lyrics.module.css";
@@ -184,6 +185,7 @@ export function LyricsEditorView() {
 
   const currentTrack = usePlayer((state) => state.track);
   const lyricsProvider = useLyricsProvider((state) => state.provider);
+  const setResolvedLyrics = useLyricsProvider((state) => state.setResolved);
   const playerStatus = usePlayer((state) => state.status);
   const playerPosition = usePlayer((state) => state.position);
   const playerDuration = usePlayer((state) => state.duration);
@@ -298,7 +300,13 @@ export function LyricsEditorView() {
         album: loadedLyrics?.album ?? songResult?.album ?? activeTrack?.album ?? null,
         durationMs: durSec > 0 ? Math.round(durSec * 1000) : null,
       });
-      setSource(hasContent ? loadedLyrics?.source ?? "server" : "none");
+      const resolvedSource = hasContent ? loadedLyrics?.source ?? "server" : "none";
+      setSource(resolvedSource);
+      setResolvedLyrics({
+        trackId,
+        source: resolvedSource,
+        syncKind: detectSyncKind(loadedLyrics),
+      });
       if (!songResult && !hasContent) {
         setError("Could not load this track. The server may be unreachable.");
       }
@@ -613,6 +621,11 @@ export function LyricsEditorView() {
         }
         setBaseMeta(meta);
         setSource("local");
+        setResolvedLyrics({
+          trackId,
+          source: "local",
+          syncKind: detectSyncKind(saved),
+        });
         setDirty(false);
         setSelectedId(null);
         setUndoCount(0);
@@ -631,6 +644,11 @@ export function LyricsEditorView() {
       setLines(toEditable(saved.lines));
       setBaseMeta(saved.meta);
       setSource("local");
+      setResolvedLyrics({
+        trackId,
+        source: "local",
+        syncKind: saved.synced?.length ? "line" : saved.plain ? "plain" : "none",
+      });
       setDirty(false);
       setSelectedId(null);
       setUndoCount(0);
@@ -644,7 +662,7 @@ export function LyricsEditorView() {
     } finally {
       setSaving(false);
     }
-  }, [trackId, song, baseMeta, duration, toast, editorMode, wordLines]);
+  }, [trackId, song, baseMeta, duration, toast, editorMode, wordLines, setResolvedLyrics]);
 
   const handleImport = useCallback(async () => {
     try {
@@ -765,16 +783,6 @@ export function LyricsEditorView() {
     navigate("/lyrics");
   };
 
-  const sourceLabel =
-    source === "local"
-      ? "Local"
-      : source === "lyricsplus"
-        ? "LyricsPlus"
-        : source === "lrclib"
-          ? "LRCLIB"
-          : source === "server"
-            ? "Server"
-            : "New";
   const subtitle = [song?.artist, song?.album].filter(Boolean).join(" · ");
 
   if (loading) {
@@ -801,17 +809,7 @@ export function LyricsEditorView() {
           </div>
         </div>
         <div className={styles.headActions}>
-          <span
-            className={`${styles.status} ${
-              source === "local"
-                ? styles.statusLocal
-                : source === "lyricsplus" || source === "lrclib" || source === "server"
-                  ? styles.statusSynced
-                  : styles.statusNone
-            }`}
-          >
-            {sourceLabel}
-          </span>
+          <LyricsSourceMenu trackId={trackId} variant="editor" />
           <button
             type="button"
             className={`${ui.button} ${ui.ghost}`}

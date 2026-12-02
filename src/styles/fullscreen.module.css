@@ -433,7 +433,8 @@
   transition: opacity 220ms ease;
 }
 .ambientLyrics:hover .lyricsProviderBar,
-.lyricsProviderBar:focus-within {
+.lyricsProviderBar:focus-within,
+.lyricsProviderBarOpen {
   opacity: 1;
 }
 
