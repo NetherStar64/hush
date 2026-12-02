@@ -174,15 +174,15 @@ function SetupPanel({
           </button>
         </div>
 
-        <div className={styles.settingRow}>
+        <div className={styles.presenceBar}>
           <div className={styles.settingText}>
             <div className={styles.settingTitle}>Private session</div>
             <div className={styles.settingSub}>
               {privateSession
-                ? "You are hidden — others on this server cannot see or join you."
+                ? "Hidden — others on this server cannot see or join you."
                 : presenceConnected
                   ? "Visible to others on this server — friends can join your playback."
-                  : "Connecting to relay so friends on this server can see and join you."}
+                  : "Connecting to relay…"}
             </div>
           </div>
           <Switch
@@ -246,51 +246,52 @@ function SetupPanel({
 
       <div className={styles.setupGrid}>
         <section className={styles.setupCard}>
-          <div className={styles.cardTitle}>Start a session</div>
-          <p className={styles.cardText}>
-            You control playback and everyone else on the server can join in.
-          </p>
-          <div className={styles.metaRow}>
-            <span>
-              Hosting as <strong>{settingsName}</strong>
-            </span>
-            <Link to="/settings">Change</Link>
+          <div>
+            <div className={styles.cardTitle}>Start a session</div>
+            <p className={styles.cardText}>
+              Create a dedicated room with a shareable 6-character code.
+            </p>
           </div>
-          <div className={styles.metaRow}>
-            <span>
-              Relay <strong>{relay}</strong>
+          <div className={styles.identityStrip}>
+            <span className={styles.identityText}>
+              <strong>{settingsName}</strong> · {relay}
             </span>
-            <Link to="/settings">Change</Link>
+            <Link to="/settings">Settings</Link>
           </div>
           <div className={styles.settingRow}>
             <div className={styles.settingText}>
-              <div className={styles.settingTitle}>Private session</div>
+              <div className={styles.settingTitle}>Invite-only room</div>
               <div className={styles.settingSub}>
-                Hide from the live lobby so people can only join with your code.
+                Hide this room from the server list; code required to join.
               </div>
             </div>
             <Switch
               checked={createPrivate}
               onChange={setCreatePrivate}
-              label="Private session"
+              label="Invite-only room"
             />
           </div>
-          <button
-            type="button"
-            className={`${ui.button} ${ui.primary}`}
-            onClick={() => onCreate(createPrivate)}
-            disabled={loading}
-          >
-            <Plus size={15} />
-            Create session
-          </button>
+          <div className={styles.cardFooter}>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.primary}`}
+              style={{ width: "100%", justifyContent: "center" }}
+              onClick={() => onCreate(createPrivate)}
+              disabled={loading}
+            >
+              <Plus size={15} />
+              Create session
+            </button>
+          </div>
         </section>
 
         <section className={styles.setupCard}>
-          <div className={styles.cardTitle}>Join by code</div>
-          <p className={styles.cardText}>
-            Have a six-character session code? Enter it directly here.
-          </p>
+          <div>
+            <div className={styles.cardTitle}>Join by code</div>
+            <p className={styles.cardText}>
+              Have a six-character session code? Enter it directly here.
+            </p>
+          </div>
           <div className={styles.joinRow}>
             <input
               className={styles.codeInput}
@@ -473,11 +474,11 @@ function ActiveSession({
                   label="Allow guest emoji reactions"
                 />
               </div>
-              <div className={styles.settingRow}>
-                <div className={styles.settingText}>
-                  <div className={styles.settingTitle}>Private session</div>
-                  <div className={styles.settingSub}>
-                    Hidden from the server lobby; invite-code only.
+              <div className={styles.jamSettingRow}>
+                <div>
+                  <div className={styles.jamSettingLabel}>Private session</div>
+                  <div className={styles.jamSettingHint}>
+                    Hidden from the server list; invite-code only.
                   </div>
                 </div>
                 <Switch
@@ -664,7 +665,24 @@ export function TogetherView() {
         </div>
         {role !== "none" ? (
           <SyncBadge sync={session.sync} driftMs={session.driftMs} />
-        ) : null}
+        ) : (
+          <span
+            className={`${styles.syncBadge} ${
+              settings.sessionPrivate
+                ? ""
+                : session.connected
+                  ? styles.syncSynced
+                  : ""
+            }`}
+          >
+            <span className={styles.syncDot} />
+            {settings.sessionPrivate
+              ? "Private"
+              : session.connected
+                ? "Online · joinable"
+                : "Connecting"}
+          </span>
+        )}
       </div>
 
       {error ? (
