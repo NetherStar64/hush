@@ -342,6 +342,7 @@ export type AlignModelId =
   | "mms-300m-fa"
   | "whisper-base";
 export type AlignGranularity = "syllables" | "words";
+export type AlignSyncMode = "lines" | "words" | "syllables";
 
 export interface AlignModelStatus {
   modelId: AlignModelId;

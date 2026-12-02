@@ -39,6 +39,8 @@ export function LyricsSourceMenu({
   const setAlignModelId = useLyricsProvider((s) => s.setAlignModelId);
   const alignVocalSeparation = useLyricsProvider((s) => s.alignVocalSeparation);
   const setAlignVocalSeparation = useLyricsProvider((s) => s.setAlignVocalSeparation);
+  const alignSyncMode = useLyricsProvider((s) => s.alignSyncMode);
+  const setAlignSyncMode = useLyricsProvider((s) => s.setAlignSyncMode);
   const stripLyricsTiming = useLyricsProvider((s) => s.stripLyricsTiming);
   const setStripLyricsTiming = useLyricsProvider((s) => s.setStripLyricsTiming);
   const aligningTrackId = useLyricsProvider((s) => s.aligningTrackId);
@@ -284,6 +286,43 @@ export function LyricsSourceMenu({
                     <span className={styles.sourceSwitchThumb} />
                   </span>
                 </button>
+                <div
+                  className={styles.sourceModelRow}
+                  style={{ gridTemplateColumns: "1fr 1fr 1fr" }}
+                  role="group"
+                  aria-label="ML sync granularity"
+                >
+                  <button
+                    type="button"
+                    className={`${styles.sourceModelPill} ${
+                      alignSyncMode === "lines" ? styles.sourceModelPillActive : ""
+                    }`}
+                    onClick={() => setAlignSyncMode("lines")}
+                    title="Line-by-line timestamps"
+                  >
+                    Lines
+                  </button>
+                  <button
+                    type="button"
+                    className={`${styles.sourceModelPill} ${
+                      alignSyncMode === "words" ? styles.sourceModelPillActive : ""
+                    }`}
+                    onClick={() => setAlignSyncMode("words")}
+                    title="Word-level sweep timestamps"
+                  >
+                    Words
+                  </button>
+                  <button
+                    type="button"
+                    className={`${styles.sourceModelPill} ${
+                      alignSyncMode === "syllables" ? styles.sourceModelPillActive : ""
+                    }`}
+                    onClick={() => setAlignSyncMode("syllables")}
+                    title="Syllable-level sweep timestamps"
+                  >
+                    Syllables
+                  </button>
+                </div>
                 <div className={styles.sourceModelRow} role="group" aria-label="ML alignment model">
                   <button
                     type="button"

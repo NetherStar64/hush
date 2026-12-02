@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import type {
   AlignModelId,
+  AlignSyncMode,
   Lyrics,
   LyricsProvider,
   LyricsSource,
@@ -104,6 +105,7 @@ const VALID_ALIGN_MODELS: readonly AlignModelId[] = [
 ];
 
 const ALIGN_VOCAL_SEP_KEY = "hush.lyrics.alignVocalSep";
+const ALIGN_SYNC_MODE_KEY = "hush.lyrics.alignSyncMode";
 const STRIP_TIMING_KEY = "hush.lyrics.stripTiming";
 
 function initialAlignModel(): AlignModelId {
@@ -127,6 +129,16 @@ function initialAlignVocalSep(): boolean {
   }
 }
 
+function initialAlignSyncMode(): AlignSyncMode {
+  try {
+    const saved = localStorage.getItem(ALIGN_SYNC_MODE_KEY);
+    if (saved === "words" || saved === "syllables") return saved;
+    return "lines";
+  } catch {
+    return "lines";
+  }
+}
+
 function initialStripTiming(): boolean {
   try {
     return localStorage.getItem(STRIP_TIMING_KEY) === "1";
@@ -141,6 +153,7 @@ interface LyricsProviderStore {
   autoAlignUnsynced: boolean;
   alignModelId: AlignModelId;
   alignVocalSeparation: boolean;
+  alignSyncMode: AlignSyncMode;
   stripLyricsTiming: boolean;
   aligningTrackId: string | null;
   alignStatusText: string | null;
@@ -150,6 +163,7 @@ interface LyricsProviderStore {
   setAutoAlignUnsynced: (enabled: boolean) => void;
   setAlignModelId: (modelId: AlignModelId) => void;
   setAlignVocalSeparation: (enabled: boolean) => void;
+  setAlignSyncMode: (mode: AlignSyncMode) => void;
   setStripLyricsTiming: (enabled: boolean) => void;
   setAligning: (
     trackId: string | null,
@@ -165,6 +179,7 @@ export const useLyricsProvider = create<LyricsProviderStore>((set, get) => ({
   autoAlignUnsynced: initialAutoAlign(),
   alignModelId: initialAlignModel(),
   alignVocalSeparation: initialAlignVocalSep(),
+  alignSyncMode: initialAlignSyncMode(),
   stripLyricsTiming: initialStripTiming(),
   aligningTrackId: null,
   alignStatusText: null,
@@ -206,6 +221,15 @@ export const useLyricsProvider = create<LyricsProviderStore>((set, get) => ({
       // Storage can be unavailable in private/locked-down contexts.
     }
     set({ alignVocalSeparation });
+  },
+
+  setAlignSyncMode: (alignSyncMode) => {
+    try {
+      localStorage.setItem(ALIGN_SYNC_MODE_KEY, alignSyncMode);
+    } catch {
+      // Storage can be unavailable in private/locked-down contexts.
+    }
+    set({ alignSyncMode });
   },
 
   setStripLyricsTiming: (stripLyricsTiming) => {

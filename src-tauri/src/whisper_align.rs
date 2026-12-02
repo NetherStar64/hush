@@ -599,13 +599,26 @@ fn run_decoder_cross_attention(
     Ok((avg_weights, token_probs))
 }
 
-/// Sliding-window Whisper Cross-Attention DTW forced alignment for plain lyrics.
-pub fn whisper_align_lines(
+struct WhisperAlignedLine {
+    start_ms: u64,
+    end_ms: u64,
+    window_start_ms: u64,
+    window_end_ms: u64,
+    words: Vec<AlignedSyllableDebug>,
+    vocal_activity: Vec<f32>,
+}
+
+/// Core sliding-window Whisper Cross-Attention DTW forced aligner.
+///
+/// Ignores any pre-existing timestamps, feeds natural full-word BPE text across
+/// each 30s audio window so Whisper has full multi-line context, and extracts
+/// exact 20 ms word- and line-level timestamps plus decoder probabilities.
+fn whisper_align_words_core(
     state: &mut WhisperState,
     pcm_16k: &[f32],
     lines: &[String],
     cancel: &AtomicBool,
-) -> Result<Vec<LyricLine>> {
+) -> Result<Vec<WhisperAlignedLine>> {
     if pcm_16k.is_empty() || lines.is_empty() {
         return Err(HushError::Other(
             "Cannot run Whisper alignment on empty audio or lyrics.".into(),
@@ -613,7 +626,7 @@ pub fn whisper_align_lines(
     }
 
     let total_ms = ((pcm_16k.len() as f64) / (SAMPLE_RATE as f64) * 1000.0).round() as u64;
-    let mut results: Vec<Option<(u64, u64)>> = vec![None; lines.len()];
+    let mut results: Vec<Option<WhisperAlignedLine>> = (0..lines.len()).map(|_| None).collect();
 
     let mut line_cursor = 0usize;
     let mut audio_cursor_samples = 0usize;
@@ -628,28 +641,43 @@ pub fn whisper_align_lines(
         let valid_frames = valid_frames.clamp(1, ENCODER_FRAMES);
         let is_last_chunk = chunk_end >= pcm_16k.len();
 
-        // Pack lines into this 30s window up to ~160 tokens (leaving plenty of
-        // room under Whisper's 448-token limit and ~30s speech budget).
+        // Pack natural full-word BPE tokens for upcoming lines into this 30s chunk.
+        type WordTokSpan = (String, usize, usize);
         let mut batch_tokens: Vec<i64> = Vec::new();
-        let mut line_tok_spans: Vec<(usize, usize, usize)> = Vec::new();
+        let mut line_word_spans: Vec<(usize, Vec<WordTokSpan>)> = Vec::new();
         let mut end_line = line_cursor;
+
         while end_line < lines.len() {
-            let text = if end_line == line_cursor {
-                lines[end_line].clone()
-            } else {
-                format!(" {}", lines[end_line])
-            };
-            let toks = state.tokenizer.encode(&text);
-            if !batch_tokens.is_empty() && batch_tokens.len() + toks.len() > 160 && !is_last_chunk {
+            let words = split_line_into_units(&lines[end_line], AlignGranularity::Words);
+            let mut line_toks: Vec<i64> = Vec::new();
+            let mut word_spans: Vec<(String, usize, usize)> = Vec::with_capacity(words.len());
+            let base_tok = batch_tokens.len();
+
+            for (w_idx, word) in words.iter().enumerate() {
+                let is_chunk_first = batch_tokens.is_empty() && w_idx == 0;
+                let piece = if is_chunk_first {
+                    word.trim_end().to_string()
+                } else {
+                    format!(" {}", word.trim_end())
+                };
+                let ts = base_tok + line_toks.len();
+                line_toks.extend_from_slice(&state.tokenizer.encode(&piece));
+                let te = base_tok + line_toks.len();
+                word_spans.push((word.clone(), ts, te));
+            }
+
+            if !batch_tokens.is_empty()
+                && batch_tokens.len() + line_toks.len() > 65
+                && !is_last_chunk
+            {
                 break;
             }
-            if batch_tokens.len() + toks.len() > 420 {
+            if batch_tokens.len() + line_toks.len() > 380 {
                 break;
             }
-            let ts = batch_tokens.len();
-            batch_tokens.extend_from_slice(&toks);
-            let te = batch_tokens.len();
-            line_tok_spans.push((end_line, ts, te));
+
+            batch_tokens.extend_from_slice(&line_toks);
+            line_word_spans.push((end_line, word_spans));
             end_line += 1;
         }
 
@@ -658,7 +686,7 @@ pub fn whisper_align_lines(
         }
 
         let (enc_shape, enc_hidden) = run_encoder(&mut state.encoder, pcm_chunk)?;
-        let (weights, _probs) = run_decoder_cross_attention(
+        let (weights, probs) = run_decoder_cross_attention(
             &mut state.decoder,
             enc_shape,
             &enc_hidden,
@@ -670,31 +698,145 @@ pub fn whisper_align_lines(
 
         let chunk_origin_ms =
             ((audio_cursor_samples as f64) / (SAMPLE_RATE as f64) * 1000.0).round() as u64;
-        // Commit lines that finish comfortably before the 30s edge (26.5s) unless
-        // this is the final audio chunk.
+        // Commit lines that finish comfortably before the 30s edge (~22.5s) unless
+        // this is the final audio chunk. This prevents future lines that haven't
+        // been sung yet from piling up at the right edge of the 30s window.
         let commit_cutoff_frame = if is_last_chunk {
             valid_frames
         } else {
-            ((valid_frames as f64) * 0.88).round() as usize
+            ((valid_frames as f64) * 0.75).round() as usize
         };
 
         let mut committed_any = false;
         let mut last_committed_end_frame = 0usize;
 
-        for (line_idx, ts, te) in &line_tok_spans {
-            if ts >= te {
+        for (line_idx, word_spans) in &line_word_spans {
+            let line_ts = word_spans
+                .iter()
+                .filter(|(_, ts, te)| ts < te)
+                .map(|(_, ts, _)| *ts)
+                .min();
+            let line_te = word_spans
+                .iter()
+                .filter(|(_, ts, te)| ts < te)
+                .map(|(_, _, te)| *te)
+                .max();
+            let (Some(ts0), Some(te0)) = (line_ts, line_te) else {
                 continue;
-            }
-            let f0 = dtw[*ts].0;
-            let f1 = dtw[*te - 1].1;
-            if !is_last_chunk && committed_any && f1 >= commit_cutoff_frame {
+            };
+
+            let raw_f0 = dtw[ts0].0;
+            let raw_f1 = dtw[te0 - 1].1;
+            if !is_last_chunk && raw_f1 >= commit_cutoff_frame {
                 break;
             }
-            let s_ms = chunk_origin_ms + ((f0 as f64) * FRAME_MS).round() as u64;
-            let e_ms = chunk_origin_ms + (((f1 + 1) as f64) * FRAME_MS).round() as u64;
-            results[*line_idx] = Some((s_ms, e_ms.max(s_ms + 150)));
+            // If a line was crammed into <200ms near the edge of a non-final chunk,
+            // stop committing here so the next overlapping chunk aligns it cleanly.
+            if !is_last_chunk && raw_f1.saturating_sub(raw_f0) < 10 && raw_f0 > valid_frames / 2 {
+                break;
+            }
+
+            // Trim leading/trailing instrumental silence from each token's DTW span
+            // using its cross-attention peak so words snap to vocal onsets/offsets.
+            let trim_token_span = |tok_idx: usize, f0: usize, f1: usize| -> (usize, usize) {
+                if f1 <= f0 + 2 {
+                    return (f0, f1);
+                }
+                let row = &weights[tok_idx];
+                let mut peak = f32::NEG_INFINITY;
+                for &v in &row[f0..=f1] {
+                    if v > peak {
+                        peak = v;
+                    }
+                }
+                let thresh = (peak - 1.5).max(0.0);
+                let mut t0 = f0;
+                while t0 < f1 && row[t0] < thresh {
+                    t0 += 1;
+                }
+                let mut t1 = f1;
+                while t1 > t0 && row[t1] < thresh {
+                    t1 -= 1;
+                }
+                (t0, t1)
+            };
+
+            // Build per-word aligned debug entries directly from Whisper's DTW path.
+            let mut aligned_words = Vec::with_capacity(word_spans.len());
+            let mut prev_w_ms = chunk_origin_ms + ((raw_f0 as f64) * FRAME_MS).round() as u64;
+            let mut line_f0 = usize::MAX;
+            let mut line_f1 = 0usize;
+
+            for (w_text, ts, te) in word_spans {
+                if ts < te {
+                    let (wf0, _) = trim_token_span(*ts, dtw[*ts].0, dtw[*ts].1);
+                    let (_, wf1) = trim_token_span(*te - 1, dtw[*te - 1].0, dtw[*te - 1].1);
+                    let wf1 = wf1.max(wf0);
+                    line_f0 = line_f0.min(wf0);
+                    line_f1 = line_f1.max(wf1);
+                    let conf = (*ts..*te).map(|k| probs[k]).sum::<f32>() / ((*te - *ts) as f32);
+                    let ws = chunk_origin_ms + ((wf0 as f64) * FRAME_MS).round() as u64;
+                    let we = chunk_origin_ms + (((wf1 + 1) as f64) * FRAME_MS).round() as u64;
+                    let cs = ws.max(prev_w_ms);
+                    let ce = we.max(cs + 30);
+                    prev_w_ms = cs;
+                    aligned_words.push(AlignedSyllableDebug {
+                        text: w_text.clone(),
+                        start_ms: cs,
+                        end_ms: ce,
+                        confidence: conf,
+                        regularized: false,
+                    });
+                } else {
+                    aligned_words.push(AlignedSyllableDebug {
+                        text: w_text.clone(),
+                        start_ms: prev_w_ms,
+                        end_ms: prev_w_ms + 40,
+                        confidence: 0.0,
+                        regularized: true,
+                    });
+                }
+            }
+
+            if line_f0 == usize::MAX {
+                line_f0 = raw_f0;
+                line_f1 = raw_f1;
+            }
+            let s_ms = aligned_words
+                .first()
+                .map(|w| w.start_ms)
+                .unwrap_or_else(|| chunk_origin_ms + ((line_f0 as f64) * FRAME_MS).round() as u64);
+            let e_ms = aligned_words.last().map(|w| w.end_ms).unwrap_or_else(|| {
+                chunk_origin_ms + (((line_f1 + 1) as f64) * FRAME_MS).round() as u64
+            });
+
+            // Slice normalized vocal-activity curve around this line's aligned frames.
+            let vf0 = line_f0.saturating_sub(5);
+            let vf1 = (line_f1 + 6).min(valid_frames).max(vf0 + 1);
+            let mut act = vec![0.0f32; vf1 - vf0];
+            for (idx, f) in (vf0..vf1).enumerate() {
+                let mut mx = f32::NEG_INFINITY;
+                for row in &weights[ts0..te0] {
+                    if row[f] > mx {
+                        mx = row[f];
+                    }
+                }
+                act[idx] = ((mx + 1.0) / 4.0).clamp(0.0, 1.0);
+            }
+
+            let win_start_ms = chunk_origin_ms + ((vf0 as f64) * FRAME_MS).round() as u64;
+            let win_end_ms = chunk_origin_ms + ((vf1 as f64) * FRAME_MS).round() as u64;
+
+            results[*line_idx] = Some(WhisperAlignedLine {
+                start_ms: s_ms,
+                end_ms: e_ms.max(s_ms + 150),
+                window_start_ms: win_start_ms,
+                window_end_ms: win_end_ms.max(win_start_ms + 150),
+                words: aligned_words,
+                vocal_activity: act,
+            });
             line_cursor = line_idx + 1;
-            last_committed_end_frame = f1 + 1;
+            last_committed_end_frame = line_f1 + 1;
             committed_any = true;
         }
 
@@ -702,11 +844,13 @@ pub fn whisper_align_lines(
             break;
         }
 
-        if committed_any && last_committed_end_frame > 50 {
-            audio_cursor_samples += last_committed_end_frame * 320;
+        if committed_any && last_committed_end_frame > 30 {
+            // Back up 10 frames (200 ms) so the next chunk doesn't clip the first consonant.
+            let advance_frames = last_committed_end_frame.saturating_sub(10).max(25);
+            audio_cursor_samples += advance_frames * 320;
         } else {
-            // Advance by 20s if no line was grounded in this chunk (e.g. long intro).
-            audio_cursor_samples += 20 * SAMPLE_RATE;
+            // Advance by 12s if no line was grounded in this chunk (e.g. long live intro/organ).
+            audio_cursor_samples += 12 * SAMPLE_RATE;
         }
     }
 
@@ -714,33 +858,94 @@ pub fn whisper_align_lines(
     let mut out = Vec::with_capacity(lines.len());
     let mut prev_ms = 0u64;
     for (i, text) in lines.iter().enumerate() {
-        let (s, e) = results[i].unwrap_or_else(|| {
+        if let Some(mut item) = results[i].take() {
+            let cs = item.start_ms.max(prev_ms);
+            let ce = item.end_ms.max(cs + 150).min(total_ms.max(cs + 150));
+            item.start_ms = cs;
+            item.end_ms = ce;
+            prev_ms = cs;
+            out.push(item);
+        } else {
             let rem = (lines.len() - i) as u64;
             let step = total_ms.saturating_sub(prev_ms) / rem.max(1);
-            let s = prev_ms;
-            let e = (s + step).min(total_ms).max(s + 200);
-            (s, e)
-        });
-        let cs = s.max(prev_ms);
-        let ce = e.max(cs + 150).min(total_ms.max(cs + 150));
-        prev_ms = cs;
-        out.push(LyricLine {
-            start_ms: cs,
-            end_ms: Some(ce),
-            text: text.clone(),
-            syllables: None,
-            background: None,
-            opposite_aligned: false,
-            is_background: false,
-        });
+            let cs = prev_ms;
+            let ce = (cs + step).min(total_ms).max(cs + 200);
+            prev_ms = cs;
+            let words = split_line_into_units(text, AlignGranularity::Words);
+            let word_debugs = distribute_units_proportionally(&words, cs, ce, 0.0, true);
+            out.push(WhisperAlignedLine {
+                start_ms: cs,
+                end_ms: ce,
+                window_start_ms: cs,
+                window_end_ms: ce,
+                words: word_debugs,
+                vocal_activity: Vec::new(),
+            });
+        }
     }
 
     Ok(out)
 }
 
-/// Independent per-line windowed syllable/word forced alignment using Whisper
-/// Cross-Attention DTW, returning the same `SyllableAlignDebugResult` telemetry
-/// as the CTC models.
+fn distribute_units_proportionally(
+    units: &[String],
+    start_ms: u64,
+    end_ms: u64,
+    confidence: f32,
+    regularized: bool,
+) -> Vec<AlignedSyllableDebug> {
+    if units.is_empty() {
+        return Vec::new();
+    }
+    let span = end_ms.saturating_sub(start_ms).max(units.len() as u64 * 25) as f64;
+    let weights: Vec<f64> = units
+        .iter()
+        .map(|u| u.chars().filter(|c| c.is_alphanumeric()).count().max(1) as f64)
+        .collect();
+    let total_w: f64 = weights.iter().sum::<f64>().max(1.0);
+    let mut out = Vec::with_capacity(units.len());
+    let mut acc = 0.0f64;
+    for (unit, w) in units.iter().zip(weights) {
+        let s = start_ms + ((acc / total_w) * span).round() as u64;
+        acc += w;
+        let e = start_ms + ((acc / total_w) * span).round() as u64;
+        out.push(AlignedSyllableDebug {
+            text: unit.clone(),
+            start_ms: s,
+            end_ms: e.max(s + 25),
+            confidence,
+            regularized,
+        });
+    }
+    out
+}
+
+/// Sliding-window Whisper Cross-Attention DTW forced alignment for plain lyrics.
+pub fn whisper_align_lines(
+    state: &mut WhisperState,
+    pcm_16k: &[f32],
+    lines: &[String],
+    cancel: &AtomicBool,
+) -> Result<Vec<LyricLine>> {
+    let aligned = whisper_align_words_core(state, pcm_16k, lines, cancel)?;
+    Ok(aligned
+        .into_iter()
+        .zip(lines)
+        .map(|(a, text)| LyricLine {
+            start_ms: a.start_ms,
+            end_ms: Some(a.end_ms),
+            text: text.clone(),
+            syllables: None,
+            background: None,
+            opposite_aligned: false,
+            is_background: false,
+        })
+        .collect())
+}
+
+/// Global sliding-window syllable/word forced alignment using Whisper
+/// Cross-Attention DTW (ignores pre-existing line timestamps so Whisper
+/// aligns lines and words together with full multi-line context).
 pub fn whisper_align_syllables_debug(
     state: &mut WhisperState,
     pcm_16k: &[f32],
@@ -753,9 +958,8 @@ pub fn whisper_align_syllables_debug(
     let started = Instant::now();
     let duration_ms = ((pcm_16k.len() as f64) / (SAMPLE_RATE as f64) * 1000.0).round() as u64;
 
-    // Cache the current 30s encoder output so consecutive lines in the same 30s
-    // span reuse the encoder without re-running it.
-    let mut cached_chunk: Option<(u64, [usize; 3], Vec<f32>)> = None;
+    let plain_lines: Vec<String> = timed_lines.iter().map(|l| l.text.clone()).collect();
+    let core = whisper_align_words_core(state, pcm_16k, &plain_lines, cancel)?;
 
     let mut debug_lines = Vec::with_capacity(timed_lines.len());
     let mut aligned_lines = Vec::with_capacity(timed_lines.len());
@@ -763,146 +967,35 @@ pub fn whisper_align_syllables_debug(
     let mut total_syls = 0usize;
     let mut regularized_count = 0usize;
 
-    for (i, line) in timed_lines.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(HushError::Other("Alignment cancelled.".into()));
-        }
-        let next_start = timed_lines.get(i + 1).map(|l| l.start_ms);
-        let line_start = line.start_ms;
-        let raw_end = line
-            .end_ms
-            .filter(|&e| e > line_start + 150)
-            .or_else(|| {
-                next_start
-                    .filter(|&n| n > line_start + 150)
-                    .map(|n| n.min(line_start + 9_000))
-            })
-            .unwrap_or_else(|| (line_start + 4_500).min(duration_ms));
-
-        let prev_start = if i > 0 {
-            timed_lines[i - 1].start_ms
-        } else {
-            0
-        };
-        let win_start_ms = line_start
-            .saturating_sub(350)
-            .max(prev_start)
-            .min(duration_ms.saturating_sub(100));
-        let win_end_limit = next_start
-            .map(|n| n.saturating_add(250))
-            .unwrap_or(duration_ms);
-        let win_end_ms = raw_end
-            .saturating_add(300)
-            .min(win_end_limit)
-            .min(duration_ms)
-            .max((win_start_ms + 200).min(duration_ms));
-
-        // Ensure the 30s encoder chunk covers [win_start_ms, win_end_ms].
-        let need_new_chunk = match &cached_chunk {
-            Some((chunk_start_ms, _, _)) => {
-                win_start_ms < *chunk_start_ms || win_end_ms > chunk_start_ms + 29_500
-            }
-            None => true,
-        };
-        if need_new_chunk {
-            let chunk_start_ms = win_start_ms.saturating_sub(500);
-            let start_sample =
-                ((chunk_start_ms as f64) / 1000.0 * SAMPLE_RATE as f64).floor() as usize;
-            let start_sample = start_sample.min(pcm_16k.len().saturating_sub(1));
-            let end_sample = (start_sample + CHUNK_SAMPLES).min(pcm_16k.len());
-            let (shape, hidden) =
-                run_encoder(&mut state.encoder, &pcm_16k[start_sample..end_sample])?;
-            cached_chunk = Some((chunk_start_ms, shape, hidden));
-        }
-
-        let (chunk_start_ms, enc_shape, enc_hidden) = cached_chunk
-            .as_ref()
-            .ok_or_else(|| HushError::Other("Whisper encoder chunk missing.".into()))?;
-
-        let rel_f_start =
-            (((win_start_ms.saturating_sub(*chunk_start_ms)) as f64) / FRAME_MS).floor() as usize;
-        let rel_f_end =
-            (((win_end_ms.saturating_sub(*chunk_start_ms)) as f64) / FRAME_MS).ceil() as usize;
-        let rel_f_start = rel_f_start.min(ENCODER_FRAMES.saturating_sub(1));
-        let rel_f_end = rel_f_end
-            .min(ENCODER_FRAMES)
-            .max((rel_f_start + 1).min(ENCODER_FRAMES));
-
-        let units = split_line_into_units(&line.text, granularity);
-        let mut tokens: Vec<i64> = Vec::new();
-        let mut unit_spans: Vec<(usize, usize)> = Vec::with_capacity(units.len());
-        for (u_idx, unit) in units.iter().enumerate() {
-            let piece = if u_idx == 0 {
-                unit.trim_end().to_string()
-            } else if units[u_idx - 1].ends_with(' ') {
-                format!(" {}", unit.trim_end())
-            } else {
-                unit.trim_end().to_string()
-            };
-            let ts = tokens.len();
-            tokens.extend_from_slice(&state.tokenizer.encode(&piece));
-            let te = tokens.len();
-            unit_spans.push((ts, te));
-        }
-
-        let (syl_debugs, vocal_activity) = if tokens.is_empty() {
-            (Vec::new(), Vec::new())
-        } else {
-            let (weights, probs) = run_decoder_cross_attention(
-                &mut state.decoder,
-                *enc_shape,
-                enc_hidden,
-                &tokens,
-                rel_f_start,
-                rel_f_end,
-            )?;
-            let dtw = dtw_align_matrix(&weights);
-
-            // Build a normalized vocal-activity visualization curve from max attention per frame.
-            let span = weights[0].len();
-            let mut act = vec![0.0f32; span];
-            for (f, slot) in act.iter_mut().enumerate() {
-                let mut mx = f32::NEG_INFINITY;
-                for row in &weights {
-                    if row[f] > mx {
-                        mx = row[f];
+    for (i, (line, item)) in timed_lines.iter().zip(core).enumerate() {
+        let syl_debugs: Vec<AlignedSyllableDebug> = match granularity {
+            AlignGranularity::Words => item.words,
+            AlignGranularity::Syllables => {
+                // Split each Whisper-aligned word proportionally across its orthographic syllables.
+                let mut out = Vec::new();
+                for w in &item.words {
+                    let mut parts = split_line_into_units(&w.text, AlignGranularity::Syllables);
+                    if w.text.ends_with(' ') {
+                        if let Some(last) = parts.last_mut() {
+                            if !last.ends_with(' ') {
+                                last.push(' ');
+                            }
+                        }
+                    }
+                    if parts.len() <= 1 {
+                        out.push(w.clone());
+                    } else {
+                        out.extend(distribute_units_proportionally(
+                            &parts,
+                            w.start_ms,
+                            w.end_ms,
+                            w.confidence,
+                            w.regularized,
+                        ));
                     }
                 }
-                // Map z-score roughly [-1, +3] into [0, 1].
-                *slot = ((mx + 1.0) / 4.0).clamp(0.0, 1.0);
+                out
             }
-
-            let mut raw = Vec::with_capacity(units.len());
-            let mut prev_ms = win_start_ms;
-            for (u_idx, unit) in units.iter().enumerate() {
-                let (ts, te) = unit_spans[u_idx];
-                if ts < te {
-                    let f0 = dtw[ts].0;
-                    let f1 = dtw[te - 1].1;
-                    let conf = (ts..te).map(|k| probs[k]).sum::<f32>() / ((te - ts) as f32);
-                    let s = win_start_ms + ((f0 as f64) * FRAME_MS).round() as u64;
-                    let e = win_start_ms + (((f1 + 1) as f64) * FRAME_MS).round() as u64;
-                    let cs = s.max(prev_ms);
-                    let ce = e.max(cs + 30);
-                    prev_ms = cs;
-                    raw.push(AlignedSyllableDebug {
-                        text: unit.clone(),
-                        start_ms: cs,
-                        end_ms: ce,
-                        confidence: conf,
-                        regularized: false,
-                    });
-                } else {
-                    raw.push(AlignedSyllableDebug {
-                        text: unit.clone(),
-                        start_ms: prev_ms,
-                        end_ms: prev_ms + 40,
-                        confidence: 0.0,
-                        regularized: true,
-                    });
-                }
-            }
-            (raw, act)
         };
 
         let line_conf = if syl_debugs.is_empty() {
@@ -928,19 +1021,22 @@ pub fn whisper_align_syllables_debug(
             })
             .collect();
 
-        let eff_start = out_syls.first().map(|s| s.start_ms).unwrap_or(line_start);
-        let eff_end = out_syls.last().map(|s| s.end_ms).unwrap_or(raw_end);
+        let eff_start = out_syls
+            .first()
+            .map(|s| s.start_ms)
+            .unwrap_or(item.start_ms);
+        let eff_end = out_syls.last().map(|s| s.end_ms).unwrap_or(item.end_ms);
 
         debug_lines.push(AlignedLineDebug {
             line_index: i,
             text: line.text.clone(),
             start_ms: eff_start,
             end_ms: eff_end,
-            window_start_ms: win_start_ms,
-            window_end_ms: win_end_ms,
+            window_start_ms: item.window_start_ms,
+            window_end_ms: item.window_end_ms,
             greedy_transcript: "(Whisper Cross-Attention DTW)".to_string(),
             mean_confidence: line_conf,
-            vocal_activity,
+            vocal_activity: item.vocal_activity,
             syllables: syl_debugs,
         });
 

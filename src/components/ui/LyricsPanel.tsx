@@ -33,7 +33,7 @@ import {
   wordLiftOffset,
 } from "../../lib/lyricsEngine";
 import { Spring } from "../../lib/spring";
-import type { Lyrics } from "../../lib/types";
+import type { LyricLine, Lyrics } from "../../lib/types";
 import { detectSyncKind, useLyricsProvider } from "../../store/lyrics";
 import { usePlayer } from "../../store/player";
 import { useSettings } from "../../store/settings";
@@ -106,6 +106,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   const autoAlignUnsynced = useLyricsProvider((state) => state.autoAlignUnsynced);
   const alignModelId = useLyricsProvider((state) => state.alignModelId);
   const alignVocalSeparation = useLyricsProvider((state) => state.alignVocalSeparation);
+  const alignSyncMode = useLyricsProvider((state) => state.alignSyncMode);
   const stripLyricsTiming = useLyricsProvider((state) => state.stripLyricsTiming);
   const aligningTrackId = useLyricsProvider((state) => state.aligningTrackId);
   const alignStatusText = useLyricsProvider((state) => state.alignStatusText);
@@ -318,8 +319,36 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
       })
       .catch(() => {});
 
-    void api
-      .autoAlignLyricsLines(trackId, plainLines, alignModelId, alignVocalSeparation)
+    const run = async (): Promise<LyricLine[]> => {
+      if (alignSyncMode === "lines") {
+        return api.autoAlignLyricsLines(
+          trackId,
+          plainLines,
+          alignModelId,
+          alignVocalSeparation,
+        );
+      }
+      const granularity = alignSyncMode === "words" ? "words" : "syllables";
+      const seedLines: LyricLine[] =
+        alignModelId === "whisper-base"
+          ? plainLines.map((text) => ({ startMs: 0, text }))
+          : await api.autoAlignLyricsLines(
+              trackId,
+              plainLines,
+              alignModelId,
+              alignVocalSeparation,
+            );
+      if (cancelled || !seedLines.length) return [];
+      const res = await api.autoAlignLyricsSyllablesDebug(trackId, seedLines, {
+        modelId: alignModelId,
+        granularity,
+        vocalSeparation: alignVocalSeparation,
+        vocalFilter: !alignVocalSeparation && alignModelId !== "whisper-base",
+      });
+      return res.alignedLines;
+    };
+
+    void run()
       .then((aligned) => {
         if (cancelled || !aligned.length) return;
         setMlAlignedLines(aligned);
@@ -345,6 +374,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
     autoAlignUnsynced,
     alignModelId,
     alignVocalSeparation,
+    alignSyncMode,
     loading,
     sourceLyrics,
     trackId,
