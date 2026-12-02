@@ -976,8 +976,8 @@ pub fn toggle_mini_player(app: AppHandle) -> Result<()> {
 
     let window = WebviewWindowBuilder::new(&app, "mini", WebviewUrl::App("index.html".into()))
         .title("hush mini")
-        .inner_size(380.0, 152.0)
-        .min_inner_size(340.0, 136.0)
+        .inner_size(380.0, 380.0)
+        .min_inner_size(320.0, 320.0)
         .resizable(false)
         .decorations(false)
         .transparent(true)

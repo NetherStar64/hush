@@ -2,7 +2,7 @@ import { AlertCircle, X } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { HashRouter, Route, Routes, useLocation } from "react-router-dom";
 
-import { NowPlaying } from "./components/NowPlaying";
+import { LYRICS_VISIBLE_KEY, NowPlaying } from "./components/NowPlaying";
 import { PlayerBar } from "./components/PlayerBar";
 import { QueuePanel } from "./components/QueuePanel";
 import { Sidebar } from "./components/Sidebar";
@@ -125,6 +125,22 @@ function handleUiCommand(action: string, value?: string) {
       if (value === "off" || value === "one" || value === "all") {
         player.setRepeat(value as RepeatMode);
       }
+      break;
+    case "openNowPlaying":
+      player.setNowPlayingOpen(true);
+      break;
+    case "openQueue":
+      player.setNowPlayingOpen(false);
+      player.setQueueOpen(true);
+      break;
+    case "openLyrics":
+      try {
+        localStorage.setItem(LYRICS_VISIBLE_KEY, "1");
+      } catch {
+        // Storage can be unavailable in private/locked-down contexts.
+      }
+      player.setNowPlayingOpen(true);
+      window.dispatchEvent(new CustomEvent("hush://show-lyrics"));
       break;
     default:
       break;
@@ -372,8 +388,19 @@ const VIEW_FADE_OUT_MS = 110;
 function AppShell() {
   const location = useLocation();
   const nowPlayingOpen = usePlayer((state) => state.nowPlayingOpen);
+  const shuffle = usePlayer((state) => state.shuffle);
+  const repeat = usePlayer((state) => state.repeat);
   const error = usePlayer((state) => state.error);
   const clearError = usePlayer((state) => state.clearError);
+
+  // Keep an open mini player in sync when the main window changes modes.
+  useEffect(() => {
+    void api.emitUiCommand("shuffleState", String(shuffle)).catch(() => {});
+  }, [shuffle]);
+
+  useEffect(() => {
+    void api.emitUiCommand("repeatState", repeat).catch(() => {});
+  }, [repeat]);
 
   // Route crossfade: fade the current view out, swap routes, fade the new one
   // in. Rendering from `displayLocation` keeps the old view mounted (and

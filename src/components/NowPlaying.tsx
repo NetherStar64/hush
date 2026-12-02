@@ -34,7 +34,7 @@ import { TimelineSeek } from "./ui/TimelineSeek";
 import { VolumeControl } from "./ui/VolumeControl";
 import { WindowControls } from "./ui/WindowControls";
 
-const LYRICS_VISIBLE_KEY = "hush.fullscreen.lyrics";
+export const LYRICS_VISIBLE_KEY = "hush.fullscreen.lyrics";
 
 export function NowPlaying() {
   const open = usePlayer((state) => state.nowPlayingOpen);
@@ -82,6 +82,13 @@ export function NowPlaying() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, setOpen]);
+
+  // The mini player can ask the main window to open straight into lyrics.
+  useEffect(() => {
+    const showLyrics = () => setLyricsVisible(true);
+    window.addEventListener("hush://show-lyrics", showLyrics);
+    return () => window.removeEventListener("hush://show-lyrics", showLyrics);
+  }, []);
 
   if (!mounted) return null;
 
