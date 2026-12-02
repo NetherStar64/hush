@@ -28,6 +28,16 @@ pub struct SessionTrack {
     pub duration: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicRoom {
+    pub code: String,
+    pub host_name: String,
+    pub member_count: usize,
+    pub track: Option<SessionTrack>,
+    pub playing: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionState {
@@ -80,6 +90,12 @@ pub enum ClientMessage {
     SetGuestQueue {
         enabled: bool,
     },
+    SetReactionsEnabled {
+        enabled: bool,
+    },
+    Kick {
+        id: String,
+    },
     TransferHost {
         to: String,
     },
@@ -108,6 +124,8 @@ pub enum ServerMessage {
         members: Vec<Member>,
         #[serde(default = "default_true")]
         guest_queue_enabled: bool,
+        #[serde(default = "default_true")]
+        reactions_enabled: bool,
     },
     MemberJoined {
         member: Member,
@@ -139,6 +157,12 @@ pub enum ServerMessage {
     },
     GuestQueueChanged {
         enabled: bool,
+    },
+    ReactionsEnabledChanged {
+        enabled: bool,
+    },
+    Kicked {
+        reason: String,
     },
     Reaction {
         from_id: String,

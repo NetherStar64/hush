@@ -30,6 +30,7 @@ import type {
   Playlist,
   PlaylistDetail,
   PositionEvent,
+  PublicRoom,
   RepeatMode,
   ReplayGainMode,
   SearchResults,
@@ -198,6 +199,10 @@ export const api = {
     invoke<void>("session_queue_add", { track, playNext }),
   sessionSetGuestQueue: (enabled: boolean) =>
     invoke<void>("session_set_guest_queue", { enabled }),
+  sessionSetReactionsEnabled: (enabled: boolean) =>
+    invoke<void>("session_set_reactions_enabled", { enabled }),
+  sessionKick: (id: string) => invoke<void>("session_kick", { id }),
+  sessionListRooms: () => invoke<PublicRoom[]>("session_list_rooms"),
   sessionTransferHost: (to: string) =>
     invoke<void>("session_transfer_host", { to }),
   sessionReact: (emoji: string) => invoke<void>("session_react", { emoji }),

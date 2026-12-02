@@ -32,6 +32,8 @@ interface SessionStore {
   leave: () => Promise<void>;
   queueAdd: (song: Song, playNext?: boolean) => Promise<void>;
   setGuestQueue: (enabled: boolean) => Promise<void>;
+  setReactionsEnabled: (enabled: boolean) => Promise<void>;
+  kick: (id: string) => Promise<void>;
   transferHost: (to: string) => Promise<void>;
   react: (emoji: string) => Promise<void>;
 }
@@ -158,6 +160,14 @@ export const useSession = create<SessionStore>((set) => ({
 
   setGuestQueue: async (enabled) => {
     await api.sessionSetGuestQueue(enabled);
+  },
+
+  setReactionsEnabled: async (enabled) => {
+    await api.sessionSetReactionsEnabled(enabled);
+  },
+
+  kick: async (id) => {
+    await api.sessionKick(id);
   },
 
   transferHost: async (to) => {

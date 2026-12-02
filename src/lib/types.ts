@@ -356,6 +356,14 @@ export interface SessionTrack {
   duration: number;
 }
 
+export interface PublicRoom {
+  code: string;
+  hostName: string;
+  memberCount: number;
+  track?: SessionTrack | null;
+  playing: boolean;
+}
+
 export interface SessionSnapshot {
   role: SessionRole;
   code?: string | null;
@@ -369,6 +377,8 @@ export interface SessionSnapshot {
   nowPlaying?: SessionTrack | null;
   playing: boolean;
   guestQueueEnabled?: boolean;
+  reactionsEnabled?: boolean;
+  localPaused?: boolean;
   error?: string | null;
 }
 

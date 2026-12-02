@@ -39,6 +39,8 @@ pub struct SessionSnapshot {
     pub now_playing: Option<hush_session_protocol::SessionTrack>,
     pub playing: bool,
     pub guest_queue_enabled: bool,
+    pub reactions_enabled: bool,
+    pub local_paused: bool,
     pub error: Option<String>,
 }
 
@@ -55,11 +57,20 @@ pub enum SessionCommand {
     SetGuestQueue {
         enabled: bool,
     },
+    SetReactionsEnabled {
+        enabled: bool,
+    },
+    Kick {
+        id: String,
+    },
     TransferHost {
         to: String,
     },
     React {
         emoji: String,
+    },
+    SetLocalPaused {
+        paused: bool,
     },
 }
 
@@ -130,12 +141,28 @@ impl SessionHandle {
             .send(SessionCommand::SetGuestQueue { enabled });
     }
 
+    pub fn set_reactions_enabled(&self, enabled: bool) {
+        let _ = self
+            .commands
+            .send(SessionCommand::SetReactionsEnabled { enabled });
+    }
+
+    pub fn kick(&self, id: String) {
+        let _ = self.commands.send(SessionCommand::Kick { id });
+    }
+
     pub fn transfer_host(&self, to: String) {
         let _ = self.commands.send(SessionCommand::TransferHost { to });
     }
 
     pub fn react(&self, emoji: String) {
         let _ = self.commands.send(SessionCommand::React { emoji });
+    }
+
+    pub fn set_local_paused(&self, paused: bool) {
+        let _ = self
+            .commands
+            .send(SessionCommand::SetLocalPaused { paused });
     }
 
     pub fn snapshot(&self) -> SessionSnapshot {

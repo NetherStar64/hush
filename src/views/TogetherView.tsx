@@ -8,10 +8,12 @@ import {
   LogOut,
   Music2,
   Plus,
+  RefreshCw,
+  UserX,
   UsersRound,
   WifiOff,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import { Artwork } from "../components/ui/Artwork";
@@ -19,7 +21,9 @@ import { JamReactionBar } from "../components/ui/JamReactions";
 import { Loading } from "../components/ui/States";
 import { Switch } from "../components/ui/Switch";
 import { formatTime } from "../lib/format";
+import { api } from "../lib/ipc";
 import type {
+  PublicRoom,
   SessionMember,
   SessionSnapshot,
   SyncStatus,
@@ -74,10 +78,12 @@ function MemberRow({
   member,
   canTransfer,
   onTransfer,
+  onKick,
 }: {
   member: SessionMember;
   canTransfer: boolean;
   onTransfer: (id: string, name: string) => void;
+  onKick: (id: string, name: string) => void;
 }) {
   const initial = member.name.trim().charAt(0).toUpperCase() || "?";
   return (
@@ -87,15 +93,26 @@ function MemberRow({
       {member.isHost ? (
         <span className={styles.hostTag}>Host</span>
       ) : canTransfer ? (
-        <button
-          type="button"
-          className={styles.makeDjBtn}
-          onClick={() => onTransfer(member.id, member.name)}
-          title={`Hand off DJ control to ${member.name}`}
-        >
-          <Crown size={12} />
-          Make DJ
-        </button>
+        <div className={styles.memberActions}>
+          <button
+            type="button"
+            className={styles.makeDjBtn}
+            onClick={() => onTransfer(member.id, member.name)}
+            title={`Hand off DJ control to ${member.name}`}
+          >
+            <Crown size={12} />
+            Make DJ
+          </button>
+          <button
+            type="button"
+            className={styles.kickBtn}
+            onClick={() => onKick(member.id, member.name)}
+            title={`Remove ${member.name} from session`}
+            aria-label={`Remove ${member.name}`}
+          >
+            <UserX size={13} />
+          </button>
+        </div>
       ) : null}
     </div>
   );
@@ -106,6 +123,10 @@ function SetupPanel({
   relay,
   code,
   setCode,
+  rooms,
+  loadingRooms,
+  onRefreshRooms,
+  onJoinCode,
   onJoin,
   onCreate,
   loading,
@@ -114,81 +135,153 @@ function SetupPanel({
   relay: string;
   code: string;
   setCode: (code: string) => void;
+  rooms: PublicRoom[];
+  loadingRooms: boolean;
+  onRefreshRooms: () => void;
+  onJoinCode: (code: string) => void;
   onJoin: () => void;
   onCreate: () => void;
   loading: boolean;
 }) {
   return (
-    <div className={styles.setupGrid}>
-      <section className={styles.setupCard}>
-        <div className={styles.cardTitle}>Start a session</div>
-        <p className={styles.cardText}>
-          You get a code to share. You control playback; everyone else follows.
-        </p>
-        <div className={styles.metaRow}>
-          <span>
-            Hosting as <strong>{settingsName}</strong>
-          </span>
-          <Link to="/settings">Change</Link>
+    <div className={styles.setupWrap}>
+      <section className={styles.lobbyCard}>
+        <div className={styles.lobbyHead}>
+          <div>
+            <div className={styles.cardTitle}>Listening now on this server</div>
+            <p className={styles.cardText}>
+              Jump straight into a friend&apos;s session — no code required.
+            </p>
+          </div>
+          <button
+            type="button"
+            className={`${ui.button} ${ui.ghost}`}
+            onClick={onRefreshRooms}
+            disabled={loadingRooms}
+            title="Refresh active sessions"
+          >
+            <RefreshCw size={14} />
+            Refresh
+          </button>
         </div>
-        <div className={styles.metaRow}>
-          <span>
-            Relay <strong>{relay}</strong>
-          </span>
-          <Link to="/settings">Change</Link>
-        </div>
-        <button
-          type="button"
-          className={`${ui.button} ${ui.primary}`}
-          onClick={onCreate}
-          disabled={loading}
-        >
-          <Plus size={15} />
-          Create session
-        </button>
+        {rooms.length > 0 ? (
+          <div className={styles.lobbyList}>
+            {rooms.map((room) => (
+              <div key={room.code} className={styles.lobbyRow}>
+                <div className={styles.avatar}>
+                  {room.hostName.trim().charAt(0).toUpperCase() || "?"}
+                </div>
+                <div className={styles.lobbyInfo}>
+                  <div className={styles.lobbyHost}>
+                    <span>{room.hostName}</span>
+                    <span className={styles.lobbyMeta}>
+                      {room.memberCount}{" "}
+                      {room.memberCount === 1 ? "listener" : "listeners"}
+                    </span>
+                  </div>
+                  <div className={styles.lobbyTrack}>
+                    {room.track
+                      ? `${room.track.title}${room.track.artist ? ` · ${room.track.artist}` : ""}`
+                      : "Waiting to play…"}
+                  </div>
+                </div>
+                <span
+                  className={`${styles.stateBadge} ${room.playing ? styles.statePlaying : ""}`}
+                >
+                  {room.playing ? "Playing" : "Paused"}
+                </span>
+                <button
+                  type="button"
+                  className={`${ui.button} ${ui.primary}`}
+                  onClick={() => onJoinCode(room.code)}
+                  disabled={loading}
+                >
+                  <LogIn size={14} />
+                  Join
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className={styles.lobbyEmpty}>
+            {loadingRooms
+              ? "Checking active sessions…"
+              : "No active sessions on this relay right now. Start one below!"}
+          </div>
+        )}
       </section>
 
-      <section className={styles.setupCard}>
-        <div className={styles.cardTitle}>Join a session</div>
-        <p className={styles.cardText}>
-          Enter the six-character code from the host.
-        </p>
-        <div className={styles.joinRow}>
-          <input
-            className={styles.codeInput}
-            value={code}
-            onChange={(event) =>
-              setCode(
-                event.target.value
-                  .toUpperCase()
-                  .replace(/[^A-Z0-9]/g, "")
-                  .slice(0, 6),
-              )
-            }
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && code.length === 6) onJoin();
-            }}
-            placeholder="ABC123"
-            maxLength={6}
-            aria-label="Session code"
-            spellCheck={false}
-            autoComplete="off"
-          />
+      <div className={styles.setupGrid}>
+        <section className={styles.setupCard}>
+          <div className={styles.cardTitle}>Start a session</div>
+          <p className={styles.cardText}>
+            You control playback and everyone else on the server can join in.
+          </p>
+          <div className={styles.metaRow}>
+            <span>
+              Hosting as <strong>{settingsName}</strong>
+            </span>
+            <Link to="/settings">Change</Link>
+          </div>
+          <div className={styles.metaRow}>
+            <span>
+              Relay <strong>{relay}</strong>
+            </span>
+            <Link to="/settings">Change</Link>
+          </div>
           <button
             type="button"
             className={`${ui.button} ${ui.primary}`}
-            onClick={onJoin}
-            disabled={code.length !== 6 || loading}
+            onClick={onCreate}
+            disabled={loading}
           >
-            <LogIn size={15} />
-            Join
+            <Plus size={15} />
+            Create session
           </button>
-        </div>
-        <p className={styles.note}>
-          Everyone must use the same Navidrome server and the same relay. The
-          relay only carries playback state — no audio or credentials.
-        </p>
-      </section>
+        </section>
+
+        <section className={styles.setupCard}>
+          <div className={styles.cardTitle}>Join by code</div>
+          <p className={styles.cardText}>
+            Have a six-character session code? Enter it directly here.
+          </p>
+          <div className={styles.joinRow}>
+            <input
+              className={styles.codeInput}
+              value={code}
+              onChange={(event) =>
+                setCode(
+                  event.target.value
+                    .toUpperCase()
+                    .replace(/[^A-Z0-9]/g, "")
+                    .slice(0, 6),
+                )
+              }
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && code.length === 6) onJoin();
+              }}
+              placeholder="ABC123"
+              maxLength={6}
+              aria-label="Session code"
+              spellCheck={false}
+              autoComplete="off"
+            />
+            <button
+              type="button"
+              className={`${ui.button} ${ui.primary}`}
+              onClick={onJoin}
+              disabled={code.length !== 6 || loading}
+            >
+              <LogIn size={15} />
+              Join
+            </button>
+          </div>
+          <p className={styles.note}>
+            Everyone must use the same Navidrome server and the same relay. The
+            relay only carries playback state — no audio or credentials.
+          </p>
+        </section>
+      </div>
     </div>
   );
 }
@@ -212,8 +305,12 @@ function ActiveSession({
 }) {
   const isHost = session.role === "host";
   const setGuestQueue = useSession((state) => state.setGuestQueue);
+  const setReactionsEnabled = useSession((state) => state.setReactionsEnabled);
+  const kick = useSession((state) => state.kick);
   const transferHost = useSession((state) => state.transferHost);
   const guestQueueEnabled = session.guestQueueEnabled !== false;
+  const reactionsEnabled = session.reactionsEnabled !== false;
+  const localPaused = Boolean(session.localPaused);
   const host = session.members.find((member) => member.id === session.hostId);
   const hostName = host?.name ?? (isHost ? session.name : "the host");
   const now = session.nowPlaying ?? null;
@@ -288,25 +385,47 @@ function ActiveSession({
                     usePlayer.getState().reportError(String(err)),
                   );
                 }}
+                onKick={(id) => {
+                  void kick(id).catch((err: unknown) =>
+                    usePlayer.getState().reportError(String(err)),
+                  );
+                }}
               />
             ))}
           </div>
           {isHost ? (
-            <div className={styles.jamSettingRow}>
-              <div>
-                <div className={styles.jamSettingLabel}>
-                  Allow guests to add to queue
+            <>
+              <div className={styles.jamSettingRow}>
+                <div>
+                  <div className={styles.jamSettingLabel}>
+                    Allow guests to add to queue
+                  </div>
+                  <div className={styles.jamSettingHint}>
+                    Friends can right-click any song to queue it into this Jam.
+                  </div>
                 </div>
-                <div className={styles.jamSettingHint}>
-                  Friends can right-click any song to queue it into this Jam.
-                </div>
+                <Switch
+                  checked={guestQueueEnabled}
+                  onChange={(value) => void setGuestQueue(value)}
+                  label="Allow guests to add to queue"
+                />
               </div>
-              <Switch
-                checked={guestQueueEnabled}
-                onChange={(value) => void setGuestQueue(value)}
-                label="Allow guests to add to queue"
-              />
-            </div>
+              <div className={styles.jamSettingRow}>
+                <div>
+                  <div className={styles.jamSettingLabel}>
+                    Allow guest emoji reactions
+                  </div>
+                  <div className={styles.jamSettingHint}>
+                    Rate-limited on the relay to prevent spam.
+                  </div>
+                </div>
+                <Switch
+                  checked={reactionsEnabled}
+                  onChange={(value) => void setReactionsEnabled(value)}
+                  label="Allow guest emoji reactions"
+                />
+              </div>
+            </>
           ) : (
             <div className={styles.note}>
               {guestQueueEnabled
@@ -346,9 +465,13 @@ function ActiveSession({
                 </div>
                 <div className={styles.nowFooter}>
                   <span
-                    className={`${styles.stateBadge} ${session.playing ? styles.statePlaying : ""}`}
+                    className={`${styles.stateBadge} ${session.playing && !localPaused ? styles.statePlaying : ""}`}
                   >
-                    {session.playing ? "Playing" : "Paused"}
+                    {localPaused
+                      ? "Paused locally"
+                      : session.playing
+                        ? "Playing"
+                        : "Paused"}
                   </span>
                   <span>
                     {formatTime(matches ? position : 0)} /{" "}
@@ -370,9 +493,15 @@ function ActiveSession({
               </div>
             </div>
           )}
-          <div className={styles.reactionsSection}>
-            <JamReactionBar />
-          </div>
+          {reactionsEnabled || isHost ? (
+            <div className={styles.reactionsSection}>
+              <JamReactionBar />
+            </div>
+          ) : (
+            <div className={styles.note}>
+              Emoji reactions are disabled by the host.
+            </div>
+          )}
         </section>
       </div>
     </>
@@ -396,7 +525,30 @@ export function TogetherView() {
   const invite = (searchParams.get("code") ?? "").trim().toUpperCase();
   const [code, setCode] = useState("");
   const [copied, setCopied] = useState(false);
+  const [rooms, setRooms] = useState<PublicRoom[]>([]);
+  const [loadingRooms, setLoadingRooms] = useState(false);
   const autoJoined = useRef(false);
+
+  const refreshRooms = useCallback(async () => {
+    setLoadingRooms(true);
+    try {
+      const list = await api.sessionListRooms();
+      setRooms(list);
+    } catch {
+      setRooms([]);
+    } finally {
+      setLoadingRooms(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (session?.role && session.role !== "none") return;
+    void refreshRooms();
+    const timer = window.setInterval(() => {
+      void refreshRooms();
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [session?.role, refreshRooms]);
 
   useEffect(() => {
     if (invite.length === 6) setCode(invite);
@@ -467,6 +619,10 @@ export function TogetherView() {
             relay={relay}
             code={code}
             setCode={setCode}
+            rooms={rooms}
+            loadingRooms={loadingRooms}
+            onRefreshRooms={() => void refreshRooms()}
+            onJoinCode={(targetCode) => void join(targetCode)}
             onJoin={() => void join(code)}
             onCreate={() => void create()}
             loading={loading}
