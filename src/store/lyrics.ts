@@ -102,6 +102,7 @@ const VALID_ALIGN_MODELS: readonly AlignModelId[] = [
   "wav2vec2-base-fp32",
   "mms-300m-fa",
   "whisper-base",
+  "whisper-small",
 ];
 
 const ALIGN_VOCAL_SEP_KEY = "hush.lyrics.alignVocalSep";

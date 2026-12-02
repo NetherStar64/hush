@@ -1306,7 +1306,22 @@ export function LyricsEditorView() {
         isCurrent={isCurrent}
         onClose={() => setSyllableDebugOpen(false)}
         onSeek={(sec) => {
-          if (isCurrent) seek(sec);
+          if (isCurrent) {
+            void seek(sec);
+            if (usePlayer.getState().status !== "playing") {
+              void toggle();
+            }
+          } else if (song) {
+            playSongs([song], 0);
+            window.setTimeout(() => void seek(sec), 250);
+          }
+        }}
+        onTogglePlay={() => {
+          if (isCurrent) {
+            void toggle();
+          } else if (song) {
+            void playSongs([song], 0);
+          }
         }}
         onApply={(alignedLines) => {
           const durMs = duration > 0 ? Math.round(duration * 1000) : null;

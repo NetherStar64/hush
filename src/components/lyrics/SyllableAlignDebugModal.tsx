@@ -1,12 +1,12 @@
-import { Check, Cpu, Play, Sparkles } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { AlertTriangle, Check, Cpu, Play, Sparkles } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../../lib/ipc";
 import { formatLrcTime } from "../../lib/lyrics";
 import type {
   AlignedLineDebug,
-  AlignGranularity,
   AlignModelId,
+  AlignSyncMode,
   LyricLine,
   SyllableAlignDebugResult,
 } from "../../lib/types";
@@ -21,10 +21,17 @@ interface SyllableAlignDebugModalProps {
   isCurrent: boolean;
   onClose: () => void;
   onSeek: (seconds: number) => void;
+  onTogglePlay?: () => void;
   onApply: (alignedLines: LyricLine[]) => void;
 }
 
-function VocalActivityCanvas({ line }: { line: AlignedLineDebug }) {
+function VocalActivityCanvas({
+  line,
+  onSeek,
+}: {
+  line: AlignedLineDebug;
+  onSeek: (seconds: number) => void;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -69,31 +76,231 @@ function VocalActivityCanvas({ line }: { line: AlignedLineDebug }) {
     ctx.stroke();
   }, [line]);
 
-  return <canvas ref={canvasRef} className={styles.debugWaveCanvas} />;
+  return (
+    <canvas
+      ref={canvasRef}
+      className={styles.debugWaveCanvas}
+      style={{ cursor: "pointer" }}
+      title="Click waveform to play from this point"
+      onClick={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        const ms = line.windowStartMs + frac * (line.windowEndMs - line.windowStartMs);
+        onSeek(ms / 1000);
+      }}
+    />
+  );
+}
+
+type DebugFilter = "all" | "low" | "issues" | "good";
+
+function hasLineIssue(
+  line: AlignedLineDebug,
+  prevLine?: AlignedLineDebug,
+): string | null {
+  const dur = line.endMs - line.startMs;
+  if (prevLine && line.startMs + 40 < prevLine.endMs) {
+    return "Overlap";
+  }
+  if (dur < 320 && line.text.trim().length >= 8) {
+    return "Short";
+  }
+  return null;
+}
+
+function SongQualityGraph({
+  result,
+  activeLineIndex,
+  onSelectLine,
+}: {
+  result: SyllableAlignDebugResult;
+  activeLineIndex: number | null;
+  onSelectLine: (lineIndex: number) => void;
+}) {
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const durationMs = Math.max(
+    1,
+    result.durationMs,
+    ...result.lines.map((l) => l.endMs),
+  );
+  const hoveredLine =
+    hoveredIdx != null
+      ? result.lines.find((l) => l.lineIndex === hoveredIdx) ?? null
+      : null;
+
+  return (
+    <div className={styles.debugOverview}>
+      <div className={styles.debugOverviewHead}>
+        <span className={styles.debugOverviewTitle}>
+          Song alignment quality timeline
+        </span>
+        <span className={styles.debugOverviewHover}>
+          {hoveredLine ? (
+            <>
+              <strong>#{hoveredLine.lineIndex + 1}</strong>{" "}
+              {formatLrcTime(hoveredLine.startMs)} →{" "}
+              {formatLrcTime(hoveredLine.endMs)} (
+              {((hoveredLine.endMs - hoveredLine.startMs) / 1000).toFixed(2)}s) ·{" "}
+              <strong>{Math.round(hoveredLine.meanConfidence * 100)}%</strong> ·{" "}
+              <span>{hoveredLine.text}</span>
+            </>
+          ) : (
+            "Hover a bar to inspect · Click to jump to line"
+          )}
+        </span>
+      </div>
+
+      <div className={styles.debugGraphCanvas}>
+        <div
+          className={styles.debugGraphGuide}
+          style={{ bottom: "60%" }}
+          aria-hidden="true"
+        >
+          <span>60%</span>
+        </div>
+        <div
+          className={styles.debugGraphGuide}
+          style={{ bottom: "30%" }}
+          aria-hidden="true"
+        >
+          <span>30%</span>
+        </div>
+
+        {result.lines.map((line, idx) => {
+          const prev = idx > 0 ? result.lines[idx - 1] : undefined;
+          const issue = hasLineIssue(line, prev);
+          const confPct = Math.round(line.meanConfidence * 100);
+          const leftPct = (line.startMs / durationMs) * 100;
+          const widthPct = Math.max(
+            0.45,
+            ((line.endMs - line.startMs) / durationMs) * 100,
+          );
+          const heightPct = Math.max(8, confPct);
+          const colorClass =
+            confPct >= 60
+              ? styles.debugGraphBarHigh
+              : confPct >= 30
+                ? styles.debugGraphBarMid
+                : styles.debugGraphBarLow;
+          const isSelected = activeLineIndex === line.lineIndex;
+          return (
+            <button
+              key={line.lineIndex}
+              type="button"
+              className={`${styles.debugGraphBar} ${colorClass} ${
+                isSelected ? styles.debugGraphBarSelected : ""
+              } ${issue ? styles.debugGraphBarIssue : ""}`}
+              style={{
+                left: `${Math.max(0, Math.min(99.4, leftPct))}%`,
+                width: `${Math.min(100 - Math.max(0, leftPct), widthPct)}%`,
+                height: `${heightPct}%`,
+              }}
+              onMouseEnter={() => setHoveredIdx(line.lineIndex)}
+              onMouseLeave={() =>
+                setHoveredIdx((cur) => (cur === line.lineIndex ? null : cur))
+              }
+              onClick={() => onSelectLine(line.lineIndex)}
+              aria-label={`Line ${line.lineIndex + 1}: ${confPct}% confidence`}
+            />
+          );
+        })}
+      </div>
+
+      <div className={styles.debugGraphAxis}>
+        <span>00:00</span>
+        <span>{formatLrcTime(Math.round(durationMs * 0.25))}</span>
+        <span>{formatLrcTime(Math.round(durationMs * 0.5))}</span>
+        <span>{formatLrcTime(Math.round(durationMs * 0.75))}</span>
+        <span>{formatLrcTime(durationMs)}</span>
+      </div>
+    </div>
+  );
 }
 
 export function SyllableAlignDebugModal({
   open,
   trackId,
   lines,
-  isCurrent,
+  isCurrent: _isCurrent,
   onClose,
   onSeek,
+  onTogglePlay,
   onApply,
 }: SyllableAlignDebugModalProps) {
-  const [modelId, setModelId] = useState<AlignModelId>("wav2vec2-large-lv60");
-  const [granularity, setGranularity] = useState<AlignGranularity>("syllables");
-  const [vocalSeparation, setVocalSeparation] = useState(true);
+  const [modelId, setModelId] = useState<AlignModelId>("whisper-small");
+  const [syncMode, setSyncMode] = useState<AlignSyncMode>("syllables");
+  const [vocalSeparation, setVocalSeparation] = useState(false);
   const [vocalFilter, setVocalFilter] = useState(false);
   const [running, setRunning] = useState(false);
   const [statusText, setStatusText] = useState<string | null>(null);
+  const [progressPct, setProgressPct] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SyllableAlignDebugResult | null>(null);
+  const [filter, setFilter] = useState<DebugFilter>("all");
+  const [highlightedLine, setHighlightedLine] = useState<number | null>(null);
+  const cardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+
+  const summary = useMemo(() => {
+    if (!result) return null;
+    let good = 0;
+    let mid = 0;
+    let low = 0;
+    let issues = 0;
+    result.lines.forEach((line, idx) => {
+      const pct = Math.round(line.meanConfidence * 100);
+      if (pct >= 60) good += 1;
+      else if (pct >= 30) mid += 1;
+      else low += 1;
+      if (hasLineIssue(line, idx > 0 ? result.lines[idx - 1] : undefined)) {
+        issues += 1;
+      }
+    });
+    return { good, mid, low, issues };
+  }, [result]);
+
+  const visibleLines = useMemo(() => {
+    if (!result) return [];
+    return result.lines
+      .map((line, idx) => ({
+        line,
+        issue: hasLineIssue(line, idx > 0 ? result.lines[idx - 1] : undefined),
+      }))
+      .filter(({ line, issue }) => {
+        const pct = Math.round(line.meanConfidence * 100);
+        if (filter === "low") return pct < 35;
+        if (filter === "good") return pct >= 60;
+        if (filter === "issues") return Boolean(issue) || pct < 20;
+        return true;
+      });
+  }, [result, filter]);
+
+  const jumpToLine = (lineIndex: number) => {
+    setFilter("all");
+    setHighlightedLine(lineIndex);
+    requestAnimationFrame(() => {
+      const el = cardRefs.current.get(lineIndex);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  };
 
   const cancelAlignment = () => {
     setStatusText("Cancelling…");
     void api.cancelAlignment().catch(() => {});
   };
+
+  useEffect(() => {
+    if (!open || !onTogglePlay) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== "Space") return;
+      const tag = (event.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      event.preventDefault();
+      onTogglePlay();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onTogglePlay]);
 
   useEffect(() => {
     if (!open || !running) return;
@@ -112,16 +319,19 @@ export function SyllableAlignDebugModal({
     if (!trackId || !lines.length || running) return;
     setRunning(true);
     setError(null);
-    setStatusText("Decoding audio & running CTC inference…");
+    setProgressPct(null);
+    setStatusText("Decoding audio & preparing alignment…");
 
     let unlisten: (() => void) | null = null;
     try {
       unlisten = await api.onAlignModelProgress((progress) => {
         if (progress.modelId !== modelId) return;
-        const pct =
+        const pctNum =
           progress.total && progress.total > 0
-            ? ` ${Math.min(100, Math.round((progress.downloaded / progress.total) * 100))}%`
-            : "";
+            ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
+            : null;
+        const pct = pctNum != null ? ` ${pctNum}%` : "";
+        setProgressPct(pctNum);
         if (progress.stage === "downloading-vocals") {
           const mb = (progress.downloaded / (1024 * 1024)).toFixed(0);
           setStatusText(`Downloading vocal separator…${pct} (${mb} MB)`);
@@ -130,8 +340,10 @@ export function SyllableAlignDebugModal({
           setStatusText(`Downloading model…${pct} (${mb} MB)`);
         } else if (progress.stage === "separating") {
           setStatusText(`Separating vocals…${pct}`);
-        } else if (progress.stage === "ready" || progress.stage === "aligning") {
-          setStatusText("Aligning syllables…");
+        } else if (progress.stage === "aligning") {
+          setStatusText(`Aligning…${pct}`);
+        } else if (progress.stage === "ready") {
+          setStatusText("Aligning…");
         }
       });
     } catch {
@@ -139,13 +351,35 @@ export function SyllableAlignDebugModal({
     }
 
     try {
-      const res = await api.autoAlignLyricsSyllablesDebug(trackId, lines, {
+      const isWhisper =
+        modelId === "whisper-base" || modelId === "whisper-small";
+      let seedLines = lines;
+      if (syncMode === "lines" && !isWhisper) {
+        const plainLines = lines.map((l) => l.text.trim()).filter(Boolean);
+        seedLines = await api.autoAlignLyricsLines(
+          trackId,
+          plainLines,
+          modelId,
+          vocalSeparation,
+        );
+      }
+      const res = await api.autoAlignLyricsSyllablesDebug(trackId, seedLines, {
         modelId,
-        granularity,
+        granularity: syncMode === "syllables" ? "syllables" : "words",
         vocalFilter,
         vocalSeparation,
       });
-      setResult(res);
+      if (syncMode === "lines") {
+        setResult({
+          ...res,
+          alignedLines: res.alignedLines.map((l) => ({
+            ...l,
+            syllables: undefined,
+          })),
+        });
+      } else {
+        setResult(res);
+      }
     } catch (err) {
       const msg = String(err);
       if (!msg.includes("Alignment cancelled")) {
@@ -155,6 +389,7 @@ export function SyllableAlignDebugModal({
       unlisten?.();
       setRunning(false);
       setStatusText(null);
+      setProgressPct(null);
     }
   };
 
@@ -182,8 +417,11 @@ export function SyllableAlignDebugModal({
               onChange={(e) => setModelId(e.target.value as AlignModelId)}
               disabled={running}
             >
+              <option value="whisper-small">
+                Whisper-Small Cross-Attention DTW (250 MB · Best Music &amp; Multilingual)
+              </option>
               <option value="whisper-base">
-                Whisper-Base Cross-Attention DTW (78 MB · Music &amp; Multilingual)
+                Whisper-Base Cross-Attention DTW (78 MB · Fast Music &amp; Multilingual)
               </option>
               <option value="wav2vec2-large-lv60">
                 Wav2Vec2-Large LV60 (355 MB · Best English)
@@ -201,27 +439,37 @@ export function SyllableAlignDebugModal({
           </div>
 
           <div className={styles.debugControlGroup}>
-            <span className={styles.debugLabel}>Units</span>
+            <span className={styles.debugLabel}>Mode</span>
             <div className={styles.speedPills}>
               <button
                 type="button"
                 className={`${styles.speedPill} ${
-                  granularity === "syllables" ? styles.speedPillActive : ""
+                  syncMode === "lines" ? styles.speedPillActive : ""
                 }`}
-                onClick={() => setGranularity("syllables")}
+                onClick={() => setSyncMode("lines")}
                 disabled={running}
               >
-                Syllables
+                Lines
               </button>
               <button
                 type="button"
                 className={`${styles.speedPill} ${
-                  granularity === "words" ? styles.speedPillActive : ""
+                  syncMode === "words" ? styles.speedPillActive : ""
                 }`}
-                onClick={() => setGranularity("words")}
+                onClick={() => setSyncMode("words")}
                 disabled={running}
               >
                 Words
+              </button>
+              <button
+                type="button"
+                className={`${styles.speedPill} ${
+                  syncMode === "syllables" ? styles.speedPillActive : ""
+                }`}
+                onClick={() => setSyncMode("syllables")}
+                disabled={running}
+              >
+                Syllables
               </button>
             </div>
           </div>
@@ -281,50 +529,135 @@ export function SyllableAlignDebugModal({
           </div>
         </div>
 
+        {running ? (
+          <div className={styles.debugProgressWrap} role="progressbar" aria-valuenow={progressPct ?? undefined} aria-valuemin={0} aria-valuemax={100}>
+            <div className={styles.debugProgressMeta}>
+              <span>{statusText ?? "Aligning…"}</span>
+              {progressPct != null ? <strong>{progressPct}%</strong> : null}
+            </div>
+            <div className={styles.debugProgressTrack}>
+              <div
+                className={`${styles.debugProgressFill} ${
+                  progressPct == null ? styles.debugProgressIndeterminate : ""
+                }`}
+                style={progressPct != null ? { width: `${progressPct}%` } : undefined}
+              />
+            </div>
+          </div>
+        ) : null}
+
         {error ? <div className={styles.debugError}>{error}</div> : null}
 
-        {result ? (
+        {result && summary ? (
           <>
-            <div className={styles.debugStats}>
-              <span>
-                <Cpu size={12} /> {result.modelName}
-              </span>
-              <span>{result.lines.length} lines</span>
-              <span>
-                Avg confidence:{" "}
-                <strong>{Math.round(result.meanConfidence * 100)}%</strong>
-              </span>
-              <span>
-                Regularized (fast/noisy):{" "}
-                <strong>{result.regularizedCount}</strong>
-              </span>
-              <span>{(result.elapsedMs / 1000).toFixed(2)}s</span>
+            <div className={styles.debugStatsBar}>
+              <div className={styles.debugStats}>
+                <span>
+                  <Cpu size={12} /> {result.modelName}
+                </span>
+                <span>
+                  Avg:{" "}
+                  <strong>{Math.round(result.meanConfidence * 100)}%</strong>
+                </span>
+                <span className={styles.debugStatDotGood}>
+                  Good {summary.good}
+                </span>
+                <span className={styles.debugStatDotMid}>
+                  Mid {summary.mid}
+                </span>
+                <span className={styles.debugStatDotLow}>
+                  Low {summary.low}
+                </span>
+                <span>{(result.elapsedMs / 1000).toFixed(2)}s</span>
+              </div>
+
+              <div className={styles.speedPills} role="group" aria-label="Filter aligned lines">
+                <button
+                  type="button"
+                  className={`${styles.speedPill} ${
+                    filter === "all" ? styles.speedPillActive : ""
+                  }`}
+                  onClick={() => setFilter("all")}
+                >
+                  All ({result.lines.length})
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.speedPill} ${
+                    filter === "low" ? styles.speedPillActive : ""
+                  }`}
+                  onClick={() => setFilter("low")}
+                >
+                  Low &lt;35% ({summary.low})
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.speedPill} ${
+                    filter === "issues" ? styles.speedPillActive : ""
+                  }`}
+                  onClick={() => setFilter("issues")}
+                >
+                  Issues ({summary.issues})
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.speedPill} ${
+                    filter === "good" ? styles.speedPillActive : ""
+                  }`}
+                  onClick={() => setFilter("good")}
+                >
+                  Good ({summary.good})
+                </button>
+              </div>
             </div>
 
+            <SongQualityGraph
+              result={result}
+              activeLineIndex={highlightedLine}
+              onSelectLine={jumpToLine}
+            />
+
             <div className={styles.debugList}>
-              {result.lines.map((line) => {
+              {visibleLines.map(({ line, issue }) => {
                 const span = Math.max(1, line.windowEndMs - line.windowStartMs);
                 const confPct = Math.round(line.meanConfidence * 100);
+                const durSec = ((line.endMs - line.startMs) / 1000).toFixed(2);
+                const showGreedy =
+                  line.greedyTranscript &&
+                  !line.greedyTranscript.startsWith("(Whisper");
                 return (
-                  <div key={line.lineIndex} className={styles.debugLineCard}>
+                  <div
+                    key={line.lineIndex}
+                    ref={(node) => {
+                      if (node) cardRefs.current.set(line.lineIndex, node);
+                      else cardRefs.current.delete(line.lineIndex);
+                    }}
+                    className={`${styles.debugLineCard} ${
+                      highlightedLine === line.lineIndex
+                        ? styles.debugLineCardActive
+                        : ""
+                    }`}
+                  >
                     <div className={styles.debugLineHead}>
+                      <span className={styles.debugLineNum}>
+                        #{line.lineIndex + 1}
+                      </span>
                       <button
                         type="button"
                         className={styles.debugPlayBtn}
-                        onClick={() => {
-                          if (isCurrent) onSeek(line.startMs / 1000);
-                        }}
-                        disabled={!isCurrent}
-                        title={
-                          isCurrent
-                            ? `Seek to ${formatLrcTime(line.startMs)}`
-                            : "Play this track to audition lines"
-                        }
+                        onClick={() => onSeek(line.startMs / 1000)}
+                        title={`Play from ${formatLrcTime(line.startMs)}`}
                       >
                         <Play size={11} />
                         {formatLrcTime(line.startMs)} → {formatLrcTime(line.endMs)}
                       </button>
+                      <span className={styles.debugDurTag}>{durSec}s</span>
                       <span className={styles.debugTargetText}>{line.text}</span>
+                      {issue ? (
+                        <span className={styles.debugIssueBadge}>
+                          <AlertTriangle size={10} /> {issue}
+                        </span>
+                      ) : null}
                       <span
                         className={`${styles.debugConfBadge} ${
                           confPct >= 60
@@ -338,15 +671,17 @@ export function SyllableAlignDebugModal({
                       </span>
                     </div>
 
-                    <div className={styles.debugGreedyRow}>
-                      <span className={styles.debugGreedyLabel}>Model heard:</span>
-                      <code className={styles.debugGreedyText}>
-                        {line.greedyTranscript || "— (blank / instrumental)"}
-                      </code>
-                    </div>
+                    {showGreedy ? (
+                      <div className={styles.debugGreedyRow}>
+                        <span className={styles.debugGreedyLabel}>Model heard:</span>
+                        <code className={styles.debugGreedyText}>
+                          {line.greedyTranscript}
+                        </code>
+                      </div>
+                    ) : null}
 
                     <div className={styles.debugTimeline}>
-                      <VocalActivityCanvas line={line} />
+                      <VocalActivityCanvas line={line} onSeek={onSeek} />
                       <div className={styles.debugSylTrack}>
                         {line.syllables.map((syl, sIdx) => {
                           const leftPct =
@@ -372,9 +707,7 @@ export function SyllableAlignDebugModal({
                                 width: `${Math.min(100 - Math.max(0, leftPct), widthPct)}%`,
                               }}
                               title={`${syl.text.trim()} · ${formatLrcTime(syl.startMs)}→${formatLrcTime(syl.endMs)} · conf ${Math.round(syl.confidence * 100)}%${syl.regularized ? " (regularized fallback)" : ""}`}
-                              onClick={() => {
-                                if (isCurrent) onSeek(syl.startMs / 1000);
-                              }}
+                              onClick={() => onSeek(syl.startMs / 1000)}
                             >
                               {syl.text.trim() || "·"}
                             </button>

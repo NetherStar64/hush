@@ -795,8 +795,8 @@ pub async fn auto_align_lyrics_lines(
     } else {
         None
     };
-    let (model_path, whisper_paths) = if model == crate::align::AlignModelId::WhisperBase {
-        let wp = state.align.ensure_whisper_models(&app).await?;
+    let (model_path, whisper_paths) = if model.is_whisper() {
+        let wp = state.align.ensure_whisper_models(&app, model).await?;
         (wp.encoder.clone(), Some(wp))
     } else {
         (state.align.ensure_model(&app, model).await?, None)
@@ -863,8 +863,8 @@ pub async fn auto_align_lyrics_syllables_debug(
     } else {
         None
     };
-    let (model_path, whisper_paths) = if model == crate::align::AlignModelId::WhisperBase {
-        let wp = state.align.ensure_whisper_models(&app).await?;
+    let (model_path, whisper_paths) = if model.is_whisper() {
+        let wp = state.align.ensure_whisper_models(&app, model).await?;
         (wp.encoder.clone(), Some(wp))
     } else {
         (state.align.ensure_model(&app, model).await?, None)

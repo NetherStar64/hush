@@ -1866,15 +1866,15 @@
 
 /* ---------- ML Syllable Sync & Acoustic Debug Modal ---------- */
 .debugModalPanel {
-  width: min(820px, 92vw) !important;
-  max-width: 820px !important;
+  width: min(960px, 94vw) !important;
+  max-width: 960px !important;
 }
 
 .debugModal {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  max-height: 76vh;
+  gap: 10px;
+  max-height: 82vh;
 }
 
 .debugControls {
@@ -1928,6 +1928,54 @@
   gap: 8px;
 }
 
+.debugProgressWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.debugProgressMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.78);
+  font-variant-numeric: tabular-nums;
+}
+
+.debugProgressTrack {
+  height: 6px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.debugProgressFill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(130, 175, 255, 0.9), rgba(167, 243, 208, 0.95));
+  transition: width 0.25s ease;
+}
+
+.debugProgressIndeterminate {
+  width: 35%;
+  animation: debugProgressSlide 1.2s ease-in-out infinite;
+}
+
+@keyframes debugProgressSlide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(310%);
+  }
+}
+
 .debugError {
   padding: 8px 12px;
   border-radius: 9px;
@@ -1937,20 +1985,186 @@
   font-size: 12px;
 }
 
+.debugStatsBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 0 2px;
+}
+
 .debugStats {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   font-size: 11.5px;
-  color: rgba(255, 255, 255, 0.65);
-  padding: 0 4px;
+  color: rgba(255, 255, 255, 0.7);
 }
 
 .debugStats span {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+
+.debugStatDotGood::before,
+.debugStatDotMid::before,
+.debugStatDotLow::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.debugStatDotGood::before {
+  background: #4ade80;
+}
+
+.debugStatDotMid::before {
+  background: #fbbf24;
+}
+
+.debugStatDotLow::before {
+  background: #f87171;
+}
+
+.debugOverview {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 12px 7px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.debugOverviewHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11px;
+}
+
+.debugOverviewTitle {
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.65);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.debugOverviewHover {
+  color: rgba(255, 255, 255, 0.75);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.debugGraphCanvas {
+  position: relative;
+  height: 58px;
+  width: 100%;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.debugGraphGuide {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed rgba(255, 255, 255, 0.1);
+  pointer-events: none;
+}
+
+.debugGraphGuide span {
+  position: absolute;
+  right: 4px;
+  top: -13px;
+  font-size: 9px;
+  color: rgba(255, 255, 255, 0.32);
+}
+
+.debugGraphBar {
+  position: absolute;
+  bottom: 0;
+  border: none;
+  padding: 0;
+  border-radius: 2px 2px 0 0;
+  cursor: pointer;
+  opacity: 0.85;
+  transition: opacity 0.1s ease, filter 0.1s ease;
+}
+
+.debugGraphBar:hover,
+.debugGraphBarSelected {
+  opacity: 1;
+  filter: brightness(1.25);
+  outline: 1px solid rgba(255, 255, 255, 0.85);
+  z-index: 2;
+}
+
+.debugGraphBarHigh {
+  background: rgba(74, 222, 128, 0.75);
+}
+
+.debugGraphBarMid {
+  background: rgba(251, 191, 36, 0.78);
+}
+
+.debugGraphBarLow {
+  background: rgba(248, 113, 113, 0.82);
+}
+
+.debugGraphBarIssue {
+  box-shadow: inset 0 2px 0 #fef08a;
+}
+
+.debugGraphAxis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.4);
+}
+
+.debugLineCardActive {
+  border-color: rgba(255, 255, 255, 0.42) !important;
+  background: rgba(255, 255, 255, 0.075) !important;
+}
+
+.debugLineNum {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.42);
+  min-width: 24px;
+}
+
+.debugDurTag {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.45);
+  flex-shrink: 0;
+}
+
+.debugIssueBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(251, 191, 36, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  color: #fde68a;
+  flex-shrink: 0;
 }
 
 .debugList {

@@ -25,22 +25,97 @@ use crate::align::{
 use crate::error::{HushError, Result};
 use crate::server::types::{LyricLine, LyricSyllable};
 
-pub const WHISPER_ENCODER_FILENAME: &str = "whisper-base-encoder-int8.onnx";
-pub const WHISPER_DECODER_FILENAME: &str = "whisper-base-decoder-int8.onnx";
 pub const WHISPER_VOCAB_FILENAME: &str = "whisper-base-vocab.json";
 pub const WHISPER_MERGES_FILENAME: &str = "whisper-base-merges.txt";
-
-pub const WHISPER_ENCODER_URL: &str =
-    "https://huggingface.co/onnx-community/whisper-base_timestamped/resolve/main/onnx/encoder_model_int8.onnx";
-pub const WHISPER_DECODER_URL: &str =
-    "https://huggingface.co/onnx-community/whisper-base_timestamped/resolve/main/onnx/decoder_model_int8.onnx";
 pub const WHISPER_VOCAB_URL: &str =
     "https://huggingface.co/onnx-community/whisper-base_timestamped/resolve/main/vocab.json";
 pub const WHISPER_MERGES_URL: &str =
     "https://huggingface.co/onnx-community/whisper-base_timestamped/resolve/main/merges.txt";
 
-pub const WHISPER_ENCODER_MIN_BYTES: u64 = 15_000_000;
-pub const WHISPER_DECODER_MIN_BYTES: u64 = 35_000_000;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WhisperVariant {
+    Base,
+    Small,
+}
+
+impl WhisperVariant {
+    pub fn model_id(self) -> AlignModelId {
+        match self {
+            Self::Base => AlignModelId::WhisperBase,
+            Self::Small => AlignModelId::WhisperSmall,
+        }
+    }
+
+    pub fn encoder_filename(self) -> &'static str {
+        match self {
+            Self::Base => "whisper-base-encoder-int8.onnx",
+            Self::Small => "whisper-small-encoder-int8.onnx",
+        }
+    }
+
+    pub fn decoder_filename(self) -> &'static str {
+        match self {
+            Self::Base => "whisper-base-decoder-int8.onnx",
+            Self::Small => "whisper-small-decoder-int8.onnx",
+        }
+    }
+
+    pub fn encoder_url(self) -> &'static str {
+        match self {
+            Self::Base => "https://huggingface.co/onnx-community/whisper-base_timestamped/resolve/main/onnx/encoder_model_int8.onnx",
+            Self::Small => "https://huggingface.co/onnx-community/whisper-small_timestamped/resolve/main/onnx/encoder_model_int8.onnx",
+        }
+    }
+
+    pub fn decoder_url(self) -> &'static str {
+        match self {
+            Self::Base => "https://huggingface.co/onnx-community/whisper-base_timestamped/resolve/main/onnx/decoder_model_int8.onnx",
+            Self::Small => "https://huggingface.co/onnx-community/whisper-small_timestamped/resolve/main/onnx/decoder_model_int8.onnx",
+        }
+    }
+
+    pub fn encoder_min_bytes(self) -> u64 {
+        match self {
+            Self::Base => 15_000_000,
+            Self::Small => 70_000_000,
+        }
+    }
+
+    pub fn decoder_min_bytes(self) -> u64 {
+        match self {
+            Self::Base => 35_000_000,
+            Self::Small => 120_000_000,
+        }
+    }
+
+    /// Official OpenAI Whisper alignment heads `(decoder_layer, head_index)`.
+    pub fn alignment_heads(self) -> &'static [(usize, usize)] {
+        match self {
+            Self::Base => &[
+                (3, 1),
+                (4, 2),
+                (4, 3),
+                (4, 7),
+                (5, 1),
+                (5, 2),
+                (5, 4),
+                (5, 6),
+            ],
+            Self::Small => &[
+                (5, 3),
+                (5, 9),
+                (8, 0),
+                (8, 4),
+                (8, 7),
+                (8, 8),
+                (9, 0),
+                (9, 7),
+                (9, 9),
+                (10, 5),
+            ],
+        }
+    }
+}
 
 const SAMPLE_RATE: usize = 16_000;
 const N_FFT: usize = 400;
@@ -51,7 +126,7 @@ const CHUNK_SAMPLES: usize = 30 * SAMPLE_RATE; // 480,000 samples = 30.0s
 const ENCODER_FRAMES: usize = 1500; // 20 ms/frame
 const FRAME_MS: f64 = 20.0;
 
-// Whisper-Base special token IDs.
+// Whisper special token IDs.
 const SOT_TOKEN: i64 = 50258; // <|startoftranscript|>
 const EN_TOKEN: i64 = 50259; // <|en|>
 const TRANSCRIBE_TOKEN: i64 = 50359; // <|transcribe|>
@@ -59,29 +134,19 @@ const NO_TIMESTAMPS_TOKEN: i64 = 50363; // <|notimestamps|>
 const EOT_TOKEN: i64 = 50257; // <|endoftext|>
 const PROMPT_PREFIX: [i64; 4] = [SOT_TOKEN, EN_TOKEN, TRANSCRIBE_TOKEN, NO_TIMESTAMPS_TOKEN];
 
-/// Official OpenAI Whisper-Base alignment heads `(decoder_layer, head_index)`.
-const ALIGNMENT_HEADS: [(usize, usize); 8] = [
-    (3, 1),
-    (4, 2),
-    (4, 3),
-    (4, 7),
-    (5, 1),
-    (5, 2),
-    (5, 4),
-    (5, 6),
-];
-
-/// Paths to the 4 Whisper-Base ONNX & tokenizer assets on disk.
+/// Paths to the 4 Whisper ONNX & tokenizer assets on disk.
 #[derive(Debug, Clone)]
 pub struct WhisperAssetPaths {
+    pub variant: WhisperVariant,
     pub encoder: std::path::PathBuf,
     pub decoder: std::path::PathBuf,
     pub vocab: std::path::PathBuf,
     pub merges: std::path::PathBuf,
 }
 
-/// Loaded Whisper-Base ONNX sessions + byte-level BPE tokenizer.
+/// Loaded Whisper ONNX sessions + byte-level BPE tokenizer.
 pub struct WhisperState {
+    pub variant: WhisperVariant,
     pub encoder: Session,
     pub decoder: Session,
     pub tokenizer: WhisperTokenizer,
@@ -475,6 +540,7 @@ pub fn dtw_align_matrix(weights: &[Vec<f32>]) -> Vec<(usize, usize)> {
 /// `[f_start..f_end)`.
 fn run_decoder_cross_attention(
     decoder: &mut Session,
+    alignment_heads: &[(usize, usize)],
     enc_shape: [usize; 3],
     enc_hidden: &[f32],
     text_tokens: &[i64],
@@ -547,7 +613,7 @@ fn run_decoder_cross_attention(
     let mut avg_weights = vec![vec![0.0f32; span]; num_tok];
     let mut head_count = 0usize;
 
-    for &(layer, head) in &ALIGNMENT_HEADS {
+    for &(layer, head) in alignment_heads {
         let Some(&out_idx) = layer_outputs.get(&layer) else {
             continue;
         };
@@ -618,6 +684,7 @@ fn whisper_align_words_core(
     pcm_16k: &[f32],
     lines: &[String],
     cancel: &AtomicBool,
+    on_progress: impl Fn(usize, usize),
 ) -> Result<Vec<WhisperAlignedLine>> {
     if pcm_16k.is_empty() || lines.is_empty() {
         return Err(HushError::Other(
@@ -635,6 +702,9 @@ fn whisper_align_words_core(
         if cancel.load(Ordering::Relaxed) {
             return Err(HushError::Other("Alignment cancelled.".into()));
         }
+        let audio_pct = (audio_cursor_samples * 100) / pcm_16k.len().max(1);
+        let line_pct = (line_cursor * 100) / lines.len().max(1);
+        on_progress(audio_pct.max(line_pct).min(99), 100);
         let chunk_end = (audio_cursor_samples + CHUNK_SAMPLES).min(pcm_16k.len());
         let pcm_chunk = &pcm_16k[audio_cursor_samples..chunk_end];
         let valid_frames = ((pcm_chunk.len() as f64) / 320.0).ceil() as usize;
@@ -688,6 +758,7 @@ fn whisper_align_words_core(
         let (enc_shape, enc_hidden) = run_encoder(&mut state.encoder, pcm_chunk)?;
         let (weights, probs) = run_decoder_cross_attention(
             &mut state.decoder,
+            state.variant.alignment_heads(),
             enc_shape,
             &enc_hidden,
             &batch_tokens,
@@ -884,6 +955,7 @@ fn whisper_align_words_core(
         }
     }
 
+    on_progress(100, 100);
     Ok(out)
 }
 
@@ -926,8 +998,9 @@ pub fn whisper_align_lines(
     pcm_16k: &[f32],
     lines: &[String],
     cancel: &AtomicBool,
+    on_progress: impl Fn(usize, usize),
 ) -> Result<Vec<LyricLine>> {
-    let aligned = whisper_align_words_core(state, pcm_16k, lines, cancel)?;
+    let aligned = whisper_align_words_core(state, pcm_16k, lines, cancel, on_progress)?;
     Ok(aligned
         .into_iter()
         .zip(lines)
@@ -946,6 +1019,7 @@ pub fn whisper_align_lines(
 /// Global sliding-window syllable/word forced alignment using Whisper
 /// Cross-Attention DTW (ignores pre-existing line timestamps so Whisper
 /// aligns lines and words together with full multi-line context).
+#[allow(clippy::too_many_arguments)]
 pub fn whisper_align_syllables_debug(
     state: &mut WhisperState,
     pcm_16k: &[f32],
@@ -954,12 +1028,13 @@ pub fn whisper_align_syllables_debug(
     vocal_filter: bool,
     vocal_separation: bool,
     cancel: &AtomicBool,
+    on_progress: impl Fn(usize, usize),
 ) -> Result<SyllableAlignDebugResult> {
     let started = Instant::now();
     let duration_ms = ((pcm_16k.len() as f64) / (SAMPLE_RATE as f64) * 1000.0).round() as u64;
 
     let plain_lines: Vec<String> = timed_lines.iter().map(|l| l.text.clone()).collect();
-    let core = whisper_align_words_core(state, pcm_16k, &plain_lines, cancel)?;
+    let core = whisper_align_words_core(state, pcm_16k, &plain_lines, cancel, on_progress)?;
 
     let mut debug_lines = Vec::with_capacity(timed_lines.len());
     let mut aligned_lines = Vec::with_capacity(timed_lines.len());
@@ -1061,9 +1136,10 @@ pub fn whisper_align_syllables_debug(
         0.0
     };
 
+    let model_id = state.variant.model_id();
     Ok(SyllableAlignDebugResult {
-        model_id: AlignModelId::WhisperBase,
-        model_name: AlignModelId::WhisperBase.display_name().to_string(),
+        model_id,
+        model_name: model_id.display_name().to_string(),
         vocal_filter,
         vocal_separation,
         granularity,

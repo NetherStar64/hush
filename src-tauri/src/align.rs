@@ -59,9 +59,23 @@ pub enum AlignModelId {
     Mms300mFa,
     #[serde(rename = "whisper-base")]
     WhisperBase,
+    #[serde(rename = "whisper-small")]
+    WhisperSmall,
 }
 
 impl AlignModelId {
+    pub fn whisper_variant(self) -> Option<crate::whisper_align::WhisperVariant> {
+        match self {
+            Self::WhisperBase => Some(crate::whisper_align::WhisperVariant::Base),
+            Self::WhisperSmall => Some(crate::whisper_align::WhisperVariant::Small),
+            _ => None,
+        }
+    }
+
+    pub fn is_whisper(self) -> bool {
+        self.whisper_variant().is_some()
+    }
+
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Wav2Vec2Base => "Wav2Vec2-Base 960h (INT8 · 95 MB)",
@@ -69,6 +83,7 @@ impl AlignModelId {
             Self::Wav2Vec2BaseFp32 => "Wav2Vec2-Base 960h (FP32 · 378 MB)",
             Self::Mms300mFa => "MMS-300M Forced Aligner (INT8 · 356 MB)",
             Self::WhisperBase => "Whisper-Base DTW (INT8 · 78 MB)",
+            Self::WhisperSmall => "Whisper-Small DTW (INT8 · 250 MB)",
         }
     }
 
@@ -78,7 +93,8 @@ impl AlignModelId {
             Self::Wav2Vec2LargeLv60 => "wav2vec2-large-960h-lv60-self-q8.onnx",
             Self::Wav2Vec2BaseFp32 => "wav2vec2-base-960h-fp32.onnx",
             Self::Mms300mFa => "mms-300m-1130-forced-aligner-q8.onnx",
-            Self::WhisperBase => crate::whisper_align::WHISPER_ENCODER_FILENAME,
+            Self::WhisperBase => crate::whisper_align::WhisperVariant::Base.encoder_filename(),
+            Self::WhisperSmall => crate::whisper_align::WhisperVariant::Small.encoder_filename(),
         }
     }
 
@@ -96,7 +112,8 @@ impl AlignModelId {
             Self::Mms300mFa => {
                 "https://huggingface.co/romara-labs/mms-300m-1130-forced-aligner-ONNX/resolve/main/model.q8.onnx"
             }
-            Self::WhisperBase => crate::whisper_align::WHISPER_ENCODER_URL,
+            Self::WhisperBase => crate::whisper_align::WhisperVariant::Base.encoder_url(),
+            Self::WhisperSmall => crate::whisper_align::WhisperVariant::Small.encoder_url(),
         }
     }
 
@@ -104,7 +121,7 @@ impl AlignModelId {
         match self {
             Self::Wav2Vec2Base | Self::Wav2Vec2LargeLv60 | Self::Wav2Vec2BaseFp32 => 32,
             Self::Mms300mFa => 31,
-            Self::WhisperBase => 51865,
+            Self::WhisperBase | Self::WhisperSmall => 51865,
         }
     }
 
@@ -112,21 +129,22 @@ impl AlignModelId {
         match self {
             Self::Wav2Vec2Base => 10_000_000,
             Self::Wav2Vec2LargeLv60 | Self::Wav2Vec2BaseFp32 | Self::Mms300mFa => 100_000_000,
-            Self::WhisperBase => crate::whisper_align::WHISPER_ENCODER_MIN_BYTES,
+            Self::WhisperBase => crate::whisper_align::WhisperVariant::Base.encoder_min_bytes(),
+            Self::WhisperSmall => crate::whisper_align::WhisperVariant::Small.encoder_min_bytes(),
         }
     }
 
     fn space_id(self) -> Option<usize> {
         match self {
             Self::Wav2Vec2Base | Self::Wav2Vec2LargeLv60 | Self::Wav2Vec2BaseFp32 => Some(4), // '|'
-            Self::Mms300mFa | Self::WhisperBase => None,
+            Self::Mms300mFa | Self::WhisperBase | Self::WhisperSmall => None,
         }
     }
 
     fn char_to_id(self, ch: char) -> Option<usize> {
         let folded = fold_latin(ch);
         match self {
-            Self::WhisperBase => None,
+            Self::WhisperBase | Self::WhisperSmall => None,
             Self::Wav2Vec2Base | Self::Wav2Vec2LargeLv60 | Self::Wav2Vec2BaseFp32 => match folded {
                 'E' => Some(5),
                 'T' => Some(6),
@@ -192,7 +210,7 @@ impl AlignModelId {
 
     fn id_to_char(self, id: usize) -> Option<char> {
         match self {
-            Self::WhisperBase => None,
+            Self::WhisperBase | Self::WhisperSmall => None,
             Self::Wav2Vec2Base | Self::Wav2Vec2LargeLv60 | Self::Wav2Vec2BaseFp32 => match id {
                 4 => Some(' '),
                 5 => Some('e'),
@@ -351,7 +369,7 @@ pub struct AlignEngine {
     http: reqwest::Client,
     sessions: Arc<Mutex<HashMap<AlignModelId, Session>>>,
     vocal_sep_session: Arc<Mutex<Option<Session>>>,
-    whisper_state: Arc<Mutex<Option<crate::whisper_align::WhisperState>>>,
+    whisper_states: Arc<Mutex<HashMap<AlignModelId, crate::whisper_align::WhisperState>>>,
     /// Small LRU cache of `(audio_uri, isolated_16k_vocals)` so switching CTC
     /// models or re-running debug sync on the same track skips re-separation.
     vocal_pcm_cache: VocalPcmCache,
@@ -368,7 +386,7 @@ impl AlignEngine {
             http,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             vocal_sep_session: Arc::new(Mutex::new(None)),
-            whisper_state: Arc::new(Mutex::new(None)),
+            whisper_states: Arc::new(Mutex::new(HashMap::new())),
             vocal_pcm_cache: Arc::new(Mutex::new(Vec::new())),
             line_cache: Arc::new(Mutex::new(HashMap::new())),
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -600,16 +618,19 @@ impl AlignEngine {
         Ok(path)
     }
 
-    /// Download all 4 Whisper-Base timestamped ONNX & tokenizer assets if missing.
+    /// Download all 4 Whisper timestamped ONNX & tokenizer assets if missing.
     pub async fn ensure_whisper_models(
         &self,
         app: &AppHandle,
+        model_id: AlignModelId,
     ) -> Result<crate::whisper_align::WhisperAssetPaths> {
-        let id = AlignModelId::WhisperBase;
+        let variant = model_id
+            .whisper_variant()
+            .ok_or_else(|| HushError::Other("Not a Whisper alignment model.".into()))?;
         let vocab = self
             .download_asset_if_missing(
                 app,
-                id,
+                model_id,
                 crate::whisper_align::WHISPER_VOCAB_FILENAME,
                 crate::whisper_align::WHISPER_VOCAB_URL,
                 100_000,
@@ -618,7 +639,7 @@ impl AlignEngine {
         let merges = self
             .download_asset_if_missing(
                 app,
-                id,
+                model_id,
                 crate::whisper_align::WHISPER_MERGES_FILENAME,
                 crate::whisper_align::WHISPER_MERGES_URL,
                 100_000,
@@ -627,32 +648,33 @@ impl AlignEngine {
         let encoder = self
             .download_asset_if_missing(
                 app,
-                id,
-                crate::whisper_align::WHISPER_ENCODER_FILENAME,
-                crate::whisper_align::WHISPER_ENCODER_URL,
-                crate::whisper_align::WHISPER_ENCODER_MIN_BYTES,
+                model_id,
+                variant.encoder_filename(),
+                variant.encoder_url(),
+                variant.encoder_min_bytes(),
             )
             .await?;
         let decoder = self
             .download_asset_if_missing(
                 app,
-                id,
-                crate::whisper_align::WHISPER_DECODER_FILENAME,
-                crate::whisper_align::WHISPER_DECODER_URL,
-                crate::whisper_align::WHISPER_DECODER_MIN_BYTES,
+                model_id,
+                variant.decoder_filename(),
+                variant.decoder_url(),
+                variant.decoder_min_bytes(),
             )
             .await?;
 
         let _ = app.emit(
             "align://model-progress",
             AlignModelProgress {
-                model_id: id,
+                model_id,
                 downloaded: 1,
                 total: Some(1),
                 stage: "ready".to_string(),
             },
         );
         Ok(crate::whisper_align::WhisperAssetPaths {
+            variant,
             encoder,
             decoder,
             vocab,
@@ -863,11 +885,12 @@ impl AlignEngine {
         paths: &crate::whisper_align::WhisperAssetPaths,
         f: impl FnOnce(&mut crate::whisper_align::WhisperState) -> Result<T>,
     ) -> Result<T> {
+        let key = paths.variant.model_id();
         let mut guard = self
-            .whisper_state
+            .whisper_states
             .lock()
             .map_err(|_| HushError::Other("Whisper session lock poisoned.".into()))?;
-        if guard.is_none() {
+        if let std::collections::hash_map::Entry::Vacant(entry) = guard.entry(key) {
             let env = shared_ort_env()?;
             let threads = std::thread::available_parallelism()
                 .map(|n| n.get().clamp(2, 6))
@@ -890,14 +913,15 @@ impl AlignEngine {
                 .map_err(|e| HushError::Other(format!("Failed to load Whisper decoder: {e}")))?;
             let tokenizer =
                 crate::whisper_align::WhisperTokenizer::load(&paths.vocab, &paths.merges)?;
-            *guard = Some(crate::whisper_align::WhisperState {
+            entry.insert(crate::whisper_align::WhisperState {
+                variant: paths.variant,
                 encoder,
                 decoder,
                 tokenizer,
             });
         }
         let state = guard
-            .as_mut()
+            .get_mut(&key)
             .ok_or_else(|| HushError::Other("Whisper state unavailable.".into()))?;
         f(state)
     }
@@ -925,7 +949,7 @@ impl AlignEngine {
 
         // Only apply the aggressive 120-4200 Hz bandpass when NOT using ML vocal separation;
         // Kim_Vocal_2 already isolates vocals cleanly without muffling upper vocal harmonics.
-        let use_bandpass = vocal_sep_path.is_none() && model_id != AlignModelId::WhisperBase;
+        let use_bandpass = vocal_sep_path.is_none() && !model_id.is_whisper();
         let pcm =
             self.prepare_pcm_blocking(app, model_id, audio_uri, vocal_sep_path, use_bandpass)?;
 
@@ -941,12 +965,30 @@ impl AlignEngine {
             );
         }
 
-        if model_id == AlignModelId::WhisperBase {
+        if model_id.is_whisper() {
             let wp = whisper_paths
                 .ok_or_else(|| HushError::Other("Whisper model paths missing.".into()))?;
             let cancel = &self.cancel_flag;
             return self.with_whisper_state(wp, |ws| {
-                crate::whisper_align::whisper_align_lines(ws, &pcm, &non_empty, cancel)
+                crate::whisper_align::whisper_align_lines(
+                    ws,
+                    &pcm,
+                    &non_empty,
+                    cancel,
+                    |done, total| {
+                        if let Some(app_handle) = app {
+                            let _ = app_handle.emit(
+                                "align://model-progress",
+                                AlignModelProgress {
+                                    model_id,
+                                    downloaded: done as u64,
+                                    total: Some(total as u64),
+                                    stage: "aligning".to_string(),
+                                },
+                            );
+                        }
+                    },
+                )
             });
         }
 
@@ -992,7 +1034,7 @@ impl AlignEngine {
             );
         }
 
-        if model_id == AlignModelId::WhisperBase {
+        if model_id.is_whisper() {
             let wp = whisper_paths
                 .ok_or_else(|| HushError::Other("Whisper model paths missing.".into()))?;
             let cancel = &self.cancel_flag;
@@ -1005,6 +1047,19 @@ impl AlignEngine {
                     vocal_filter,
                     vocal_separation,
                     cancel,
+                    |done, total| {
+                        if let Some(app_handle) = app {
+                            let _ = app_handle.emit(
+                                "align://model-progress",
+                                AlignModelProgress {
+                                    model_id,
+                                    downloaded: done as u64,
+                                    total: Some(total as u64),
+                                    stage: "aligning".to_string(),
+                                },
+                            );
+                        }
+                    },
                 )
             });
         }

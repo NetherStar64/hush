@@ -372,7 +372,17 @@ export function LyricsSourceMenu({
                     onClick={() => setAlignModelId("whisper-base")}
                     title="Whisper-Base Cross-Attention DTW INT8 (78 MB · music & multilingual)"
                   >
-                    Whisper · 78 MB
+                    Whisper Base · 78 MB
+                  </button>
+                  <button
+                    type="button"
+                    className={`${styles.sourceModelPill} ${
+                      alignModelId === "whisper-small" ? styles.sourceModelPillActive : ""
+                    }`}
+                    onClick={() => setAlignModelId("whisper-small")}
+                    title="Whisper-Small Cross-Attention DTW INT8 (250 MB · higher accuracy)"
+                  >
+                    Whisper Small · 250 MB
                   </button>
                 </div>
               </>

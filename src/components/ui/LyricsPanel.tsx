@@ -309,7 +309,13 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
             pct != null ? `Separating vocals… ${pct}%` : "Separating vocals…",
             pct,
           );
-        } else if (progress.stage === "ready" || progress.stage === "aligning") {
+        } else if (progress.stage === "aligning") {
+          setAligning(
+            trackId,
+            pct != null ? `Aligning lyrics… ${pct}%` : "Aligning lyrics…",
+            pct,
+          );
+        } else if (progress.stage === "ready") {
           setAligning(trackId, "Aligning lyrics…", null);
         }
       })
@@ -329,21 +335,22 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
         );
       }
       const granularity = alignSyncMode === "words" ? "words" : "syllables";
-      const seedLines: LyricLine[] =
-        alignModelId === "whisper-base"
-          ? plainLines.map((text) => ({ startMs: 0, text }))
-          : await api.autoAlignLyricsLines(
-              trackId,
-              plainLines,
-              alignModelId,
-              alignVocalSeparation,
-            );
+      const isWhisper =
+        alignModelId === "whisper-base" || alignModelId === "whisper-small";
+      const seedLines: LyricLine[] = isWhisper
+        ? plainLines.map((text) => ({ startMs: 0, text }))
+        : await api.autoAlignLyricsLines(
+            trackId,
+            plainLines,
+            alignModelId,
+            alignVocalSeparation,
+          );
       if (cancelled || !seedLines.length) return [];
       const res = await api.autoAlignLyricsSyllablesDebug(trackId, seedLines, {
         modelId: alignModelId,
         granularity,
         vocalSeparation: alignVocalSeparation,
-        vocalFilter: !alignVocalSeparation && alignModelId !== "whisper-base",
+        vocalFilter: !alignVocalSeparation && !isWhisper,
       });
       return res.alignedLines;
     };
