@@ -21,6 +21,7 @@ import type {
   OfflineTrack,
   LrcLine,
   LrcMeta,
+  LyricLine,
   Lyrics,
   LyricsMeta,
   LyricsProvider,
@@ -106,6 +107,10 @@ export const api = {
     invoke<ImportedLyrics>("import_lyrics_file", { path }),
   importTtmlLyrics: (trackId: string, path: string) =>
     invoke<Lyrics>("import_ttml_lyrics", { trackId, path }),
+  saveLocalTtmlLyrics: (trackId: string, lines: LyricLine[], meta: LrcMeta) =>
+    invoke<Lyrics>("save_local_ttml_lyrics", { trackId, lines, meta }),
+  exportTtmlFile: (trackId: string, path: string) =>
+    invoke<void>("export_ttml_file", { trackId, path }),
   playerPositionNow: () => invoke<number>("player_position_now"),
   getGenres: () => invoke<Genre[]>("get_genres"),
   getSongsByGenre: (genre: string, size = 200, offset = 0) =>

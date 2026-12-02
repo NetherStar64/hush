@@ -669,3 +669,272 @@
     display: none;
   }
 }
+
+/* ---------- Visual Word / TTML Timing Studio ---------- */
+.modeSwitchRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.wordStudio {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 14px;
+  padding-bottom: 48px;
+}
+
+.wordStudioBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.wordInspector {
+  position: sticky;
+  top: 76px;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+  background: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-specular);
+}
+
+.wordInspectorGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wordInspectorLabel {
+  font-size: 10px;
+  font-weight: 680;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.wordTextInput {
+  height: 30px;
+  min-width: 140px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 560;
+}
+
+.wordTimeStepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.wordTimeInput {
+  width: 78px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.nudgeBtn {
+  height: 30px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  transition: background var(--t), color var(--t);
+}
+
+.nudgeBtn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.wordInspectorActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.wordLinesList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wordLineCard {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  transition: border-color var(--t), background var(--t);
+}
+
+.wordLineCardActive {
+  border-color: var(--accent-dim);
+  background: color-mix(in srgb, var(--accent-ghost) 60%, var(--surface));
+}
+
+.wordLineHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.wordLineIndex {
+  min-width: 22px;
+  font-size: 11px;
+  font-weight: 680;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.wordLineTimeBtn {
+  padding: 3px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  transition: background var(--t), color var(--t);
+}
+
+.wordLineTimeBtn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.wordTimeline {
+  position: relative;
+  height: 26px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.wordBarBlock {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 560;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.wordBarBlock:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: var(--text);
+}
+
+.wordBarBlockSelected {
+  background: var(--accent-ghost);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.wordBarBlockPlaying {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.wordTimelineCursor {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #fff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+}
+
+.wordChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wordChip {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 5px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  transition: border-color 120ms ease, background 120ms ease, transform 120ms ease;
+}
+
+.wordChip:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.wordChipSelected {
+  border-color: var(--accent);
+  background: var(--accent-ghost);
+}
+
+.wordChipPlaying {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  transform: translateY(-1px);
+}
+
+.wordChipJoined {
+  border-style: dashed;
+}
+
+.wordChipText {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.wordChipMs {
+  font-size: 10px;
+  opacity: 0.65;
+  font-variant-numeric: tabular-nums;
+}

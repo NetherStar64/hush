@@ -406,6 +406,40 @@ pub async fn import_ttml_lyrics(
 }
 
 #[tauri::command]
+pub async fn save_local_ttml_lyrics(
+    state: State<'_, AppState>,
+    track_id: String,
+    lines: Vec<crate::server::types::LyricLine>,
+    meta: crate::lyrics::LrcMeta,
+) -> Result<Lyrics> {
+    let lyrics = state.lyrics.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<Lyrics> {
+        let xml = crate::ttml::serialize(&lines, meta.title.as_deref(), meta.artist.as_deref());
+        lyrics.save_ttml(&track_id, &xml)
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn export_ttml_file(
+    state: State<'_, AppState>,
+    track_id: String,
+    path: String,
+) -> Result<()> {
+    let lyrics = state.lyrics.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        let xml = lyrics
+            .get_ttml_raw(&track_id)
+            .ok_or_else(|| HushError::Other("No local TTML lyrics saved for this track.".into()))?;
+        std::fs::write(&path, xml)?;
+        Ok(())
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))?
+}
+
+#[tauri::command]
 pub async fn player_position_now(state: State<'_, AppState>) -> Result<f64> {
     let player = state.player.clone();
     tauri::async_runtime::spawn_blocking(move || player.position_now())

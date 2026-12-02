@@ -17,6 +17,12 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
+import {
+  type EditableWordLine,
+  lyricLinesToWordLines,
+  WordTimingEditor,
+  wordLinesToLyricLines,
+} from "../components/lyrics/WordTimingEditor";
 import { ConfirmDialog } from "../components/ui/Dialog";
 import { WaveformSeek } from "../components/ui/WaveformSeek";
 import { formatTime } from "../lib/format";
@@ -141,6 +147,8 @@ export function LyricsEditorView() {
 
   const [song, setSong] = useState<Song | null>(null);
   const [lines, setLines] = useState<EditableLine[]>([]);
+  const [wordLines, setWordLines] = useState<EditableWordLine[]>([]);
+  const [editorMode, setEditorMode] = useState<"lines" | "words">("lines");
   const [baseMeta, setBaseMeta] = useState<LrcMeta | null>(null);
   const [source, setSource] = useState<LyricsSource>("none");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -198,6 +206,18 @@ export function LyricsEditorView() {
         setLines(toEditable(local.lines));
         setBaseMeta(local.meta);
         setSource("local");
+        const hasWordTimings = Boolean(
+          local.synced?.some((l) => l.syllables && l.syllables.length > 0),
+        );
+        if (local.synced?.length) {
+          setWordLines(
+            lyricLinesToWordLines(local.synced, local.meta.durationMs),
+          );
+          setEditorMode(hasWordTimings ? "words" : "lines");
+        } else {
+          setWordLines([]);
+          setEditorMode("lines");
+        }
       } else {
         let serverLyrics = null;
         try {
@@ -213,6 +233,21 @@ export function LyricsEditorView() {
         const hasContent =
           Boolean(serverLyrics?.synced?.length) || Boolean(serverLyrics?.plain);
         setLines(toEditable(lyricsToLrcLines(serverLyrics)));
+        const hasWordTimings = Boolean(
+          serverLyrics?.synced?.some((l) => l.syllables && l.syllables.length > 0),
+        );
+        if (serverLyrics?.synced?.length) {
+          setWordLines(
+            lyricLinesToWordLines(
+              serverLyrics.synced,
+              songResult?.duration ? Math.round(songResult.duration * 1000) : null,
+            ),
+          );
+          setEditorMode(hasWordTimings ? "words" : "lines");
+        } else {
+          setWordLines([]);
+          setEditorMode("lines");
+        }
         setBaseMeta({
           title: serverLyrics?.title ?? songResult?.title ?? null,
           artist: serverLyrics?.artist ?? songResult?.artist ?? null,
@@ -455,15 +490,48 @@ export function LyricsEditorView() {
     setDirty(true);
   }, [pushUndo]);
 
-  const saveLyrics = useCallback(async (): Promise<boolean> => {
-    setSaving(true);
-    try {
-      const ordered = orderLrcLines(
-        linesRef.current.map((line) => ({
+  const convertLinesToWords = useCallback(() => {
+    const ordered = orderLrcLines(
+      linesRef.current
+        .filter((l) => l.text.trim().length > 0)
+        .map((line) => ({
           startMs: line.startMs,
           text: line.text,
         })),
-      );
+    );
+    let cursor = 0;
+    const syncedLines = ordered.map((l) => {
+      const startMs = l.startMs ?? cursor;
+      cursor = startMs + 3000;
+      return { startMs, text: l.text };
+    });
+    const converted = lyricLinesToWordLines(
+      syncedLines,
+      duration > 0 ? Math.round(duration * 1000) : baseMeta?.durationMs ?? null,
+    );
+    setWordLines(converted);
+    setEditorMode("words");
+    setDirty(true);
+    toast(`Split ${converted.length} lines into editable words.`);
+  }, [baseMeta?.durationMs, duration, toast]);
+
+  const handleWordLinesChange = useCallback((next: EditableWordLine[]) => {
+    setWordLines(next);
+    setDirty(true);
+  }, []);
+
+  const getExactPositionMs = useCallback(async () => {
+    try {
+      const sec = await api.playerPositionNow();
+      return sec * 1000;
+    } catch {
+      return usePlayer.getState().position * 1000;
+    }
+  }, []);
+
+  const saveLyrics = useCallback(async (): Promise<boolean> => {
+    setSaving(true);
+    try {
       const meta: LrcMeta = {
         title: song?.title ?? baseMeta?.title ?? null,
         artist: song?.artist ?? baseMeta?.artist ?? null,
@@ -473,6 +541,29 @@ export function LyricsEditorView() {
             ? Math.round(duration * 1000)
             : baseMeta?.durationMs ?? null,
       };
+      if (editorMode === "words" && wordLines.length > 0) {
+        const lyricLines = wordLinesToLyricLines(wordLines);
+        const saved = await api.saveLocalTtmlLyrics(trackId, lyricLines, meta);
+        setLines(toEditable(lyricsToLrcLines(saved)));
+        if (saved.synced?.length) {
+          setWordLines(lyricLinesToWordLines(saved.synced, meta.durationMs));
+        }
+        setBaseMeta(meta);
+        setSource("local");
+        setDirty(false);
+        setSelectedId(null);
+        setUndoCount(0);
+        undoStack.current = [];
+        notifyLyricsChanged(trackId);
+        toast("Word-synced TTML lyrics saved.");
+        return true;
+      }
+      const ordered = orderLrcLines(
+        linesRef.current.map((line) => ({
+          startMs: line.startMs,
+          text: line.text,
+        })),
+      );
       const saved = await api.saveLocalLyrics(trackId, ordered, meta);
       setLines(toEditable(saved.lines));
       setBaseMeta(saved.meta);
@@ -490,7 +581,7 @@ export function LyricsEditorView() {
     } finally {
       setSaving(false);
     }
-  }, [trackId, song, baseMeta, duration, toast]);
+  }, [trackId, song, baseMeta, duration, toast, editorMode, wordLines]);
 
   const handleImport = useCallback(async () => {
     try {
@@ -507,6 +598,15 @@ export function LyricsEditorView() {
       if (/\.(ttml|xml)$/i.test(path)) {
         const imported = await api.importTtmlLyrics(trackId, path);
         setLines(toEditable(lyricsToLrcLines(imported)));
+        if (imported.synced?.length) {
+          setWordLines(
+            lyricLinesToWordLines(
+              imported.synced,
+              duration > 0 ? Math.round(duration * 1000) : null,
+            ),
+          );
+          setEditorMode("words");
+        }
         setSource("local");
         setDirty(false);
         setSelectedId(null);
@@ -548,6 +648,17 @@ export function LyricsEditorView() {
           song?.title ||
           "lyrics",
       );
+      if (editorMode === "words" && wordLines.length > 0) {
+        const path = await save({
+          defaultPath: `${baseName}.ttml`,
+          filters: [{ name: "TTML lyrics", extensions: ["ttml"] }],
+        });
+        if (!path) return;
+        const target = path.toLowerCase().endsWith(".ttml") ? path : `${path}.ttml`;
+        await api.exportTtmlFile(trackId, target);
+        toast("Exported .ttml file.");
+        return;
+      }
       const path = await save({
         defaultPath: `${baseName}.lrc`,
         filters: [{ name: "LRC lyrics", extensions: ["lrc"] }],
@@ -559,7 +670,7 @@ export function LyricsEditorView() {
     } catch (err) {
       usePlayer.getState().reportError(String(err));
     }
-  }, [dirty, source, saveLyrics, song, trackId, toast]);
+  }, [dirty, source, saveLyrics, song, trackId, toast, editorMode, wordLines.length]);
 
   const handleDelete = useCallback(async () => {
     try {
@@ -709,6 +820,41 @@ export function LyricsEditorView() {
         </span>
       </div>
 
+      <div className={styles.modeSwitchRow}>
+        <div className={ui.segmented} role="tablist" aria-label="Lyrics editor mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={editorMode === "lines"}
+            className={`${ui.segment} ${editorMode === "lines" ? ui.segmentActive : ""}`}
+            onClick={() => setEditorMode("lines")}
+          >
+            Lines (LRC)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={editorMode === "words"}
+            className={`${ui.segment} ${editorMode === "words" ? ui.segmentActive : ""}`}
+            onClick={() => {
+              if (!wordLines.length && lines.length > 0) {
+                convertLinesToWords();
+              } else {
+                setEditorMode("words");
+              }
+            }}
+          >
+            Words &amp; Syllables (TTML)
+          </button>
+        </div>
+        <span className={styles.rowMeta}>
+          {editorMode === "words"
+            ? `${wordLines.length} lines · saves as .ttml`
+            : `${lines.length} lines · saves as .lrc`}
+        </span>
+      </div>
+
+      {editorMode === "lines" ? (
       <div className={styles.toolbar}>
         <div className={styles.toolGroup}>
           <button
@@ -794,6 +940,7 @@ export function LyricsEditorView() {
           <kbd>T</kbd>
         </button>
       </div>
+      ) : null}
 
       {error ? (
         <div className={`${styles.banner} ${styles.bannerError}`}>
@@ -848,17 +995,31 @@ export function LyricsEditorView() {
         </div>
       ) : null}
 
-      {lines.length ? (
-        <div className={styles.linesHead}>
-          <span />
-          <span>Time</span>
-          <span>Line</span>
-          <span />
-          <span />
-        </div>
-      ) : null}
+      {editorMode === "words" ? (
+        <WordTimingEditor
+          wordLines={wordLines}
+          positionMs={position * 1000}
+          isCurrent={isCurrent}
+          onChange={handleWordLinesChange}
+          onSeek={(sec) => {
+            if (isCurrent) seek(sec);
+          }}
+          onConvertFromLines={convertLinesToWords}
+          getExactPositionMs={getExactPositionMs}
+        />
+      ) : (
+        <>
+          {lines.length ? (
+            <div className={styles.linesHead}>
+              <span />
+              <span>Time</span>
+              <span>Line</span>
+              <span />
+              <span />
+            </div>
+          ) : null}
 
-      <div className={styles.lines}>
+          <div className={styles.lines}>
         {lines.map((line, index) => {
           const isSelected = line.id === selectedId;
           const near =
@@ -957,6 +1118,8 @@ export function LyricsEditorView() {
           </span>
         </div>
       ) : null}
+        </>
+      )}
 
       <ConfirmDialog
         open={deleteOpen}

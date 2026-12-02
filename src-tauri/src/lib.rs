@@ -267,6 +267,8 @@ pub fn run() {
             commands::export_lyrics_file,
             commands::import_lyrics_file,
             commands::import_ttml_lyrics,
+            commands::save_local_ttml_lyrics,
+            commands::export_ttml_file,
             commands::player_position_now,
             commands::list_audio_devices,
             commands::get_genres,
