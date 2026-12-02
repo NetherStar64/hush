@@ -1324,17 +1324,35 @@ export function LyricsEditorView() {
           }
         }}
         onApply={(alignedLines) => {
-          const durMs = duration > 0 ? Math.round(duration * 1000) : null;
-          setWordLines(lyricLinesToWordLines(alignedLines, durMs));
-          setEditorMode("words");
+          const hasSyllables = alignedLines.some(
+            (l) => l.syllables && l.syllables.length > 0,
+          );
+          setLines(
+            alignedLines.map((l, idx) => ({
+              id: `ml-${idx}-${l.startMs}`,
+              startMs: l.startMs,
+              text: l.text,
+            })),
+          );
+          if (hasSyllables) {
+            const durMs = duration > 0 ? Math.round(duration * 1000) : null;
+            setWordLines(lyricLinesToWordLines(alignedLines, durMs));
+            setEditorMode("words");
+          } else {
+            setEditorMode("lines");
+          }
           setDirty(true);
           setResolvedLyrics({
             trackId,
             source,
-            syncKind: "word",
+            syncKind: hasSyllables ? "word" : "line",
             mlSynced: true,
           });
-          toast(`Applied ML syllable timings to ${alignedLines.length} lines.`);
+          toast(
+            hasSyllables
+              ? `Applied ML syllable timings to ${alignedLines.length} lines.`
+              : `Applied ML line timings to ${alignedLines.length} lines.`,
+          );
         }}
       />
       <ConfirmDialog

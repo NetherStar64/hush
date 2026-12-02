@@ -632,7 +632,9 @@ fn run_decoder_cross_attention(
 
         head_count += 1;
         for (i, avg_row) in avg_weights.iter_mut().enumerate().take(num_tok) {
-            let row_idx = PROMPT_PREFIX.len() + i;
+            // In Whisper's causal decoder, position `PROMPT_PREFIX.len() + i - 1`
+            // is the step that predicts `text_tokens[i]` and holds its cross-attention.
+            let row_idx = PROMPT_PREFIX.len() + i - 1;
             let base = ((head * s_len) + row_idx) * t_len;
             let slice = &data[base + f_lo..base + f_hi];
 
@@ -834,7 +836,7 @@ fn whisper_align_words_core(
 
             // Build per-word aligned debug entries directly from Whisper's DTW path.
             let mut aligned_words = Vec::with_capacity(word_spans.len());
-            let mut prev_w_ms = chunk_origin_ms + ((raw_f0 as f64) * FRAME_MS).round() as u64;
+            let mut prev_w_end = chunk_origin_ms + ((raw_f0 as f64) * FRAME_MS).round() as u64;
             let mut line_f0 = usize::MAX;
             let mut line_f1 = 0usize;
 
@@ -848,9 +850,9 @@ fn whisper_align_words_core(
                     let conf = (*ts..*te).map(|k| probs[k]).sum::<f32>() / ((*te - *ts) as f32);
                     let ws = chunk_origin_ms + ((wf0 as f64) * FRAME_MS).round() as u64;
                     let we = chunk_origin_ms + (((wf1 + 1) as f64) * FRAME_MS).round() as u64;
-                    let cs = ws.max(prev_w_ms);
+                    let cs = ws.max(prev_w_end);
                     let ce = we.max(cs + 30);
-                    prev_w_ms = cs;
+                    prev_w_end = ce;
                     aligned_words.push(AlignedSyllableDebug {
                         text: w_text.clone(),
                         start_ms: cs,
@@ -859,10 +861,13 @@ fn whisper_align_words_core(
                         regularized: false,
                     });
                 } else {
+                    let cs = prev_w_end;
+                    let ce = cs + 40;
+                    prev_w_end = ce;
                     aligned_words.push(AlignedSyllableDebug {
                         text: w_text.clone(),
-                        start_ms: prev_w_ms,
-                        end_ms: prev_w_ms + 40,
+                        start_ms: cs,
+                        end_ms: ce,
                         confidence: 0.0,
                         regularized: true,
                     });
@@ -925,23 +930,44 @@ fn whisper_align_words_core(
         }
     }
 
-    // Fill any unaligned trailing lines proportionally up to track end.
-    let mut out = Vec::with_capacity(lines.len());
-    let mut prev_ms = 0u64;
+    // Fill any unaligned trailing lines proportionally up to track end and prevent
+    // consecutive lines from overlapping.
+    let mut out: Vec<WhisperAlignedLine> = Vec::with_capacity(lines.len());
+    let mut prev_end_ms = 0u64;
     for (i, text) in lines.iter().enumerate() {
         if let Some(mut item) = results[i].take() {
-            let cs = item.start_ms.max(prev_ms);
+            // If this line starts slightly before the previous line ended, trim the
+            // previous line's end_ms cleanly instead of allowing overlapping lines.
+            if let Some(prev) = out.last_mut() {
+                if item.start_ms < prev.end_ms && item.start_ms > prev.start_ms + 150 {
+                    prev.end_ms = item.start_ms;
+                    if let Some(last_w) = prev.words.last_mut() {
+                        if last_w.end_ms > prev.end_ms {
+                            last_w.end_ms = prev.end_ms.max(last_w.start_ms + 25);
+                        }
+                    }
+                    prev_end_ms = prev.end_ms;
+                }
+            }
+            let cs = item.start_ms.max(prev_end_ms);
             let ce = item.end_ms.max(cs + 150).min(total_ms.max(cs + 150));
+            if cs > item.start_ms {
+                let shift = cs - item.start_ms;
+                for w in &mut item.words {
+                    w.start_ms = w.start_ms.saturating_add(shift).min(ce);
+                    w.end_ms = w.end_ms.saturating_add(shift).max(w.start_ms + 25).min(ce);
+                }
+            }
             item.start_ms = cs;
             item.end_ms = ce;
-            prev_ms = cs;
+            prev_end_ms = ce;
             out.push(item);
         } else {
             let rem = (lines.len() - i) as u64;
-            let step = total_ms.saturating_sub(prev_ms) / rem.max(1);
-            let cs = prev_ms;
+            let step = total_ms.saturating_sub(prev_end_ms) / rem.max(1);
+            let cs = prev_end_ms;
             let ce = (cs + step).min(total_ms).max(cs + 200);
-            prev_ms = cs;
+            prev_end_ms = ce;
             let words = split_line_into_units(text, AlignGranularity::Words);
             let word_debugs = distribute_units_proportionally(&words, cs, ce, 0.0, true);
             out.push(WhisperAlignedLine {

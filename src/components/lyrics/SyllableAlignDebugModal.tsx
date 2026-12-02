@@ -10,6 +10,7 @@ import type {
   LyricLine,
   SyllableAlignDebugResult,
 } from "../../lib/types";
+import { usePlayer } from "../../store/player";
 import styles from "../../styles/lyrics.module.css";
 import ui from "../../styles/ui.module.css";
 import { Modal } from "../ui/Modal";
@@ -112,10 +113,12 @@ function hasLineIssue(
 function SongQualityGraph({
   result,
   activeLineIndex,
+  playheadMs,
   onSelectLine,
 }: {
   result: SyllableAlignDebugResult;
   activeLineIndex: number | null;
+  playheadMs: number | null;
   onSelectLine: (lineIndex: number) => void;
 }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
@@ -205,6 +208,14 @@ function SongQualityGraph({
             />
           );
         })}
+
+        {playheadMs != null && playheadMs >= 0 && playheadMs <= durationMs ? (
+          <div
+            className={styles.debugPlayhead}
+            style={{ left: `${(playheadMs / durationMs) * 100}%` }}
+            aria-hidden="true"
+          />
+        ) : null}
       </div>
 
       <div className={styles.debugGraphAxis}>
@@ -239,7 +250,32 @@ export function SyllableAlignDebugModal({
   const [result, setResult] = useState<SyllableAlignDebugResult | null>(null);
   const [filter, setFilter] = useState<DebugFilter>("all");
   const [highlightedLine, setHighlightedLine] = useState<number | null>(null);
+  const [playheadMs, setPlayheadMs] = useState<number | null>(null);
   const cardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const playerTrackId = usePlayer((s) => s.track?.id ?? null);
+  const playerStatus = usePlayer((s) => s.status);
+  const playerPosition = usePlayer((s) => s.position);
+
+  // Smooth 60fps playhead tracking while the debug modal is open.
+  useEffect(() => {
+    if (!open || playerTrackId !== trackId) {
+      setPlayheadMs(null);
+      return;
+    }
+    const anchorPosMs = playerPosition * 1000;
+    const anchorNow = performance.now();
+    setPlayheadMs(anchorPosMs);
+    if (playerStatus !== "playing") return;
+
+    let raf = 0;
+    const tick = () => {
+      const elapsed = performance.now() - anchorNow;
+      setPlayheadMs(anchorPosMs + elapsed);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [open, trackId, playerTrackId, playerStatus, playerPosition]);
 
   const summary = useMemo(() => {
     if (!result) return null;
@@ -614,6 +650,7 @@ export function SyllableAlignDebugModal({
             <SongQualityGraph
               result={result}
               activeLineIndex={highlightedLine}
+              playheadMs={playheadMs}
               onSelectLine={jumpToLine}
             />
 
@@ -625,6 +662,13 @@ export function SyllableAlignDebugModal({
                 const showGreedy =
                   line.greedyTranscript &&
                   !line.greedyTranscript.startsWith("(Whisper");
+                const isPlayingInWindow =
+                  playheadMs != null &&
+                  playheadMs >= line.windowStartMs &&
+                  playheadMs <= line.windowEndMs;
+                const linePlayheadPct = isPlayingInWindow
+                  ? ((playheadMs - line.windowStartMs) / span) * 100
+                  : null;
                 return (
                   <div
                     key={line.lineIndex}
@@ -633,7 +677,7 @@ export function SyllableAlignDebugModal({
                       else cardRefs.current.delete(line.lineIndex);
                     }}
                     className={`${styles.debugLineCard} ${
-                      highlightedLine === line.lineIndex
+                      highlightedLine === line.lineIndex || isPlayingInWindow
                         ? styles.debugLineCardActive
                         : ""
                     }`}
@@ -682,6 +726,13 @@ export function SyllableAlignDebugModal({
 
                     <div className={styles.debugTimeline}>
                       <VocalActivityCanvas line={line} onSeek={onSeek} />
+                      {linePlayheadPct != null ? (
+                        <div
+                          className={styles.debugPlayhead}
+                          style={{ left: `${linePlayheadPct}%` }}
+                          aria-hidden="true"
+                        />
+                      ) : null}
                       <div className={styles.debugSylTrack}>
                         {line.syllables.map((syl, sIdx) => {
                           const leftPct =

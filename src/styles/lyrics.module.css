@@ -2125,6 +2125,18 @@
   box-shadow: inset 0 2px 0 #fef08a;
 }
 
+.debugPlayhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #ffffff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+  z-index: 4;
+  transform: translateX(-1px);
+}
+
 .debugGraphAxis {
   display: flex;
   justify-content: space-between;
