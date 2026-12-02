@@ -14,7 +14,7 @@ interface VolumeControlProps {
 }
 
 const HIDE_DELAY_MS = 900;
-const WHEEL_STEP = 0.05;
+const WHEEL_STEP = 0.01;
 
 /**
  * Volume slider used by the player bar and the fullscreen view: scrolling over
@@ -76,9 +76,14 @@ export function VolumeControl({
       event.preventDefault();
       const direction = event.deltaY < 0 ? 1 : -1;
       const state = usePlayer.getState();
-      state.setVolume(
-        Math.min(1, Math.max(0, state.volume + direction * WHEEL_STEP)),
+      const next = Math.min(
+        1,
+        Math.max(
+          0,
+          Math.round((state.volume + direction * WHEEL_STEP) * 100) / 100,
+        ),
       );
+      state.setVolume(next);
     };
 
     element.addEventListener("wheel", onWheel, { passive: false });
