@@ -6,11 +6,13 @@ import {
   MessageCircle,
   Pause,
   Play,
+  Redo2,
   Repeat,
   RotateCcw,
   Scissors,
   Sparkles,
   Trash2,
+  Undo2,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -251,6 +253,58 @@ export function WordTimingEditor({
   const wordLinesRef = useRef(wordLines);
   wordLinesRef.current = wordLines;
 
+  // Undo / Redo history for Word & Syllable edits
+  const undoStackRef = useRef<EditableWordLine[][]>([]);
+  const redoStackRef = useRef<EditableWordLine[][]>([]);
+  const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
+  const textEditSnapshotTakenRef = useRef(false);
+
+  const cloneWordLines = useCallback(
+    (list: EditableWordLine[]): EditableWordLine[] =>
+      list.map((line) => ({
+        ...line,
+        syllables: line.syllables.map((s) => ({ ...s })),
+        background: line.background.map((s) => ({ ...s })),
+      })),
+    [],
+  );
+
+  const pushHistory = useCallback(() => {
+    undoStackRef.current.push(cloneWordLines(wordLinesRef.current));
+    if (undoStackRef.current.length > 100) undoStackRef.current.shift();
+    redoStackRef.current = [];
+    setHistoryCounts({ undo: undoStackRef.current.length, redo: 0 });
+  }, [cloneWordLines]);
+
+  const undo = useCallback(() => {
+    const prev = undoStackRef.current.pop();
+    if (!prev) return;
+    redoStackRef.current.push(cloneWordLines(wordLinesRef.current));
+    setHistoryCounts({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
+    });
+    onChange(prev);
+  }, [cloneWordLines, onChange]);
+
+  const redo = useCallback(() => {
+    const next = redoStackRef.current.pop();
+    if (!next) return;
+    undoStackRef.current.push(cloneWordLines(wordLinesRef.current));
+    setHistoryCounts({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
+    });
+    onChange(next);
+  }, [cloneWordLines, onChange]);
+
+  // Reset history when switching tracks
+  useEffect(() => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    setHistoryCounts({ undo: 0, redo: 0 });
+  }, [trackId]);
+
   // Reset playback rate to 1.0x when leaving the editor
   useEffect(() => {
     return () => {
@@ -356,6 +410,7 @@ export function WordTimingEditor({
     const trailingSpace = syl.text.endsWith(" ");
     const core = trailingSpace ? syl.text.slice(0, -1) : syl.text;
     if (core.length < 2) return;
+    pushHistory();
 
     const hyphenIdx = core.indexOf("-", 1);
     const splitAt =
@@ -390,13 +445,14 @@ export function WordTimingEditor({
         : { ...l, syllables: copy };
     });
     onChange(next);
-  }, [onChange]);
+  }, [onChange, pushHistory]);
 
   const mergeWithNext = useCallback(() => {
     const sel = selectedRef.current;
     const line = wordLinesRef.current[sel.lineIdx];
     const list = sel.lane === "bg" ? line?.background : line?.syllables;
     if (!line || !list || sel.wordIdx >= list.length - 1) return;
+    pushHistory();
     const a = list[sel.wordIdx];
     const b = list[sel.wordIdx + 1];
 
@@ -414,7 +470,7 @@ export function WordTimingEditor({
         : { ...l, syllables: copy };
     });
     onChange(next);
-  }, [onChange]);
+  }, [onChange, pushHistory]);
 
   const addBackgroundVocal = useCallback(() => {
     const sel = selectedRef.current;
@@ -424,6 +480,7 @@ export function WordTimingEditor({
       setSelected({ lineIdx: sel.lineIdx, lane: "bg", wordIdx: 0 });
       return;
     }
+    pushHistory();
     const bgStart = Math.round(
       line.startMs + (line.endMs - line.startMs) * 0.45,
     );
@@ -446,25 +503,27 @@ export function WordTimingEditor({
     );
     onChange(next);
     setSelected({ lineIdx: sel.lineIdx, lane: "bg", wordIdx: 0 });
-  }, [onChange]);
+  }, [onChange, pushHistory]);
 
   const removeBackgroundVocal = useCallback(() => {
     const sel = selectedRef.current;
+    pushHistory();
     const next = wordLinesRef.current.map((l, idx) =>
       idx === sel.lineIdx ? { ...l, background: [] } : l,
     );
     onChange(next);
     setSelected({ lineIdx: sel.lineIdx, lane: "lead", wordIdx: 0 });
-  }, [onChange]);
+  }, [onChange, pushHistory]);
 
   const toggleDuet = useCallback(
     (lineIdx: number) => {
+      pushHistory();
       const next = wordLinesRef.current.map((l, idx) =>
         idx === lineIdx ? { ...l, oppositeAligned: !l.oppositeAligned } : l,
       );
       onChange(next);
     },
-    [onChange],
+    [onChange, pushHistory],
   );
 
   const tapWord = useCallback(async () => {
@@ -474,6 +533,7 @@ export function WordTimingEditor({
     const list = sel.lane === "bg" ? line?.background : line?.syllables;
     if (!line || !list?.[sel.wordIdx]) return;
 
+    pushHistory();
     const nowMs = Math.max(0, Math.round(await getExactPositionMs()));
     const next = lines.map((l, idx) => {
       if (idx === sel.lineIdx) {
@@ -520,23 +580,37 @@ export function WordTimingEditor({
     ) {
       setSelected({ lineIdx: sel.lineIdx + 1, lane: "lead", wordIdx: 0 });
     }
-  }, [getExactPositionMs, onChange]);
+  }, [getExactPositionMs, onChange, pushHistory]);
 
   // Keyboard shortcuts:
+  // - Ctrl/Cmd+Z: Undo; Ctrl/Cmd+Shift+Z or Ctrl+Y: Redo
   // - Space: Play/Pause (or Tap word when Tap-sync is active)
   // - L: Toggle loop focused line
   // - Alt+Left/Right: Nudge selected word ±20ms
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
-      if (
+      const inInput = Boolean(
         target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
-      ) {
-        return;
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable),
+      );
+      if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+        const key = event.key.toLowerCase();
+        if (key === "z" && !inInput) {
+          event.preventDefault();
+          if (event.shiftKey) redo();
+          else undo();
+          return;
+        }
+        if (key === "y" && !inInput) {
+          event.preventDefault();
+          redo();
+          return;
+        }
       }
+      if (inInput) return;
       if (event.code === "Space") {
         event.preventDefault();
         if (tapSyncActive) void tapWord();
@@ -555,12 +629,14 @@ export function WordTimingEditor({
       if (!syl) return;
       if (event.key === "ArrowLeft" && event.altKey) {
         event.preventDefault();
+        pushHistory();
         updateSyllable(sel.lineIdx, sel.lane, sel.wordIdx, {
           startMs: Math.max(0, syl.startMs - 20),
           endMs: Math.max(30, syl.endMs - 20),
         });
       } else if (event.key === "ArrowRight" && event.altKey) {
         event.preventDefault();
+        pushHistory();
         updateSyllable(sel.lineIdx, sel.lane, sel.wordIdx, {
           startMs: syl.startMs + 20,
           endMs: syl.endMs + 20,
@@ -569,7 +645,7 @@ export function WordTimingEditor({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [tapSyncActive, tapWord, onPlayToggle, updateSyllable]);
+  }, [tapSyncActive, tapWord, onPlayToggle, updateSyllable, undo, redo, pushHistory]);
 
   // Direct-manipulation drag handlers for Lead & BG lanes
   const startDrag = (
@@ -585,6 +661,7 @@ export function WordTimingEditor({
     const line = wordLinesRef.current[lineIdx];
     const syl = (lane === "bg" ? line?.background : line?.syllables)?.[wordIdx];
     if (!track || !syl) return;
+    pushHistory();
     setSelected({ lineIdx, lane, wordIdx });
     dragRef.current = {
       lineIdx,
@@ -739,6 +816,26 @@ export function WordTimingEditor({
             </div>
 
             <div className={styles.stageTopActions}>
+              <button
+                type="button"
+                className={styles.stageIconBtn}
+                onClick={undo}
+                disabled={historyCounts.undo === 0}
+                title="Undo (Ctrl+Z)"
+                aria-label="Undo"
+              >
+                <Undo2 size={13} />
+              </button>
+              <button
+                type="button"
+                className={styles.stageIconBtn}
+                onClick={redo}
+                disabled={historyCounts.redo === 0}
+                title="Redo (Ctrl+Shift+Z)"
+                aria-label="Redo"
+              >
+                <Redo2 size={13} />
+              </button>
               <div className={styles.zoomGroup}>
                 <button
                   type="button"
@@ -1000,11 +1097,21 @@ export function WordTimingEditor({
             <input
               className={styles.stageWordInput}
               value={focusedWord.text}
-              onChange={(e) =>
+              onFocus={() => {
+                textEditSnapshotTakenRef.current = false;
+              }}
+              onChange={(e) => {
+                if (!textEditSnapshotTakenRef.current) {
+                  pushHistory();
+                  textEditSnapshotTakenRef.current = true;
+                }
                 updateSyllable(activeLineIdx, selected.lane, selected.wordIdx, {
                   text: e.target.value,
-                })
-              }
+                });
+              }}
+              onBlur={() => {
+                textEditSnapshotTakenRef.current = false;
+              }}
               aria-label="Selected word text"
             />
             <span className={styles.stageTimeSpan}>

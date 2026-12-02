@@ -160,6 +160,18 @@ export function LyricsEditorView() {
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [undoCount, setUndoCount] = useState(0);
+  const [lineRate, setLineRate] = useState<number>(1);
+
+  useEffect(() => {
+    return () => {
+      void api.playerSetRate(1).catch(() => {});
+    };
+  }, []);
+
+  const changeLineRate = useCallback((nextRate: number) => {
+    setLineRate(nextRate);
+    void api.playerSetRate(nextRate).catch(() => {});
+  }, []);
 
   const undoStack = useRef<EditableLine[][]>([]);
   const focusUndoPendingRef = useRef<string | null>(null);
@@ -304,6 +316,28 @@ export function LyricsEditorView() {
     setUndoCount(undoStack.current.length);
     setDirty(true);
   }, []);
+
+  // Ctrl/Cmd+Z undo shortcut in Lines mode
+  useEffect(() => {
+    if (editorMode !== "lines") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        undo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editorMode, undo]);
 
   const updateLine = useCallback(
     (id: string, patch: Partial<LrcLine>) => {
@@ -816,6 +850,19 @@ export function LyricsEditorView() {
           ariaLabel="Track position"
           height={42}
         />
+        <div className={styles.speedPills} role="group" aria-label="Playback speed">
+          {([0.5, 0.75, 1] as const).map((opt) => (
+            <button
+              key={opt}
+              type="button"
+              className={`${styles.speedPill} ${lineRate === opt ? styles.speedPillActive : ""}`}
+              onClick={() => changeLineRate(opt)}
+              title={`Play at ${opt}x speed`}
+            >
+              {opt}x
+            </button>
+          ))}
+        </div>
         <span className={styles.rowMeta}>
           {isCurrent ? "" : "Load the track to sync"}
         </span>
@@ -1015,16 +1062,6 @@ export function LyricsEditorView() {
         />
       ) : (
         <>
-          {lines.length ? (
-            <div className={styles.linesHead}>
-              <span />
-              <span>Time</span>
-              <span>Line</span>
-              <span />
-              <span />
-            </div>
-          ) : null}
-
           <div className={styles.lines}>
         {lines.map((line, index) => {
           const isSelected = line.id === selectedId;
@@ -1041,6 +1078,16 @@ export function LyricsEditorView() {
                 isSelected ? styles.lineSelected : ""
               } ${near ? styles.lineActive : ""}`}
               onMouseDown={() => setSelectedId(line.id)}
+              onDoubleClick={() => {
+                if (line.startMs != null && isCurrent) {
+                  seek(line.startMs / 1000);
+                }
+              }}
+              title={
+                line.startMs != null
+                  ? "Double-click to jump playback to this line"
+                  : undefined
+              }
             >
               <span className={styles.lineIndex}>
                 {String(index + 1).padStart(2, "0")}
