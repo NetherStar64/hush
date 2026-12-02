@@ -313,12 +313,18 @@
   z-index: 2;
   background: transparent;
   opacity: 0.68;
-  transition: opacity 260ms ease;
+  transition: opacity 260ms ease, transform 260ms ease;
 }
 
 .overlayAmbient .top:hover,
 .overlayAmbient .top:focus-within {
   opacity: 1;
+}
+
+.overlayAmbient .top.topHidden {
+  opacity: 0;
+  transform: translateY(-10px);
+  pointer-events: none;
 }
 
 .ambientBody {
