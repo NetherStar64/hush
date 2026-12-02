@@ -81,13 +81,32 @@ export function SyllableAlignDebugModal({
   onSeek,
   onApply,
 }: SyllableAlignDebugModalProps) {
-  const [modelId, setModelId] = useState<AlignModelId>("mms-300m-fa");
+  const [modelId, setModelId] = useState<AlignModelId>("wav2vec2-large-lv60");
   const [granularity, setGranularity] = useState<AlignGranularity>("syllables");
-  const [vocalFilter, setVocalFilter] = useState(true);
+  const [vocalSeparation, setVocalSeparation] = useState(true);
+  const [vocalFilter, setVocalFilter] = useState(false);
   const [running, setRunning] = useState(false);
   const [statusText, setStatusText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SyllableAlignDebugResult | null>(null);
+
+  const cancelAlignment = () => {
+    setStatusText("Cancelling…");
+    void api.cancelAlignment().catch(() => {});
+  };
+
+  useEffect(() => {
+    if (!open || !running) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelAlignment();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, running]);
 
   const runAlignment = async () => {
     if (!trackId || !lines.length || running) return;
@@ -99,15 +118,20 @@ export function SyllableAlignDebugModal({
     try {
       unlisten = await api.onAlignModelProgress((progress) => {
         if (progress.modelId !== modelId) return;
-        if (progress.stage === "downloading") {
-          const pct =
-            progress.total && progress.total > 0
-              ? ` ${Math.min(100, Math.round((progress.downloaded / progress.total) * 100))}%`
-              : "";
+        const pct =
+          progress.total && progress.total > 0
+            ? ` ${Math.min(100, Math.round((progress.downloaded / progress.total) * 100))}%`
+            : "";
+        if (progress.stage === "downloading-vocals") {
+          const mb = (progress.downloaded / (1024 * 1024)).toFixed(0);
+          setStatusText(`Downloading vocal separator…${pct} (${mb} MB)`);
+        } else if (progress.stage === "downloading") {
           const mb = (progress.downloaded / (1024 * 1024)).toFixed(0);
           setStatusText(`Downloading model…${pct} (${mb} MB)`);
-        } else if (progress.stage === "ready") {
-          setStatusText("Model ready — aligning syllables…");
+        } else if (progress.stage === "separating") {
+          setStatusText(`Separating vocals…${pct}`);
+        } else if (progress.stage === "ready" || progress.stage === "aligning") {
+          setStatusText("Aligning syllables…");
         }
       });
     } catch {
@@ -119,10 +143,14 @@ export function SyllableAlignDebugModal({
         modelId,
         granularity,
         vocalFilter,
+        vocalSeparation,
       });
       setResult(res);
     } catch (err) {
-      setError(String(err));
+      const msg = String(err);
+      if (!msg.includes("Alignment cancelled")) {
+        setError(msg);
+      }
     } finally {
       unlisten?.();
       setRunning(false);
@@ -154,11 +182,20 @@ export function SyllableAlignDebugModal({
               onChange={(e) => setModelId(e.target.value as AlignModelId)}
               disabled={running}
             >
-              <option value="mms-300m-fa">
-                MMS-300M Forced Aligner (356 MB · Best for music &amp; multilingual)
+              <option value="whisper-base">
+                Whisper-Base Cross-Attention DTW (78 MB · Music &amp; Multilingual)
+              </option>
+              <option value="wav2vec2-large-lv60">
+                Wav2Vec2-Large LV60 (355 MB · Best English)
+              </option>
+              <option value="wav2vec2-base-fp32">
+                Wav2Vec2-Base 960h FP32 (378 MB · Unquantized English)
               </option>
               <option value="wav2vec2-base">
-                Wav2Vec2-Base 960h (95 MB · Fast English)
+                Wav2Vec2-Base 960h INT8 (95 MB · Fast English)
+              </option>
+              <option value="mms-300m-fa">
+                MMS-300M Forced Aligner (356 MB · Multilingual)
               </option>
             </select>
           </div>
@@ -192,11 +229,21 @@ export function SyllableAlignDebugModal({
           <label className={styles.debugCheckbox}>
             <input
               type="checkbox"
+              checked={vocalSeparation}
+              onChange={(e) => setVocalSeparation(e.target.checked)}
+              disabled={running}
+            />
+            <span>Isolate vocals (Kim Vocal 2 · 67 MB)</span>
+          </label>
+
+          <label className={styles.debugCheckbox}>
+            <input
+              type="checkbox"
               checked={vocalFilter}
               onChange={(e) => setVocalFilter(e.target.checked)}
               disabled={running}
             />
-            <span>Vocal filter (120–4200 Hz)</span>
+            <span>Bandpass (120–4200 Hz)</span>
           </label>
 
           <div className={styles.debugControlActions}>
@@ -209,6 +256,15 @@ export function SyllableAlignDebugModal({
               <Sparkles size={14} />
               {running ? statusText ?? "Aligning…" : "Run alignment"}
             </button>
+            {running ? (
+              <button
+                type="button"
+                className={`${ui.button} ${ui.ghost}`}
+                onClick={cancelAlignment}
+              >
+                Cancel (Esc)
+              </button>
+            ) : null}
             {result ? (
               <button
                 type="button"

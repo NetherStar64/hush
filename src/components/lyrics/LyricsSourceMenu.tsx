@@ -37,6 +37,10 @@ export function LyricsSourceMenu({
   const setAutoAlignUnsynced = useLyricsProvider((s) => s.setAutoAlignUnsynced);
   const alignModelId = useLyricsProvider((s) => s.alignModelId);
   const setAlignModelId = useLyricsProvider((s) => s.setAlignModelId);
+  const alignVocalSeparation = useLyricsProvider((s) => s.alignVocalSeparation);
+  const setAlignVocalSeparation = useLyricsProvider((s) => s.setAlignVocalSeparation);
+  const stripLyricsTiming = useLyricsProvider((s) => s.stripLyricsTiming);
+  const setStripLyricsTiming = useLyricsProvider((s) => s.setStripLyricsTiming);
   const aligningTrackId = useLyricsProvider((s) => s.aligningTrackId);
   const alignStatusText = useLyricsProvider((s) => s.alignStatusText);
   const alignProgressPct = useLyricsProvider((s) => s.alignProgressPct);
@@ -252,28 +256,114 @@ export function LyricsSourceMenu({
                 <span className={styles.sourceSwitchThumb} />
               </span>
             </button>
-            <div className={styles.sourceModelRow} role="group" aria-label="ML alignment model">
-              <button
-                type="button"
-                className={`${styles.sourceModelPill} ${
-                  alignModelId === "wav2vec2-base" ? styles.sourceModelPillActive : ""
+            {autoAlignUnsynced ? (
+              <>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={alignVocalSeparation}
+                  className={styles.sourceToggleItem}
+                  onClick={() => setAlignVocalSeparation(!alignVocalSeparation)}
+                >
+                  <span className={styles.sourceOptionMain}>
+                    <span className={styles.sourceOptionTitleRow}>
+                      <span className={styles.sourceOptionTitle}>
+                        Isolate vocals first
+                      </span>
+                    </span>
+                    <span className={styles.sourceOptionHint}>
+                      Kim Vocal 2 ONNX (67 MB · strips instruments)
+                    </span>
+                  </span>
+                  <span
+                    className={`${styles.sourceSwitch} ${
+                      alignVocalSeparation ? styles.sourceSwitchOn : ""
+                    }`}
+                    aria-hidden="true"
+                  >
+                    <span className={styles.sourceSwitchThumb} />
+                  </span>
+                </button>
+                <div className={styles.sourceModelRow} role="group" aria-label="ML alignment model">
+                  <button
+                    type="button"
+                    className={`${styles.sourceModelPill} ${
+                      alignModelId === "wav2vec2-base" ? styles.sourceModelPillActive : ""
+                    }`}
+                    onClick={() => setAlignModelId("wav2vec2-base")}
+                    title="Wav2Vec2-Base 960h INT8 (95 MB · fast English)"
+                  >
+                    Base · 95 MB
+                  </button>
+                  <button
+                    type="button"
+                    className={`${styles.sourceModelPill} ${
+                      alignModelId === "wav2vec2-large-lv60" ? styles.sourceModelPillActive : ""
+                    }`}
+                    onClick={() => setAlignModelId("wav2vec2-large-lv60")}
+                    title="Wav2Vec2-Large LV60-Self INT8 (355 MB · high-accuracy English)"
+                  >
+                    Large · 355 MB
+                  </button>
+                  <button
+                    type="button"
+                    className={`${styles.sourceModelPill} ${
+                      alignModelId === "wav2vec2-base-fp32" ? styles.sourceModelPillActive : ""
+                    }`}
+                    onClick={() => setAlignModelId("wav2vec2-base-fp32")}
+                    title="Wav2Vec2-Base 960h FP32 (378 MB · unquantized English)"
+                  >
+                    FP32 · 378 MB
+                  </button>
+                  <button
+                    type="button"
+                    className={`${styles.sourceModelPill} ${
+                      alignModelId === "mms-300m-fa" ? styles.sourceModelPillActive : ""
+                    }`}
+                    onClick={() => setAlignModelId("mms-300m-fa")}
+                    title="Meta MMS-300M Forced Aligner INT8 (356 MB · multilingual)"
+                  >
+                    MMS · 356 MB
+                  </button>
+                  <button
+                    type="button"
+                    className={`${styles.sourceModelPill} ${
+                      alignModelId === "whisper-base" ? styles.sourceModelPillActive : ""
+                    }`}
+                    onClick={() => setAlignModelId("whisper-base")}
+                    title="Whisper-Base Cross-Attention DTW INT8 (78 MB · music & multilingual)"
+                  >
+                    Whisper · 78 MB
+                  </button>
+                </div>
+              </>
+            ) : null}
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={stripLyricsTiming}
+              className={styles.sourceToggleItem}
+              onClick={() => setStripLyricsTiming(!stripLyricsTiming)}
+            >
+              <span className={styles.sourceOptionMain}>
+                <span className={styles.sourceOptionTitleRow}>
+                  <span className={styles.sourceOptionTitle}>
+                    Strip source timing
+                  </span>
+                </span>
+                <span className={styles.sourceOptionHint}>
+                  Force plain text (debug ML auto-sync)
+                </span>
+              </span>
+              <span
+                className={`${styles.sourceSwitch} ${
+                  stripLyricsTiming ? styles.sourceSwitchOn : ""
                 }`}
-                onClick={() => setAlignModelId("wav2vec2-base")}
-                title="Wav2Vec2-Base 960h INT8 (95 MB · fast English)"
+                aria-hidden="true"
               >
-                Fast · 95 MB
-              </button>
-              <button
-                type="button"
-                className={`${styles.sourceModelPill} ${
-                  alignModelId === "mms-300m-fa" ? styles.sourceModelPillActive : ""
-                }`}
-                onClick={() => setAlignModelId("mms-300m-fa")}
-                title="Meta MMS-300M Forced Aligner INT8 (356 MB · best for music & multilingual)"
-              >
-                MMS-300M · 356 MB
-              </button>
-            </div>
+                <span className={styles.sourceSwitchThumb} />
+              </span>
+            </button>
           </div>
 
           {extraSections ? (

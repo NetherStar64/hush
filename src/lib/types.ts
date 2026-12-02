@@ -130,7 +130,7 @@ export interface LyricLine {
 export type LyricsSource = "none" | "local" | "lyricsplus" | "lrclib" | "server";
 
 /** Which lyrics provider to request. `auto` follows the app preference order. */
-export type LyricsProvider = "auto" | "lyricsplus" | "server" | "lrclib";
+export type LyricsProvider = "auto" | "local" | "lyricsplus" | "server" | "lrclib";
 
 export interface LyricsMeta {
   title?: string | null;
@@ -335,7 +335,12 @@ export interface EditorWaveform {
   peaks: number[];
 }
 
-export type AlignModelId = "wav2vec2-base" | "mms-300m-fa";
+export type AlignModelId =
+  | "wav2vec2-base"
+  | "wav2vec2-large-lv60"
+  | "wav2vec2-base-fp32"
+  | "mms-300m-fa"
+  | "whisper-base";
 export type AlignGranularity = "syllables" | "words";
 
 export interface AlignModelStatus {
@@ -377,6 +382,7 @@ export interface SyllableAlignDebugResult {
   modelId: AlignModelId;
   modelName: string;
   vocalFilter: boolean;
+  vocalSeparation: boolean;
   granularity: AlignGranularity;
   hopMs: number;
   durationMs: number;

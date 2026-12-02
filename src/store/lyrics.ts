@@ -23,6 +23,7 @@ export interface ResolvedLyricsInfo {
 /** Order shown in the lyrics source dropdown menu. */
 export const LYRICS_PROVIDERS: LyricsProvider[] = [
   "auto",
+  "local",
   "lyricsplus",
   "lrclib",
   "server",
@@ -30,6 +31,7 @@ export const LYRICS_PROVIDERS: LyricsProvider[] = [
 
 export const PROVIDER_LABELS: Record<LyricsProvider, string> = {
   auto: "Auto",
+  local: "Local",
   lyricsplus: "LyricsPlus",
   lrclib: "LRCLIB",
   server: "Server",
@@ -37,6 +39,7 @@ export const PROVIDER_LABELS: Record<LyricsProvider, string> = {
 
 export const PROVIDER_HINTS: Record<LyricsProvider, string> = {
   auto: "Local → LyricsPlus → Server → LRCLIB",
+  local: "Saved local override (LRC/TTML)",
   lyricsplus: "Word & syllable-synced",
   lrclib: "Community line-synced",
   server: "Music server embedded",
@@ -68,6 +71,7 @@ export function detectSyncKind(lyrics: Lyrics | null): LyricsSyncKind {
 function isProvider(value: string | null): value is LyricsProvider {
   return (
     value === "auto" ||
+    value === "local" ||
     value === "lyricsplus" ||
     value === "lrclib" ||
     value === "server"
@@ -91,12 +95,43 @@ function initialAutoAlign(): boolean {
   }
 }
 
+const VALID_ALIGN_MODELS: readonly AlignModelId[] = [
+  "wav2vec2-base",
+  "wav2vec2-large-lv60",
+  "wav2vec2-base-fp32",
+  "mms-300m-fa",
+  "whisper-base",
+];
+
+const ALIGN_VOCAL_SEP_KEY = "hush.lyrics.alignVocalSep";
+const STRIP_TIMING_KEY = "hush.lyrics.stripTiming";
+
 function initialAlignModel(): AlignModelId {
   try {
-    const saved = localStorage.getItem(ALIGN_MODEL_KEY);
-    return saved === "mms-300m-fa" ? "mms-300m-fa" : "wav2vec2-base";
+    const saved = localStorage.getItem(ALIGN_MODEL_KEY) as AlignModelId | null;
+    if (saved && VALID_ALIGN_MODELS.includes(saved)) {
+      return saved;
+    }
+    return "wav2vec2-large-lv60";
   } catch {
-    return "wav2vec2-base";
+    return "wav2vec2-large-lv60";
+  }
+}
+
+function initialAlignVocalSep(): boolean {
+  try {
+    const saved = localStorage.getItem(ALIGN_VOCAL_SEP_KEY);
+    return saved === null ? true : saved === "1";
+  } catch {
+    return true;
+  }
+}
+
+function initialStripTiming(): boolean {
+  try {
+    return localStorage.getItem(STRIP_TIMING_KEY) === "1";
+  } catch {
+    return false;
   }
 }
 
@@ -105,6 +140,8 @@ interface LyricsProviderStore {
   resolved: ResolvedLyricsInfo | null;
   autoAlignUnsynced: boolean;
   alignModelId: AlignModelId;
+  alignVocalSeparation: boolean;
+  stripLyricsTiming: boolean;
   aligningTrackId: string | null;
   alignStatusText: string | null;
   alignProgressPct: number | null;
@@ -112,6 +149,8 @@ interface LyricsProviderStore {
   setResolved: (info: ResolvedLyricsInfo | null) => void;
   setAutoAlignUnsynced: (enabled: boolean) => void;
   setAlignModelId: (modelId: AlignModelId) => void;
+  setAlignVocalSeparation: (enabled: boolean) => void;
+  setStripLyricsTiming: (enabled: boolean) => void;
   setAligning: (
     trackId: string | null,
     statusText?: string | null,
@@ -125,6 +164,8 @@ export const useLyricsProvider = create<LyricsProviderStore>((set, get) => ({
   resolved: null,
   autoAlignUnsynced: initialAutoAlign(),
   alignModelId: initialAlignModel(),
+  alignVocalSeparation: initialAlignVocalSep(),
+  stripLyricsTiming: initialStripTiming(),
   aligningTrackId: null,
   alignStatusText: null,
   alignProgressPct: null,
@@ -156,6 +197,24 @@ export const useLyricsProvider = create<LyricsProviderStore>((set, get) => ({
       // Storage can be unavailable in private/locked-down contexts.
     }
     set({ alignModelId });
+  },
+
+  setAlignVocalSeparation: (alignVocalSeparation) => {
+    try {
+      localStorage.setItem(ALIGN_VOCAL_SEP_KEY, alignVocalSeparation ? "1" : "0");
+    } catch {
+      // Storage can be unavailable in private/locked-down contexts.
+    }
+    set({ alignVocalSeparation });
+  },
+
+  setStripLyricsTiming: (stripLyricsTiming) => {
+    try {
+      localStorage.setItem(STRIP_TIMING_KEY, stripLyricsTiming ? "1" : "0");
+    } catch {
+      // Storage can be unavailable in private/locked-down contexts.
+    }
+    set({ stripLyricsTiming });
   },
 
   setAligning: (trackId, statusText = null, progressPct = null) =>

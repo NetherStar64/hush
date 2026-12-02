@@ -18,6 +18,8 @@ pub mod session;
 pub mod session_state;
 mod tray;
 pub mod ttml;
+pub mod vocal_sep;
+pub mod whisper_align;
 
 use std::sync::Arc;
 
@@ -277,6 +279,7 @@ pub fn run() {
             commands::download_align_model,
             commands::auto_align_lyrics_lines,
             commands::auto_align_lyrics_syllables_debug,
+            commands::cancel_alignment,
             commands::player_position_now,
             commands::list_audio_devices,
             commands::get_genres,

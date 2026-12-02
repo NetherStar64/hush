@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -50,22 +51,34 @@ pub enum AlignModelId {
     #[default]
     #[serde(rename = "wav2vec2-base")]
     Wav2Vec2Base,
+    #[serde(rename = "wav2vec2-large-lv60")]
+    Wav2Vec2LargeLv60,
+    #[serde(rename = "wav2vec2-base-fp32")]
+    Wav2Vec2BaseFp32,
     #[serde(rename = "mms-300m-fa")]
     Mms300mFa,
+    #[serde(rename = "whisper-base")]
+    WhisperBase,
 }
 
 impl AlignModelId {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Wav2Vec2Base => "Wav2Vec2-Base 960h (INT8 · 95 MB)",
+            Self::Wav2Vec2LargeLv60 => "Wav2Vec2-Large LV60 (INT8 · 355 MB)",
+            Self::Wav2Vec2BaseFp32 => "Wav2Vec2-Base 960h (FP32 · 378 MB)",
             Self::Mms300mFa => "MMS-300M Forced Aligner (INT8 · 356 MB)",
+            Self::WhisperBase => "Whisper-Base DTW (INT8 · 78 MB)",
         }
     }
 
     fn filename(self) -> &'static str {
         match self {
             Self::Wav2Vec2Base => "wav2vec2-base-960h-int8.onnx",
+            Self::Wav2Vec2LargeLv60 => "wav2vec2-large-960h-lv60-self-q8.onnx",
+            Self::Wav2Vec2BaseFp32 => "wav2vec2-base-960h-fp32.onnx",
             Self::Mms300mFa => "mms-300m-1130-forced-aligner-q8.onnx",
+            Self::WhisperBase => crate::whisper_align::WHISPER_ENCODER_FILENAME,
         }
     }
 
@@ -74,37 +87,47 @@ impl AlignModelId {
             Self::Wav2Vec2Base => {
                 "https://huggingface.co/onnx-community/wav2vec2-base-960h-ONNX/resolve/main/onnx/model_int8.onnx"
             }
+            Self::Wav2Vec2LargeLv60 => {
+                "https://huggingface.co/linandrea/wav2vec2-large-960h-lv60-self-onnx/resolve/main/onnx/model_quantized.onnx"
+            }
+            Self::Wav2Vec2BaseFp32 => {
+                "https://huggingface.co/onnx-community/wav2vec2-base-960h-ONNX/resolve/main/onnx/model.onnx"
+            }
             Self::Mms300mFa => {
                 "https://huggingface.co/romara-labs/mms-300m-1130-forced-aligner-ONNX/resolve/main/model.q8.onnx"
             }
+            Self::WhisperBase => crate::whisper_align::WHISPER_ENCODER_URL,
         }
     }
 
     fn vocab_size(self) -> usize {
         match self {
-            Self::Wav2Vec2Base => 32,
+            Self::Wav2Vec2Base | Self::Wav2Vec2LargeLv60 | Self::Wav2Vec2BaseFp32 => 32,
             Self::Mms300mFa => 31,
+            Self::WhisperBase => 51865,
         }
     }
 
     fn min_valid_bytes(self) -> u64 {
         match self {
             Self::Wav2Vec2Base => 10_000_000,
-            Self::Mms300mFa => 100_000_000,
+            Self::Wav2Vec2LargeLv60 | Self::Wav2Vec2BaseFp32 | Self::Mms300mFa => 100_000_000,
+            Self::WhisperBase => crate::whisper_align::WHISPER_ENCODER_MIN_BYTES,
         }
     }
 
     fn space_id(self) -> Option<usize> {
         match self {
-            Self::Wav2Vec2Base => Some(4), // '|'
-            Self::Mms300mFa => None,       // MMS-FA uses <blank>=0 between words
+            Self::Wav2Vec2Base | Self::Wav2Vec2LargeLv60 | Self::Wav2Vec2BaseFp32 => Some(4), // '|'
+            Self::Mms300mFa | Self::WhisperBase => None,
         }
     }
 
     fn char_to_id(self, ch: char) -> Option<usize> {
         let folded = fold_latin(ch);
         match self {
-            Self::Wav2Vec2Base => match folded {
+            Self::WhisperBase => None,
+            Self::Wav2Vec2Base | Self::Wav2Vec2LargeLv60 | Self::Wav2Vec2BaseFp32 => match folded {
                 'E' => Some(5),
                 'T' => Some(6),
                 'A' => Some(7),
@@ -169,7 +192,8 @@ impl AlignModelId {
 
     fn id_to_char(self, id: usize) -> Option<char> {
         match self {
-            Self::Wav2Vec2Base => match id {
+            Self::WhisperBase => None,
+            Self::Wav2Vec2Base | Self::Wav2Vec2LargeLv60 | Self::Wav2Vec2BaseFp32 => match id {
                 4 => Some(' '),
                 5 => Some('e'),
                 6 => Some('t'),
@@ -292,6 +316,7 @@ pub struct SyllableAlignDebugResult {
     pub model_id: AlignModelId,
     pub model_name: String,
     pub vocal_filter: bool,
+    pub vocal_separation: bool,
     pub granularity: AlignGranularity,
     pub hop_ms: u32,
     pub duration_ms: u64,
@@ -317,14 +342,23 @@ impl FrameLogProbs {
     }
 }
 
+type VocalPcmCache = Arc<Mutex<Vec<(String, Vec<f32>)>>>;
+
 /// Manages cached ONNX models, lazy ONNX Runtime sessions, and per-track caches.
 #[derive(Clone)]
 pub struct AlignEngine {
     model_dir: PathBuf,
     http: reqwest::Client,
     sessions: Arc<Mutex<HashMap<AlignModelId, Session>>>,
-    /// In-memory cache of `(track_id, text_hash) -> line-aligned LyricLine[]`.
+    vocal_sep_session: Arc<Mutex<Option<Session>>>,
+    whisper_state: Arc<Mutex<Option<crate::whisper_align::WhisperState>>>,
+    /// Small LRU cache of `(audio_uri, isolated_16k_vocals)` so switching CTC
+    /// models or re-running debug sync on the same track skips re-separation.
+    vocal_pcm_cache: VocalPcmCache,
+    /// In-memory cache of `(track_id, model, vocal_sep, text_hash) -> line-aligned LyricLine[]`.
     line_cache: Arc<Mutex<HashMap<String, Vec<LyricLine>>>>,
+    /// Shared cancellation flag checked between downloads, vocal-sep chunks, and inference chunks.
+    cancel_flag: Arc<AtomicBool>,
 }
 
 impl AlignEngine {
@@ -333,12 +367,42 @@ impl AlignEngine {
             model_dir: app_data_dir.join("models"),
             http,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            vocal_sep_session: Arc::new(Mutex::new(None)),
+            whisper_state: Arc::new(Mutex::new(None)),
+            vocal_pcm_cache: Arc::new(Mutex::new(Vec::new())),
             line_cache: Arc::new(Mutex::new(HashMap::new())),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel_flag.store(true, Ordering::SeqCst);
+    }
+
+    pub fn reset_cancel(&self) {
+        self.cancel_flag.store(false, Ordering::SeqCst);
+    }
+
+    fn check_cancelled(&self) -> Result<()> {
+        if self.cancel_flag.load(Ordering::Relaxed) {
+            Err(HushError::Other("Alignment cancelled.".into()))
+        } else {
+            Ok(())
         }
     }
 
     pub fn model_path(&self, model_id: AlignModelId) -> PathBuf {
         self.model_dir.join(model_id.filename())
+    }
+
+    pub fn vocal_sep_model_path(&self) -> PathBuf {
+        self.model_dir.join(crate::vocal_sep::VOCAL_SEP_FILENAME)
+    }
+
+    pub fn vocal_sep_ready(&self) -> bool {
+        std::fs::metadata(self.vocal_sep_model_path())
+            .map(|m| m.len() >= crate::vocal_sep::VOCAL_SEP_MIN_BYTES)
+            .unwrap_or(false)
     }
 
     pub fn status(&self, model_id: AlignModelId) -> AlignModelStatus {
@@ -358,9 +422,10 @@ impl AlignEngine {
         &self,
         track_id: &str,
         model_id: AlignModelId,
+        vocal_sep: bool,
         lines: &[String],
     ) -> Option<Vec<LyricLine>> {
-        let key = align_cache_key(track_id, model_id, lines);
+        let key = align_cache_key(track_id, model_id, vocal_sep, lines);
         self.line_cache.lock().ok()?.get(&key).cloned()
     }
 
@@ -368,16 +433,231 @@ impl AlignEngine {
         &self,
         track_id: &str,
         model_id: AlignModelId,
+        vocal_sep: bool,
         lines: &[String],
         aligned: Vec<LyricLine>,
     ) {
-        let key = align_cache_key(track_id, model_id, lines);
+        let key = align_cache_key(track_id, model_id, vocal_sep, lines);
         if let Ok(mut guard) = self.line_cache.lock() {
             if guard.len() >= 64 {
                 guard.clear();
             }
             guard.insert(key, aligned);
         }
+    }
+
+    /// Download `Kim_Vocal_2.onnx` (~67 MB) from HuggingFace if not already on disk.
+    pub async fn ensure_vocal_sep_model(
+        &self,
+        app: &AppHandle,
+        progress_model_id: AlignModelId,
+    ) -> Result<PathBuf> {
+        let path = self.vocal_sep_model_path();
+        if self.vocal_sep_ready() {
+            return Ok(path);
+        }
+
+        tokio::fs::create_dir_all(&self.model_dir).await?;
+        let tmp_path = path.with_extension("onnx.tmp");
+
+        let _ = app.emit(
+            "align://model-progress",
+            AlignModelProgress {
+                model_id: progress_model_id,
+                downloaded: 0,
+                total: None,
+                stage: "downloading-vocals".to_string(),
+            },
+        );
+
+        let response = self
+            .http
+            .get(crate::vocal_sep::VOCAL_SEP_URL)
+            .send()
+            .await
+            .map_err(|e| HushError::Other(format!("Failed to download vocal separator: {e}")))?;
+
+        if !response.status().is_success() {
+            return Err(HushError::Other(format!(
+                "Vocal separator download failed with HTTP {}",
+                response.status()
+            )));
+        }
+
+        let total = response.content_length();
+        let mut file = tokio::fs::File::create(&tmp_path).await?;
+        let mut stream = response.bytes_stream();
+        let mut downloaded: u64 = 0;
+        let mut last_emit: u64 = 0;
+
+        while let Some(chunk) = stream.next().await {
+            if self.cancel_flag.load(Ordering::Relaxed) {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(HushError::Other("Alignment cancelled.".into()));
+            }
+            let bytes = chunk.map_err(|e| {
+                HushError::Other(format!("Vocal separator stream interrupted: {e}"))
+            })?;
+            file.write_all(&bytes).await?;
+            downloaded += bytes.len() as u64;
+            if downloaded - last_emit >= 512 * 1024 {
+                last_emit = downloaded;
+                let _ = app.emit(
+                    "align://model-progress",
+                    AlignModelProgress {
+                        model_id: progress_model_id,
+                        downloaded,
+                        total,
+                        stage: "downloading-vocals".to_string(),
+                    },
+                );
+            }
+        }
+        file.flush().await?;
+        drop(file);
+
+        tokio::fs::rename(&tmp_path, &path).await?;
+        Ok(path)
+    }
+
+    async fn download_asset_if_missing(
+        &self,
+        app: &AppHandle,
+        progress_model_id: AlignModelId,
+        filename: &str,
+        url: &str,
+        min_bytes: u64,
+    ) -> Result<PathBuf> {
+        let path = self.model_dir.join(filename);
+        let ready = std::fs::metadata(&path)
+            .map(|m| m.len() >= min_bytes)
+            .unwrap_or(false);
+        if ready {
+            return Ok(path);
+        }
+
+        tokio::fs::create_dir_all(&self.model_dir).await?;
+        let tmp_path = path.with_extension("part.tmp");
+
+        let _ = app.emit(
+            "align://model-progress",
+            AlignModelProgress {
+                model_id: progress_model_id,
+                downloaded: 0,
+                total: None,
+                stage: "downloading".to_string(),
+            },
+        );
+
+        let response = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| HushError::Other(format!("Failed to download {filename}: {e}")))?;
+
+        if !response.status().is_success() {
+            return Err(HushError::Other(format!(
+                "Download of {filename} failed with HTTP {}",
+                response.status()
+            )));
+        }
+
+        let total = response.content_length();
+        let mut file = tokio::fs::File::create(&tmp_path).await?;
+        let mut stream = response.bytes_stream();
+        let mut downloaded: u64 = 0;
+        let mut last_emit: u64 = 0;
+
+        while let Some(chunk) = stream.next().await {
+            if self.cancel_flag.load(Ordering::Relaxed) {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(HushError::Other("Alignment cancelled.".into()));
+            }
+            let bytes = chunk.map_err(|e| {
+                HushError::Other(format!("Download stream for {filename} failed: {e}"))
+            })?;
+            file.write_all(&bytes).await?;
+            downloaded += bytes.len() as u64;
+            if downloaded - last_emit >= 512 * 1024 {
+                last_emit = downloaded;
+                let _ = app.emit(
+                    "align://model-progress",
+                    AlignModelProgress {
+                        model_id: progress_model_id,
+                        downloaded,
+                        total,
+                        stage: "downloading".to_string(),
+                    },
+                );
+            }
+        }
+        file.flush().await?;
+        drop(file);
+        tokio::fs::rename(&tmp_path, &path).await?;
+        Ok(path)
+    }
+
+    /// Download all 4 Whisper-Base timestamped ONNX & tokenizer assets if missing.
+    pub async fn ensure_whisper_models(
+        &self,
+        app: &AppHandle,
+    ) -> Result<crate::whisper_align::WhisperAssetPaths> {
+        let id = AlignModelId::WhisperBase;
+        let vocab = self
+            .download_asset_if_missing(
+                app,
+                id,
+                crate::whisper_align::WHISPER_VOCAB_FILENAME,
+                crate::whisper_align::WHISPER_VOCAB_URL,
+                100_000,
+            )
+            .await?;
+        let merges = self
+            .download_asset_if_missing(
+                app,
+                id,
+                crate::whisper_align::WHISPER_MERGES_FILENAME,
+                crate::whisper_align::WHISPER_MERGES_URL,
+                100_000,
+            )
+            .await?;
+        let encoder = self
+            .download_asset_if_missing(
+                app,
+                id,
+                crate::whisper_align::WHISPER_ENCODER_FILENAME,
+                crate::whisper_align::WHISPER_ENCODER_URL,
+                crate::whisper_align::WHISPER_ENCODER_MIN_BYTES,
+            )
+            .await?;
+        let decoder = self
+            .download_asset_if_missing(
+                app,
+                id,
+                crate::whisper_align::WHISPER_DECODER_FILENAME,
+                crate::whisper_align::WHISPER_DECODER_URL,
+                crate::whisper_align::WHISPER_DECODER_MIN_BYTES,
+            )
+            .await?;
+
+        let _ = app.emit(
+            "align://model-progress",
+            AlignModelProgress {
+                model_id: id,
+                downloaded: 1,
+                total: Some(1),
+                stage: "ready".to_string(),
+            },
+        );
+        Ok(crate::whisper_align::WhisperAssetPaths {
+            encoder,
+            decoder,
+            vocab,
+            merges,
+        })
     }
 
     /// Download the requested INT8 ONNX model from HuggingFace if not already on disk.
@@ -419,6 +699,11 @@ impl AlignEngine {
         let mut last_emit: u64 = 0;
 
         while let Some(chunk) = stream.next().await {
+            if self.cancel_flag.load(Ordering::Relaxed) {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(HushError::Other("Alignment cancelled.".into()));
+            }
             let bytes = chunk.map_err(|e| {
                 HushError::Other(format!("Alignment model stream interrupted: {e}"))
             })?;
@@ -484,14 +769,148 @@ impl AlignEngine {
             .get_mut(&model_id)
             .ok_or_else(|| HushError::Other("ONNX session unavailable.".into()))?;
 
-        run_chunked_ctc(session, pcm, model_id.vocab_size())
+        run_chunked_ctc(session, pcm, model_id.vocab_size(), &self.cancel_flag)
+    }
+
+    fn prepare_pcm_blocking(
+        &self,
+        app: Option<&AppHandle>,
+        progress_model_id: AlignModelId,
+        audio_uri: &str,
+        vocal_sep_path: Option<&Path>,
+        vocal_filter: bool,
+    ) -> Result<Vec<f32>> {
+        let mut pcm = if let Some(sep_path) = vocal_sep_path {
+            if let Some(hit) = self.vocal_pcm_cache.lock().ok().and_then(|g| {
+                g.iter()
+                    .find(|(u, _)| u == audio_uri)
+                    .map(|(_, p)| p.clone())
+            }) {
+                hit
+            } else {
+                let mut guard = self.vocal_sep_session.lock().map_err(|_| {
+                    HushError::Other("Vocal separator session lock poisoned.".into())
+                })?;
+                if guard.is_none() {
+                    let env = shared_ort_env()?;
+                    let threads = std::thread::available_parallelism()
+                        .map(|n| n.get().clamp(2, 6))
+                        .unwrap_or(4);
+                    let session = Session::builder(env)
+                        .map_err(|e| {
+                            HushError::Other(format!("Vocal separator session builder failed: {e}"))
+                        })?
+                        .with_optimization_level(GraphOptimizationLevel::Level3)
+                        .map_err(|e| {
+                            HushError::Other(format!("Vocal separator opt level failed: {e}"))
+                        })?
+                        .with_intra_threads(threads)
+                        .map_err(|e| {
+                            HushError::Other(format!("Vocal separator threads config failed: {e}"))
+                        })?
+                        .commit_from_file(sep_path)
+                        .map_err(|e| {
+                            HushError::Other(format!("Failed to load vocal separator ONNX: {e}"))
+                        })?;
+                    *guard = Some(session);
+                }
+                let session = guard.as_mut().ok_or_else(|| {
+                    HushError::Other("Vocal separator session unavailable.".into())
+                })?;
+                let vocals = crate::vocal_sep::separate_vocals_16k(
+                    session,
+                    audio_uri,
+                    &self.cancel_flag,
+                    |done, total| {
+                        if let Some(app_handle) = app {
+                            let _ = app_handle.emit(
+                                "align://model-progress",
+                                AlignModelProgress {
+                                    model_id: progress_model_id,
+                                    downloaded: done as u64,
+                                    total: Some(total as u64),
+                                    stage: "separating".to_string(),
+                                },
+                            );
+                        }
+                    },
+                )?;
+                if let Ok(mut cache) = self.vocal_pcm_cache.lock() {
+                    if cache.len() >= 2 {
+                        cache.remove(0);
+                    }
+                    cache.push((audio_uri.to_string(), vocals.clone()));
+                }
+                vocals
+            }
+        } else {
+            decode_pcm_16k(audio_uri)?
+        };
+
+        if pcm.len() < SAMPLE_RATE / 2 {
+            return Err(HushError::Other(
+                "Decoded audio is too short to align.".into(),
+            ));
+        }
+        if vocal_filter {
+            apply_vocal_bandpass(&mut pcm);
+        }
+        Ok(pcm)
+    }
+
+    fn with_whisper_state<T>(
+        &self,
+        paths: &crate::whisper_align::WhisperAssetPaths,
+        f: impl FnOnce(&mut crate::whisper_align::WhisperState) -> Result<T>,
+    ) -> Result<T> {
+        let mut guard = self
+            .whisper_state
+            .lock()
+            .map_err(|_| HushError::Other("Whisper session lock poisoned.".into()))?;
+        if guard.is_none() {
+            let env = shared_ort_env()?;
+            let threads = std::thread::available_parallelism()
+                .map(|n| n.get().clamp(2, 6))
+                .unwrap_or(4);
+            let encoder = Session::builder(env)
+                .map_err(|e| HushError::Other(format!("Whisper encoder builder failed: {e}")))?
+                .with_optimization_level(GraphOptimizationLevel::Level3)
+                .map_err(|e| HushError::Other(format!("Whisper encoder opt failed: {e}")))?
+                .with_intra_threads(threads)
+                .map_err(|e| HushError::Other(format!("Whisper encoder threads failed: {e}")))?
+                .commit_from_file(&paths.encoder)
+                .map_err(|e| HushError::Other(format!("Failed to load Whisper encoder: {e}")))?;
+            let decoder = Session::builder(env)
+                .map_err(|e| HushError::Other(format!("Whisper decoder builder failed: {e}")))?
+                .with_optimization_level(GraphOptimizationLevel::Level3)
+                .map_err(|e| HushError::Other(format!("Whisper decoder opt failed: {e}")))?
+                .with_intra_threads(threads)
+                .map_err(|e| HushError::Other(format!("Whisper decoder threads failed: {e}")))?
+                .commit_from_file(&paths.decoder)
+                .map_err(|e| HushError::Other(format!("Failed to load Whisper decoder: {e}")))?;
+            let tokenizer =
+                crate::whisper_align::WhisperTokenizer::load(&paths.vocab, &paths.merges)?;
+            *guard = Some(crate::whisper_align::WhisperState {
+                encoder,
+                decoder,
+                tokenizer,
+            });
+        }
+        let state = guard
+            .as_mut()
+            .ok_or_else(|| HushError::Other("Whisper state unavailable.".into()))?;
+        f(state)
     }
 
     /// Run global ML line-by-line forced alignment on `audio_uri` for `plain_lines`.
+    #[allow(clippy::too_many_arguments)]
     pub fn align_lines_blocking(
         &self,
+        app: Option<&AppHandle>,
         model_id: AlignModelId,
         model_path: &Path,
+        whisper_paths: Option<&crate::whisper_align::WhisperAssetPaths>,
+        vocal_sep_path: Option<&Path>,
         audio_uri: &str,
         plain_lines: &[String],
     ) -> Result<Vec<LyricLine>> {
@@ -504,14 +923,34 @@ impl AlignEngine {
             return Err(HushError::Other("No lyric lines to align.".into()));
         }
 
-        let mut pcm = decode_pcm_16k(audio_uri)?;
-        if pcm.len() < SAMPLE_RATE / 2 {
-            return Err(HushError::Other(
-                "Decoded audio is too short to align.".into(),
-            ));
-        }
-        apply_vocal_bandpass(&mut pcm);
+        // Only apply the aggressive 120-4200 Hz bandpass when NOT using ML vocal separation;
+        // Kim_Vocal_2 already isolates vocals cleanly without muffling upper vocal harmonics.
+        let use_bandpass = vocal_sep_path.is_none() && model_id != AlignModelId::WhisperBase;
+        let pcm =
+            self.prepare_pcm_blocking(app, model_id, audio_uri, vocal_sep_path, use_bandpass)?;
 
+        if let Some(app_handle) = app {
+            let _ = app_handle.emit(
+                "align://model-progress",
+                AlignModelProgress {
+                    model_id,
+                    downloaded: 0,
+                    total: None,
+                    stage: "aligning".to_string(),
+                },
+            );
+        }
+
+        if model_id == AlignModelId::WhisperBase {
+            let wp = whisper_paths
+                .ok_or_else(|| HushError::Other("Whisper model paths missing.".into()))?;
+            let cancel = &self.cancel_flag;
+            return self.with_whisper_state(wp, |ws| {
+                crate::whisper_align::whisper_align_lines(ws, &pcm, &non_empty, cancel)
+            });
+        }
+
+        self.check_cancelled()?;
         let log_probs = self.run_inference(model_id, model_path, &pcm)?;
         ctc_viterbi_align_lines(&log_probs, model_id, &non_empty)
     }
@@ -519,10 +958,14 @@ impl AlignEngine {
     /// Run independent per-line windowed syllable/word CTC forced alignment
     /// with full debug telemetry (greedy CTC transcript, vocal activity curve,
     /// per-syllable confidence, and fast-rap regularization).
+    #[allow(clippy::too_many_arguments)]
     pub fn align_syllables_blocking(
         &self,
+        app: Option<&AppHandle>,
         model_id: AlignModelId,
         model_path: &Path,
+        whisper_paths: Option<&crate::whisper_align::WhisperAssetPaths>,
+        vocal_sep_path: Option<&Path>,
         audio_uri: &str,
         timed_lines: &[LyricLine],
         granularity: AlignGranularity,
@@ -533,16 +976,40 @@ impl AlignEngine {
             return Err(HushError::Other("No timed lines to align.".into()));
         }
 
-        let mut pcm = decode_pcm_16k(audio_uri)?;
-        if pcm.len() < SAMPLE_RATE / 2 {
-            return Err(HushError::Other(
-                "Decoded audio is too short to align.".into(),
-            ));
-        }
-        if vocal_filter {
-            apply_vocal_bandpass(&mut pcm);
+        let vocal_separation = vocal_sep_path.is_some();
+        let pcm =
+            self.prepare_pcm_blocking(app, model_id, audio_uri, vocal_sep_path, vocal_filter)?;
+
+        if let Some(app_handle) = app {
+            let _ = app_handle.emit(
+                "align://model-progress",
+                AlignModelProgress {
+                    model_id,
+                    downloaded: 0,
+                    total: None,
+                    stage: "aligning".to_string(),
+                },
+            );
         }
 
+        if model_id == AlignModelId::WhisperBase {
+            let wp = whisper_paths
+                .ok_or_else(|| HushError::Other("Whisper model paths missing.".into()))?;
+            let cancel = &self.cancel_flag;
+            return self.with_whisper_state(wp, |ws| {
+                crate::whisper_align::whisper_align_syllables_debug(
+                    ws,
+                    &pcm,
+                    timed_lines,
+                    granularity,
+                    vocal_filter,
+                    vocal_separation,
+                    cancel,
+                )
+            });
+        }
+
+        self.check_cancelled()?;
         let log_probs = self.run_inference(model_id, model_path, &pcm)?;
         let duration_ms = ((log_probs.frames as f64) * FRAME_MS).round() as u64;
 
@@ -659,6 +1126,7 @@ impl AlignEngine {
             model_id,
             model_name: model_id.display_name().to_string(),
             vocal_filter,
+            vocal_separation,
             granularity,
             hop_ms: FRAME_MS as u32,
             duration_ms,
@@ -680,7 +1148,12 @@ fn shared_ort_env() -> Result<&'static ort::environment::Environment> {
         .map_err(|e| HushError::Other(format!("ONNX environment init failed: {e}")))
 }
 
-fn align_cache_key(track_id: &str, model_id: AlignModelId, lines: &[String]) -> String {
+fn align_cache_key(
+    track_id: &str,
+    model_id: AlignModelId,
+    vocal_sep: bool,
+    lines: &[String],
+) -> String {
     let mut hash: u64 = 14695981039346656037;
     for line in lines {
         for b in line.trim().as_bytes() {
@@ -690,7 +1163,10 @@ fn align_cache_key(track_id: &str, model_id: AlignModelId, lines: &[String]) -> 
         hash ^= b'\n' as u64;
         hash = hash.wrapping_mul(1099511628211);
     }
-    format!("{track_id}:{model_id:?}:{hash:016x}")
+    format!(
+        "{track_id}:{model_id:?}:{}:{hash:016x}",
+        if vocal_sep { "vsep" } else { "raw" }
+    )
 }
 
 /// 2nd-order Butterworth high-pass (120 Hz) + low-pass (4200 Hz) vocal focus filter.
@@ -858,6 +1334,7 @@ fn run_chunked_ctc(
     session: &mut Session,
     pcm: &[f32],
     expected_vocab: usize,
+    cancel: &AtomicBool,
 ) -> Result<FrameLogProbs> {
     let total_samples = pcm.len();
     let expected_frames = total_samples / FRAME_HOP_SAMPLES;
@@ -866,6 +1343,9 @@ fn run_chunked_ctc(
 
     let mut core_start = 0usize;
     while core_start < total_samples {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(HushError::Other("Alignment cancelled.".into()));
+        }
         let core_end = (core_start + CHUNK_CORE_SAMPLES).min(total_samples);
         let win_start = core_start.saturating_sub(CHUNK_OVERLAP_SAMPLES);
         let win_end = (core_end + CHUNK_OVERLAP_SAMPLES).min(total_samples);
@@ -1094,7 +1574,7 @@ pub fn split_word_to_syllables(word: &str) -> Vec<String> {
 
 /// Split a lyric line into either words or syllables, preserving trailing spaces
 /// on word boundaries so joining `units` reconstructs the original line.
-fn split_line_into_units(line: &str, granularity: AlignGranularity) -> Vec<String> {
+pub(crate) fn split_line_into_units(line: &str, granularity: AlignGranularity) -> Vec<String> {
     let words: Vec<&str> = line.split_whitespace().collect();
     if words.is_empty() {
         return Vec::new();
@@ -1168,7 +1648,12 @@ fn run_ctc_viterbi_window(
                 max_lp = v;
             }
         }
-        row[BLANK_ID].max(max_lp - STAR_PENALTY).max(EMISSION_FLOOR)
+        // When a frame is mostly `<blank>` (instrumental break), `<*>` stays cheap.
+        // When vocal activity is high, penalize `<*>` more so Viterbi prefers aligning
+        // actual sung characters instead of hiding in `<*>` and sprinting through lines.
+        let p_vocal = (1.0 - row[BLANK_ID].exp()).clamp(0.0, 1.0);
+        let penalty = STAR_PENALTY + 2.5 * p_vocal;
+        row[BLANK_ID].max(max_lp - penalty).max(EMISSION_FLOOR)
     };
 
     let emit_lp = |row: &[f32], tok: usize, star_lp: f32| -> f32 {
@@ -1650,7 +2135,17 @@ fn discover_line_anchors(
 
         if best_score >= 0.56 && (best_score - second_score) >= 0.09 {
             let sf = decoded[best_pos].0;
-            let ef = decoded[(best_pos + win_len - 1).min(decoded.len() - 1)].0 + 1;
+            // Do not let `end_frame` spill across a >1.5s (75-frame) silence or
+            // buried-line gap into a later lyric line.
+            let win_end_idx = (best_pos + win_len - 1).min(decoded.len() - 1);
+            let mut trimmed_end = best_pos;
+            for k in (best_pos + 1)..=win_end_idx {
+                if decoded[k].0.saturating_sub(decoded[k - 1].0) > 75 {
+                    break;
+                }
+                trimmed_end = k;
+            }
+            let ef = decoded[trimmed_end].0 + 1;
             candidates.push(LineAnchor {
                 line_idx,
                 start_frame: sf,
@@ -1741,7 +2236,7 @@ fn align_line_segment(
         None
     };
 
-    let Some((tok_first, tok_last, _)) = viterbi else {
+    let Some((tok_first, tok_last, tok_conf)) = viterbi else {
         // Proportional fallback if segment window is shorter than token count.
         let span = seg_end_ms
             .saturating_sub(seg_start_ms)
@@ -1756,28 +2251,151 @@ fn align_line_segment(
             .collect();
     };
 
-    let mut out = Vec::with_capacity(lines.len());
+    struct RawLineAlign {
+        start_ms: u64,
+        end_ms: u64,
+        char_weight: f64,
+        collapsed: bool,
+    }
+
+    let mut raw: Vec<RawLineAlign> = Vec::with_capacity(lines.len());
     let mut prev_ms = seg_start_ms;
-    for span in &line_spans {
+    for (line, span) in lines.iter().zip(&line_spans) {
+        let char_count = line.chars().filter(|c| c.is_alphanumeric()).count().max(1);
         if let Some((ts, te)) = *span {
             let f0 = (ts..te)
                 .map(|k| tok_first[k])
                 .filter(|&f| f != usize::MAX)
                 .min();
             let f1 = (ts..te).map(|k| tok_last[k]).max().unwrap_or(0);
+            let mean_conf = if te > ts {
+                (ts..te).map(|k| tok_conf[k]).sum::<f32>() / ((te - ts) as f32)
+            } else {
+                0.0
+            };
             if let Some(rel0) = f0 {
                 let s = (((f_start + rel0) as f64) * FRAME_MS).round() as u64;
                 let e = (((f_start + f1 + 1) as f64) * FRAME_MS).round() as u64;
                 let cs = s.max(prev_ms);
                 let ce = e.max(cs + 150);
+                let dur = ce.saturating_sub(cs);
+                let min_natural_ms = (char_count as u64 * 32).clamp(300, 1100);
+                // Flag a line as collapsed/unreliable when confidence is very low or
+                // Viterbi sprinted through it faster than humanly singable (<32 ms/char).
+                let collapsed = mean_conf < 0.14 || (dur < min_natural_ms && mean_conf < 0.45);
                 prev_ms = cs;
-                out.push((cs, ce));
+                raw.push(RawLineAlign {
+                    start_ms: cs,
+                    end_ms: ce,
+                    char_weight: char_count as f64,
+                    collapsed,
+                });
                 continue;
             }
         }
         let cs = prev_ms;
         let ce = (cs + 1500).min(seg_end_ms.max(cs + 150));
-        out.push((cs, ce));
+        raw.push(RawLineAlign {
+            start_ms: cs,
+            end_ms: ce,
+            char_weight: char_count as f64,
+            collapsed: true,
+        });
+    }
+
+    // Redistribute any contiguous run of collapsed/low-confidence lines across the
+    // available span between confident neighbors, weighted by vocal activity + char length,
+    // so unrecognized lines never flash by in 0.3s bursts.
+    let n = raw.len();
+    let mut i = 0usize;
+    while i < n {
+        if !raw[i].collapsed {
+            i += 1;
+            continue;
+        }
+        let run_start = i;
+        while i < n && raw[i].collapsed {
+            i += 1;
+        }
+        let run_end = i; // exclusive
+
+        let left_ms = if run_start > 0 {
+            raw[run_start - 1].end_ms
+        } else {
+            seg_start_ms
+        };
+        let right_ms = if run_end < n {
+            raw[run_end].start_ms
+        } else {
+            seg_end_ms
+        };
+        let avail_ms = right_ms.saturating_sub(left_ms);
+        if avail_ms < 200 {
+            continue;
+        }
+
+        // Build a cumulative vocal-activity CDF over [left_ms, right_ms] blended
+        // 50/50 with uniform time so lines land on vocal regions without collapsing
+        // in quiet passages.
+        let f0 = ((left_ms as f64) / FRAME_MS).floor().max(f_start as f64) as usize;
+        let f1 = (((right_ms as f64) / FRAME_MS).ceil() as usize)
+            .min(f_end)
+            .min(log_probs.frames);
+        let span_frames = f1.saturating_sub(f0);
+
+        let total_weight: f64 = raw[run_start..run_end]
+            .iter()
+            .map(|r| r.char_weight)
+            .sum::<f64>()
+            .max(1.0);
+
+        if span_frames >= 4 {
+            let mut cdf = Vec::with_capacity(span_frames + 1);
+            cdf.push(0.0f64);
+            let mut acc = 0.0f64;
+            for f in f0..f1 {
+                let p_vocal = (1.0 - log_probs.row(f)[BLANK_ID].exp()).clamp(0.0, 1.0) as f64;
+                acc += 0.5 + 0.5 * p_vocal;
+                cdf.push(acc);
+            }
+            let total_cdf = acc.max(1e-6);
+
+            let sample_time = |frac: f64| -> u64 {
+                let target = frac.clamp(0.0, 1.0) * total_cdf;
+                let idx = cdf.partition_point(|&v| v < target).min(span_frames);
+                let ms = (((f0 + idx) as f64) * FRAME_MS).round() as u64;
+                ms.clamp(left_ms, right_ms)
+            };
+
+            let mut w_acc = 0.0f64;
+            for item in &mut raw[run_start..run_end] {
+                let f_lo = w_acc / total_weight;
+                w_acc += item.char_weight;
+                let f_hi = w_acc / total_weight;
+                let s = sample_time(f_lo);
+                let e = sample_time(f_hi).max(s + 150);
+                item.start_ms = s;
+                item.end_ms = e.min(right_ms.max(s + 150));
+            }
+        } else {
+            let mut w_acc = 0.0f64;
+            for item in &mut raw[run_start..run_end] {
+                let s = left_ms + ((w_acc / total_weight) * avail_ms as f64).round() as u64;
+                w_acc += item.char_weight;
+                let e = left_ms + ((w_acc / total_weight) * avail_ms as f64).round() as u64;
+                item.start_ms = s;
+                item.end_ms = e.max(s + 150);
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(n);
+    let mut last_start = seg_start_ms;
+    for r in raw {
+        let s = r.start_ms.max(last_start);
+        let e = r.end_ms.max(s + 150);
+        last_start = s;
+        out.push((s, e));
     }
     out
 }
@@ -1850,7 +2468,8 @@ pub fn ctc_viterbi_align_lines(
             times[anchor.line_idx] = refined[0];
 
             prev_line = anchor.line_idx + 1;
-            prev_frame = anchor.end_frame.saturating_sub(10).min(t_len);
+            let refined_end_frame = ((refined[0].1 as f64) / FRAME_MS).round() as usize;
+            prev_frame = refined_end_frame.min(anchor.end_frame).min(t_len);
         }
 
         // Trailing segment AFTER the last anchor: [prev_line .. lines.len())
@@ -2007,5 +2626,47 @@ mod tests {
         assert!((aligned[0].start_ms as i64 - 1000).abs() <= 60);
         assert!((aligned[2].start_ms as i64 - 7000).abs() <= 60);
         assert!((aligned[3].start_ms as i64 - 10400).abs() <= 60);
+    }
+
+    #[test]
+    fn collapsed_lines_are_regularized_instead_of_flashing_by() {
+        // 600 frames = 12.0 seconds.
+        // Line 0 clear at 500ms, Lines 1 & 2 completely unrecognized (pure blank/noise),
+        // Line 3 clear at 9000ms. Lines 1 & 2 must spread across the gap instead of
+        // bunching up into <400ms bursts.
+        let mut lp = make_log_probs(600, 32);
+        let m = AlignModelId::Wav2Vec2Base;
+        emit_phrase(&mut lp, m, 25, "walking through the midnight rain", 2);
+        emit_phrase(&mut lp, m, 450, "dancing under silver neon lights", 2);
+
+        let lines = vec![
+            "Walking through the midnight rain".to_string(),
+            "First completely buried verse line".to_string(),
+            "Second completely buried verse line".to_string(),
+            "Dancing under silver neon lights".to_string(),
+        ];
+
+        let aligned = ctc_viterbi_align_lines(&lp, m, &lines).expect("alignment ok");
+        assert_eq!(aligned.len(), 4);
+        let dur1 = aligned[1]
+            .end_ms
+            .unwrap_or(0)
+            .saturating_sub(aligned[1].start_ms);
+        let dur2 = aligned[2]
+            .end_ms
+            .unwrap_or(0)
+            .saturating_sub(aligned[2].start_ms);
+        assert!(
+            dur1 >= 1500,
+            "buried line 1 should not flash by: dur={dur1}ms"
+        );
+        assert!(
+            dur2 >= 1500,
+            "buried line 2 should not flash by: dur={dur2}ms"
+        );
+        assert!(
+            aligned[2].start_ms >= aligned[1].start_ms + 1500,
+            "buried lines should be spaced apart, not jumping back-to-back"
+        );
     }
 }

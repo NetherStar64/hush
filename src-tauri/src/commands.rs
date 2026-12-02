@@ -242,7 +242,7 @@ pub async fn get_lyrics(
 
     // hush's editable local layer wins in automatic mode. Explicitly choosing
     // a provider lets the fullscreen switcher compare providers instead.
-    if provider == LyricsProvider::Auto {
+    if provider == LyricsProvider::Auto || provider == LyricsProvider::Local {
         if let Some(ttml) = state.lyrics.get_ttml(&id) {
             return Ok(ttml);
         }
@@ -264,9 +264,13 @@ pub async fn get_lyrics(
                 crate::server::types::LyricsSource::Local,
             ));
         }
+        if provider == LyricsProvider::Local {
+            return Ok(Lyrics::default());
+        }
     }
 
     match provider {
+        LyricsProvider::Local => Ok(Lyrics::default()),
         LyricsProvider::LyricsPlus => Ok(lyricsplus_lyrics(&state, meta.as_ref())
             .await
             .unwrap_or_default()),
@@ -762,19 +766,41 @@ pub async fn download_align_model(
 }
 
 #[tauri::command]
+pub fn cancel_alignment(state: State<'_, AppState>) {
+    state.align.cancel();
+}
+
+#[tauri::command]
 pub async fn auto_align_lyrics_lines(
     app: AppHandle,
     state: State<'_, AppState>,
     track_id: String,
     plain_lines: Vec<String>,
     model_id: Option<crate::align::AlignModelId>,
+    vocal_separation: Option<bool>,
 ) -> Result<Vec<crate::server::types::LyricLine>> {
     let model = model_id.unwrap_or_default();
-    if let Some(hit) = state.align.get_cached(&track_id, model, &plain_lines) {
+    let use_vocal_sep = vocal_separation.unwrap_or(true);
+    if let Some(hit) = state
+        .align
+        .get_cached(&track_id, model, use_vocal_sep, &plain_lines)
+    {
         return Ok(hit);
     }
 
-    let model_path = state.align.ensure_model(&app, model).await?;
+    state.align.reset_cancel();
+
+    let vocal_sep_path = if use_vocal_sep {
+        Some(state.align.ensure_vocal_sep_model(&app, model).await?)
+    } else {
+        None
+    };
+    let (model_path, whisper_paths) = if model == crate::align::AlignModelId::WhisperBase {
+        let wp = state.align.ensure_whisper_models(&app).await?;
+        (wp.encoder.clone(), Some(wp))
+    } else {
+        (state.align.ensure_model(&app, model).await?, None)
+    };
     let url = if let Some(local) = state.offline.local_url(&track_id) {
         local
     } else {
@@ -788,19 +814,33 @@ pub async fn auto_align_lyrics_lines(
 
     let engine = state.align.clone();
     let lines_for_task = plain_lines.clone();
+    let app_for_task = app.clone();
     let aligned = tauri::async_runtime::spawn_blocking(move || {
-        engine.align_lines_blocking(model, &model_path, &url, &lines_for_task)
+        engine.align_lines_blocking(
+            Some(&app_for_task),
+            model,
+            &model_path,
+            whisper_paths.as_ref(),
+            vocal_sep_path.as_deref(),
+            &url,
+            &lines_for_task,
+        )
     })
     .await
     .map_err(|err| HushError::Other(err.to_string()))??;
 
-    state
-        .align
-        .put_cached(&track_id, model, &plain_lines, aligned.clone());
+    state.align.put_cached(
+        &track_id,
+        model,
+        use_vocal_sep,
+        &plain_lines,
+        aligned.clone(),
+    );
     Ok(aligned)
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn auto_align_lyrics_syllables_debug(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -809,12 +849,26 @@ pub async fn auto_align_lyrics_syllables_debug(
     model_id: Option<crate::align::AlignModelId>,
     granularity: Option<crate::align::AlignGranularity>,
     vocal_filter: Option<bool>,
+    vocal_separation: Option<bool>,
 ) -> Result<crate::align::SyllableAlignDebugResult> {
-    let model = model_id.unwrap_or(crate::align::AlignModelId::Mms300mFa);
+    let model = model_id.unwrap_or(crate::align::AlignModelId::Wav2Vec2LargeLv60);
     let gran = granularity.unwrap_or_default();
-    let filter = vocal_filter.unwrap_or(true);
+    let use_vocal_sep = vocal_separation.unwrap_or(true);
+    let filter = vocal_filter.unwrap_or(!use_vocal_sep);
 
-    let model_path = state.align.ensure_model(&app, model).await?;
+    state.align.reset_cancel();
+
+    let vocal_sep_path = if use_vocal_sep {
+        Some(state.align.ensure_vocal_sep_model(&app, model).await?)
+    } else {
+        None
+    };
+    let (model_path, whisper_paths) = if model == crate::align::AlignModelId::WhisperBase {
+        let wp = state.align.ensure_whisper_models(&app).await?;
+        (wp.encoder.clone(), Some(wp))
+    } else {
+        (state.align.ensure_model(&app, model).await?, None)
+    };
     let url = if let Some(local) = state.offline.local_url(&track_id) {
         local
     } else {
@@ -827,8 +881,19 @@ pub async fn auto_align_lyrics_syllables_debug(
     }
 
     let engine = state.align.clone();
+    let app_for_task = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        engine.align_syllables_blocking(model, &model_path, &url, &lines, gran, filter)
+        engine.align_syllables_blocking(
+            Some(&app_for_task),
+            model,
+            &model_path,
+            whisper_paths.as_ref(),
+            vocal_sep_path.as_deref(),
+            &url,
+            &lines,
+            gran,
+            filter,
+        )
     })
     .await
     .map_err(|err| HushError::Other(err.to_string()))?

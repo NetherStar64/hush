@@ -105,6 +105,8 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   const setResolved = useLyricsProvider((state) => state.setResolved);
   const autoAlignUnsynced = useLyricsProvider((state) => state.autoAlignUnsynced);
   const alignModelId = useLyricsProvider((state) => state.alignModelId);
+  const alignVocalSeparation = useLyricsProvider((state) => state.alignVocalSeparation);
+  const stripLyricsTiming = useLyricsProvider((state) => state.stripLyricsTiming);
   const aligningTrackId = useLyricsProvider((state) => state.aligningTrackId);
   const alignStatusText = useLyricsProvider((state) => state.alignStatusText);
   const setAligning = useLyricsProvider((state) => state.setAligning);
@@ -215,13 +217,25 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
     };
   }, [trackId, reloadKey, meta, provider]);
 
-  const effectiveLyrics = useMemo(() => {
+  const sourceLyrics = useMemo(() => {
     if (!lyrics) return null;
-    if (autoAlignUnsynced && !lyrics.synced?.length && mlAlignedLines?.length) {
-      return { ...lyrics, synced: mlAlignedLines, mlSynced: true };
+    if (!stripLyricsTiming || !lyrics.synced?.length) return lyrics;
+    const plain =
+      lyrics.plain?.trim() ||
+      lyrics.synced
+        .map((line) => line.text.trim())
+        .filter(Boolean)
+        .join("\n");
+    return { ...lyrics, synced: null, plain };
+  }, [lyrics, stripLyricsTiming]);
+
+  const effectiveLyrics = useMemo(() => {
+    if (!sourceLyrics) return null;
+    if (autoAlignUnsynced && !sourceLyrics.synced?.length && mlAlignedLines?.length) {
+      return { ...sourceLyrics, synced: mlAlignedLines, mlSynced: true };
     }
-    return lyrics;
-  }, [lyrics, autoAlignUnsynced, mlAlignedLines]);
+    return sourceLyrics;
+  }, [sourceLyrics, autoAlignUnsynced, mlAlignedLines]);
 
   const lines = useMemo(
     () => normalizeLines(effectiveLyrics, duration),
@@ -242,33 +256,59 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   // Live ML auto-sync when enabled and only plain unsynced lyrics are available
   useEffect(() => {
     setMlAlignedLines(null);
-    if (!autoAlignUnsynced || loading || !lyrics?.plain || lyrics.synced?.length) {
+    if (!autoAlignUnsynced || loading || !sourceLyrics?.plain || sourceLyrics.synced?.length) {
       return;
     }
-    const plainLines = lyrics.plain
+    const plainLines = sourceLyrics.plain
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
     if (!plainLines.length) return;
 
     let cancelled = false;
+    let inFlight = true;
     let unlisten: (() => void) | null = null;
     setAligning(trackId, "Auto-syncing lyrics…", null);
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && inFlight) {
+        cancelled = true;
+        inFlight = false;
+        void api.cancelAlignment().catch(() => {});
+        unlisten?.();
+        setAligning(null, null, null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
 
     void api
       .onAlignModelProgress((progress) => {
         if (cancelled || progress.modelId !== alignModelId) return;
-        if (progress.stage === "downloading") {
-          const pct =
-            progress.total && progress.total > 0
-              ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
-              : null;
+        const pct =
+          progress.total && progress.total > 0
+            ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
+            : null;
+        if (progress.stage === "downloading-vocals") {
+          setAligning(
+            trackId,
+            pct != null
+              ? `Downloading vocal separator… ${pct}%`
+              : "Downloading vocal separator…",
+            pct,
+          );
+        } else if (progress.stage === "downloading") {
           setAligning(
             trackId,
             pct != null ? `Downloading model… ${pct}%` : "Downloading model…",
             pct,
           );
-        } else if (progress.stage === "ready") {
+        } else if (progress.stage === "separating") {
+          setAligning(
+            trackId,
+            pct != null ? `Separating vocals… ${pct}%` : "Separating vocals…",
+            pct,
+          );
+        } else if (progress.stage === "ready" || progress.stage === "aligning") {
           setAligning(trackId, "Aligning lyrics…", null);
         }
       })
@@ -279,23 +319,38 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
       .catch(() => {});
 
     void api
-      .autoAlignLyricsLines(trackId, plainLines, alignModelId)
+      .autoAlignLyricsLines(trackId, plainLines, alignModelId, alignVocalSeparation)
       .then((aligned) => {
         if (cancelled || !aligned.length) return;
         setMlAlignedLines(aligned);
       })
       .catch(() => {})
       .finally(() => {
+        inFlight = false;
+        window.removeEventListener("keydown", onKeyDown);
         unlisten?.();
         if (!cancelled) setAligning(null, null, null);
       });
 
     return () => {
       cancelled = true;
+      window.removeEventListener("keydown", onKeyDown);
+      if (inFlight) {
+        void api.cancelAlignment().catch(() => {});
+      }
       unlisten?.();
       setAligning(null, null, null);
     };
-  }, [autoAlignUnsynced, alignModelId, loading, lyrics, trackId, provider, setAligning]);
+  }, [
+    autoAlignUnsynced,
+    alignModelId,
+    alignVocalSeparation,
+    loading,
+    sourceLyrics,
+    trackId,
+    provider,
+    setAligning,
+  ]);
   const { items, isSyllableMode, hasDuetLines } = useMemo(
     () => buildPreparedItems(lines, duration, showMidInterludes),
     [lines, duration, showMidInterludes],
