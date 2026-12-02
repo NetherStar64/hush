@@ -496,6 +496,62 @@ function stripOuterParens(text: string): string {
   return trimmed;
 }
 
+/**
+ * When a provider embeds background vocals inline inside `syllables` using
+ * parentheses — e.g. `Now I'm so anxious at the function ('Merican girl)` —
+ * separate the parenthesized run into `background` so it renders as a smaller
+ * sibling `.bgLine` with its own independent timing.
+ */
+export function splitInlineBackground(line: LyricLine): {
+  leadText: string;
+  leadSyllables?: LyricSyllable[];
+  background?: LyricSyllable[];
+} {
+  if (line.background?.length || !line.syllables?.length) {
+    return {
+      leadText: line.text,
+      leadSyllables: line.syllables,
+      background: line.background,
+    };
+  }
+
+  let depth = 0;
+  const lead: LyricSyllable[] = [];
+  const bg: LyricSyllable[] = [];
+
+  for (const syl of line.syllables) {
+    const raw = syl.text;
+    const opens = (raw.match(/\(/g) ?? []).length;
+    const closes = (raw.match(/\)/g) ?? []).length;
+
+    if (depth > 0 || opens > 0) {
+      depth = Math.max(0, depth + opens - closes);
+      const cleaned = raw.replace(/[()]/g, "");
+      if (cleaned.trim()) {
+        bg.push({ ...syl, text: cleaned, isBackground: true });
+      }
+    } else {
+      lead.push(syl);
+    }
+  }
+
+  // Only split if there is BOTH lead vocal content AND cleanly closed paren BG
+  if (depth === 0 && lead.length > 0 && bg.length > 0) {
+    const leadText = lead.map((s) => s.text).join("").trim();
+    return {
+      leadText,
+      leadSyllables: lead,
+      background: bg,
+    };
+  }
+
+  return {
+    leadText: line.text,
+    leadSyllables: line.syllables,
+    background: line.background,
+  };
+}
+
 export function buildPreparedItems(
   lines: LyricLine[],
   durationSec: number,
@@ -563,10 +619,12 @@ export function buildPreparedItems(
 
     // Spring (Default) mode: line ends at its real vocal end time so pauses
     // between lines do not keep the previous line highlighted.
+    const splitLine = splitInlineBackground(line);
+    const effectiveText = splitLine.leadText.trim();
     const standaloneBg = isStandaloneAdlib(line);
     const lineKey = `line-${line.startMs}-${i}`;
-    const prepared = line.syllables?.length
-      ? prepareWords(line.syllables, standaloneBg, lineKey)
+    const prepared = splitLine.leadSyllables?.length
+      ? prepareWords(splitLine.leadSyllables, standaloneBg, lineKey)
       : undefined;
 
     items.push({
@@ -575,29 +633,29 @@ export function buildPreparedItems(
       startMs: line.startMs,
       endMs: leadEndMs,
       leadEndMs,
-      text: standaloneBg ? stripOuterParens(trimmed) : trimmed || "…",
+      text: standaloneBg ? stripOuterParens(effectiveText) : effectiveText || "…",
       oppositeAligned: Boolean(line.oppositeAligned),
       isBackground: standaloneBg,
-      isRtl: isRtlText(trimmed),
+      isRtl: isRtlText(effectiveText),
       wordGroups: prepared?.wordGroups,
       flatWords: prepared?.flatWords,
     });
 
     // Background vocals are SEPARATE sibling `.line.bg-line` items with their
     // own startMs/endMs (exact match to Syllable.ts lines 458-569).
-    if (line.background?.length) {
-      const bgStart = line.background[0].startMs;
+    if (splitLine.background?.length) {
+      const bgStart = splitLine.background[0].startMs;
       const bgEnd = Math.max(
         bgStart + 1,
-        line.background[line.background.length - 1].endMs,
+        splitLine.background[splitLine.background.length - 1].endMs,
       );
-      const bgText = line.background
+      const bgText = splitLine.background
         .map((s) => s.text)
         .join("")
         .trim();
       if (bgText) {
         const bgKey = `bg-${bgStart}-${i}`;
-        const bgPrepared = prepareWords(line.background, true, bgKey);
+        const bgPrepared = prepareWords(splitLine.background, true, bgKey);
         items.push({
           kind: "line",
           key: bgKey,

@@ -34,7 +34,7 @@ import {
 } from "../../lib/lyricsEngine";
 import { Spring } from "../../lib/spring";
 import type { Lyrics } from "../../lib/types";
-import { useLyricsProvider } from "../../store/lyrics";
+import { detectSyncKind, useLyricsProvider } from "../../store/lyrics";
 import { usePlayer } from "../../store/player";
 import { useSettings } from "../../store/settings";
 import styles from "../../styles/player.module.css";
@@ -102,6 +102,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   const status = usePlayer((state) => state.status);
   const seek = usePlayer((state) => state.seek);
   const provider = useLyricsProvider((state) => state.provider);
+  const setResolved = useLyricsProvider((state) => state.setResolved);
   const showMidInterludes = useSettings(
     (state) => state.settings?.lyricsInterludeDots ?? true,
   );
@@ -212,6 +213,16 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
     () => normalizeLines(lyrics, duration),
     [lyrics, duration],
   );
+
+  // Report the active resolved source & sync kind to the shared source menu
+  useEffect(() => {
+    if (loading) return;
+    setResolved({
+      trackId,
+      source: lyrics?.source ?? "none",
+      syncKind: detectSyncKind(lyrics),
+    });
+  }, [trackId, lyrics, loading, setResolved]);
   const { items, isSyllableMode, hasDuetLines } = useMemo(
     () => buildPreparedItems(lines, duration, showMidInterludes),
     [lines, duration, showMidInterludes],

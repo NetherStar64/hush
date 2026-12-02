@@ -326,6 +326,11 @@ export interface WaveformData {
   complete: boolean;
 }
 
+export interface EditorWaveform {
+  hopMs: number;
+  peaks: number[];
+}
+
 export interface WaveformEvent {
   trackId: string;
   peaks: number[];

@@ -11,6 +11,7 @@ import type {
   ArtistImageCacheInfo,
   ArtistImageInfo,
   AudioDevice,
+  EditorWaveform,
   GainEvent,
   Genre,
   ImportedLyrics,
@@ -21,6 +22,7 @@ import type {
   OfflineTrack,
   LrcLine,
   LrcMeta,
+  LyricLine,
   Lyrics,
   LyricsMeta,
   LyricsProvider,
@@ -106,6 +108,10 @@ export const api = {
     invoke<ImportedLyrics>("import_lyrics_file", { path }),
   importTtmlLyrics: (trackId: string, path: string) =>
     invoke<Lyrics>("import_ttml_lyrics", { trackId, path }),
+  saveLocalTtmlLyrics: (trackId: string, lines: LyricLine[], meta: LrcMeta) =>
+    invoke<Lyrics>("save_local_ttml_lyrics", { trackId, lines, meta }),
+  exportTtmlFile: (trackId: string, path: string) =>
+    invoke<void>("export_ttml_file", { trackId, path }),
   playerPositionNow: () => invoke<number>("player_position_now"),
   getGenres: () => invoke<Genre[]>("get_genres"),
   getSongsByGenre: (genre: string, size = 200, offset = 0) =>
@@ -139,6 +145,8 @@ export const api = {
     invoke<WaveformData | null>("get_waveform", { id }),
   ensureWaveform: (id: string, duration: number) =>
     invoke<WaveformData | null>("ensure_waveform", { id, duration }),
+  getEditorWaveform: (id: string) =>
+    invoke<EditorWaveform>("get_editor_waveform", { id }),
   scrobble: (id: string, submission: boolean) =>
     invoke<void>("scrobble", { id, submission }),
   setStar: (kind: StarKind, id: string, starred: boolean) =>
@@ -150,6 +158,7 @@ export const api = {
   playerPause: () => invoke<void>("player_pause"),
   playerStop: () => invoke<void>("player_stop"),
   playerSeek: (position: number) => invoke<void>("player_seek", { position }),
+  playerSetRate: (rate: number) => invoke<void>("player_set_rate", { rate }),
   playerSetVolume: (volume: number) =>
     invoke<void>("player_set_volume", { volume }),
   playerSetMute: (muted: boolean) => invoke<void>("player_set_mute", { muted }),

@@ -17,11 +17,19 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
+import { LyricsSourceMenu } from "../components/lyrics/LyricsSourceMenu";
+import {
+  type EditableWordLine,
+  lyricLinesToWordLines,
+  WordTimingEditor,
+  wordLinesToLyricLines,
+} from "../components/lyrics/WordTimingEditor";
 import { ConfirmDialog } from "../components/ui/Dialog";
 import { WaveformSeek } from "../components/ui/WaveformSeek";
 import { formatTime } from "../lib/format";
 import { api } from "../lib/ipc";
 import {
+  cachedLyrics,
   countUntimed,
   formatLrcTime,
   isOutOfOrder,
@@ -30,13 +38,16 @@ import {
   notifyLyricsChanged,
   orderLrcLines,
   parseLrcTime,
+  rememberLyrics,
 } from "../lib/lyrics";
+import { normalizeLines } from "../lib/lyricsEngine";
 import type {
   LrcLine,
   LrcMeta,
   LyricsSource,
   Song,
 } from "../lib/types";
+import { detectSyncKind, useLyricsProvider } from "../store/lyrics";
 import { usePlayer } from "../store/player";
 import { useToast } from "../store/toast";
 import styles from "../styles/lyrics.module.css";
@@ -141,6 +152,8 @@ export function LyricsEditorView() {
 
   const [song, setSong] = useState<Song | null>(null);
   const [lines, setLines] = useState<EditableLine[]>([]);
+  const [wordLines, setWordLines] = useState<EditableWordLine[]>([]);
+  const [editorMode, setEditorMode] = useState<"lines" | "words">("lines");
   const [baseMeta, setBaseMeta] = useState<LrcMeta | null>(null);
   const [source, setSource] = useState<LyricsSource>("none");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -152,6 +165,18 @@ export function LyricsEditorView() {
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [undoCount, setUndoCount] = useState(0);
+  const [lineRate, setLineRate] = useState<number>(1);
+
+  useEffect(() => {
+    return () => {
+      void api.playerSetRate(1).catch(() => {});
+    };
+  }, []);
+
+  const changeLineRate = useCallback((nextRate: number) => {
+    setLineRate(nextRate);
+    void api.playerSetRate(nextRate).catch(() => {});
+  }, []);
 
   const undoStack = useRef<EditableLine[][]>([]);
   const focusUndoPendingRef = useRef<string | null>(null);
@@ -159,6 +184,8 @@ export function LyricsEditorView() {
   linesRef.current = lines;
 
   const currentTrack = usePlayer((state) => state.track);
+  const lyricsProvider = useLyricsProvider((state) => state.provider);
+  const setResolvedLyrics = useLyricsProvider((state) => state.setResolved);
   const playerStatus = usePlayer((state) => state.status);
   const playerPosition = usePlayer((state) => state.position);
   const playerDuration = usePlayer((state) => state.duration);
@@ -185,46 +212,103 @@ export function LyricsEditorView() {
       undoStack.current = [];
       setUndoCount(0);
 
-      const [songResult, local] = await Promise.all([
-        api.getSong(trackId).catch(() => null),
-        api.getLocalLyrics(trackId).catch(() => null),
-      ]);
-
+      const songResult = await api.getSong(trackId).catch(() => null);
       if (cancelled) return;
-
       if (songResult) setSong(songResult);
 
-      if (local) {
-        setLines(toEditable(local.lines));
-        setBaseMeta(local.meta);
-        setSource("local");
-      } else {
-        let serverLyrics = null;
-        try {
-          serverLyrics = await api.getLyrics(
-            trackId,
-            songResult ? lyricsMeta(songResult) : undefined,
-          );
-        } catch {
-          serverLyrics = null;
-        }
-        if (cancelled) return;
+      // Build lookup metadata identically to LyricsPanel so the backend cache
+      // key and LyricsPlus auto-upgrade always resolve the exact same lyrics.
+      const activeTrack = usePlayer.getState().track;
+      const reqMeta =
+        activeTrack?.id === trackId
+          ? lyricsMeta({
+              title: activeTrack.title,
+              artist: activeTrack.artist ?? "",
+              album: activeTrack.album ?? "",
+              duration: activeTrack.duration,
+            })
+          : songResult
+            ? lyricsMeta(songResult)
+            : undefined;
 
-        const hasContent =
-          Boolean(serverLyrics?.synced?.length) || Boolean(serverLyrics?.plain);
-        setLines(toEditable(lyricsToLrcLines(serverLyrics)));
-        setBaseMeta({
-          title: serverLyrics?.title ?? songResult?.title ?? null,
-          artist: serverLyrics?.artist ?? songResult?.artist ?? null,
-          album: serverLyrics?.album ?? songResult?.album ?? null,
-          durationMs: songResult?.duration
-            ? Math.round(songResult.duration * 1000)
-            : null,
-        });
-        setSource(hasContent ? serverLyrics?.source ?? "server" : "none");
-        if (!songResult && !hasContent) {
-          setError("Could not load this track. The server may be unreachable.");
+      let loadedLyrics = cachedLyrics(trackId, lyricsProvider) ?? null;
+      if (!loadedLyrics) {
+        try {
+          loadedLyrics = await api.getLyrics(trackId, reqMeta, lyricsProvider);
+          rememberLyrics(trackId, loadedLyrics, lyricsProvider);
+        } catch {
+          loadedLyrics = null;
         }
+      }
+
+      // Match LyricsPanel's exact auto-upgrade to LyricsPlus for word-synced
+      // lyrics so the editor and player always operate on the exact same timings.
+      if (
+        !cancelled &&
+        loadedLyrics &&
+        lyricsProvider === "auto" &&
+        loadedLyrics.source !== "local" &&
+        !loadedLyrics.synced?.some((line) => line.syllables?.length) &&
+        reqMeta
+      ) {
+        try {
+          const upgraded = await api.getLyrics(trackId, reqMeta, "lyricsplus");
+          const hasWords = Boolean(
+            upgraded.synced?.some((line) => line.syllables?.length),
+          );
+          const hasFallback =
+            !loadedLyrics.synced?.length &&
+            !loadedLyrics.plain &&
+            Boolean(upgraded.synced?.length || upgraded.plain);
+          if (hasWords || hasFallback) {
+            rememberLyrics(trackId, upgraded, "auto");
+            rememberLyrics(trackId, upgraded, "lyricsplus");
+            loadedLyrics = upgraded;
+          }
+        } catch {
+          // Keep initial lyrics if LyricsPlus upgrade fails.
+        }
+      }
+      if (cancelled) return;
+
+      const durSec =
+        (activeTrack?.id === trackId ? activeTrack.duration : undefined) ??
+        songResult?.duration ??
+        0;
+      const normalized = normalizeLines(loadedLyrics, durSec);
+      const hasContent =
+        Boolean(normalized.length) || Boolean(loadedLyrics?.plain);
+      setLines(toEditable(lyricsToLrcLines(loadedLyrics)));
+      const hasWordTimings = Boolean(
+        normalized.some((l) => l.syllables && l.syllables.length > 0),
+      );
+      if (normalized.length) {
+        setWordLines(
+          lyricLinesToWordLines(
+            normalized,
+            durSec > 0 ? Math.round(durSec * 1000) : null,
+          ),
+        );
+        setEditorMode(hasWordTimings ? "words" : "lines");
+      } else {
+        setWordLines([]);
+        setEditorMode("lines");
+      }
+      setBaseMeta({
+        title: loadedLyrics?.title ?? songResult?.title ?? activeTrack?.title ?? null,
+        artist: loadedLyrics?.artist ?? songResult?.artist ?? activeTrack?.artist ?? null,
+        album: loadedLyrics?.album ?? songResult?.album ?? activeTrack?.album ?? null,
+        durationMs: durSec > 0 ? Math.round(durSec * 1000) : null,
+      });
+      const resolvedSource = hasContent ? loadedLyrics?.source ?? "server" : "none";
+      setSource(resolvedSource);
+      setResolvedLyrics({
+        trackId,
+        source: resolvedSource,
+        syncKind: detectSyncKind(loadedLyrics),
+      });
+      if (!songResult && !hasContent) {
+        setError("Could not load this track. The server may be unreachable.");
       }
 
       setSelectedId(null);
@@ -235,7 +319,7 @@ export function LyricsEditorView() {
     return () => {
       cancelled = true;
     };
-  }, [trackId, reloadKey]);
+  }, [trackId, reloadKey, lyricsProvider]);
 
   const timedLines = useMemo(
     () => lines.filter((line) => line.startMs != null),
@@ -269,6 +353,28 @@ export function LyricsEditorView() {
     setUndoCount(undoStack.current.length);
     setDirty(true);
   }, []);
+
+  // Ctrl/Cmd+Z undo shortcut in Lines mode
+  useEffect(() => {
+    if (editorMode !== "lines") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        undo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editorMode, undo]);
 
   const updateLine = useCallback(
     (id: string, patch: Partial<LrcLine>) => {
@@ -455,15 +561,48 @@ export function LyricsEditorView() {
     setDirty(true);
   }, [pushUndo]);
 
-  const saveLyrics = useCallback(async (): Promise<boolean> => {
-    setSaving(true);
-    try {
-      const ordered = orderLrcLines(
-        linesRef.current.map((line) => ({
+  const convertLinesToWords = useCallback(() => {
+    const ordered = orderLrcLines(
+      linesRef.current
+        .filter((l) => l.text.trim().length > 0)
+        .map((line) => ({
           startMs: line.startMs,
           text: line.text,
         })),
-      );
+    );
+    let cursor = 0;
+    const syncedLines = ordered.map((l) => {
+      const startMs = l.startMs ?? cursor;
+      cursor = startMs + 3000;
+      return { startMs, text: l.text };
+    });
+    const converted = lyricLinesToWordLines(
+      syncedLines,
+      duration > 0 ? Math.round(duration * 1000) : baseMeta?.durationMs ?? null,
+    );
+    setWordLines(converted);
+    setEditorMode("words");
+    setDirty(true);
+    toast(`Split ${converted.length} lines into editable words.`);
+  }, [baseMeta?.durationMs, duration, toast]);
+
+  const handleWordLinesChange = useCallback((next: EditableWordLine[]) => {
+    setWordLines(next);
+    setDirty(true);
+  }, []);
+
+  const getExactPositionMs = useCallback(async () => {
+    try {
+      const sec = await api.playerPositionNow();
+      return sec * 1000;
+    } catch {
+      return usePlayer.getState().position * 1000;
+    }
+  }, []);
+
+  const saveLyrics = useCallback(async (): Promise<boolean> => {
+    setSaving(true);
+    try {
       const meta: LrcMeta = {
         title: song?.title ?? baseMeta?.title ?? null,
         artist: song?.artist ?? baseMeta?.artist ?? null,
@@ -473,10 +612,43 @@ export function LyricsEditorView() {
             ? Math.round(duration * 1000)
             : baseMeta?.durationMs ?? null,
       };
+      if (editorMode === "words" && wordLines.length > 0) {
+        const lyricLines = wordLinesToLyricLines(wordLines);
+        const saved = await api.saveLocalTtmlLyrics(trackId, lyricLines, meta);
+        setLines(toEditable(lyricsToLrcLines(saved)));
+        if (saved.synced?.length) {
+          setWordLines(lyricLinesToWordLines(saved.synced, meta.durationMs));
+        }
+        setBaseMeta(meta);
+        setSource("local");
+        setResolvedLyrics({
+          trackId,
+          source: "local",
+          syncKind: detectSyncKind(saved),
+        });
+        setDirty(false);
+        setSelectedId(null);
+        setUndoCount(0);
+        undoStack.current = [];
+        notifyLyricsChanged(trackId);
+        toast("Word-synced TTML lyrics saved.");
+        return true;
+      }
+      const ordered = orderLrcLines(
+        linesRef.current.map((line) => ({
+          startMs: line.startMs,
+          text: line.text,
+        })),
+      );
       const saved = await api.saveLocalLyrics(trackId, ordered, meta);
       setLines(toEditable(saved.lines));
       setBaseMeta(saved.meta);
       setSource("local");
+      setResolvedLyrics({
+        trackId,
+        source: "local",
+        syncKind: saved.synced?.length ? "line" : saved.plain ? "plain" : "none",
+      });
       setDirty(false);
       setSelectedId(null);
       setUndoCount(0);
@@ -490,7 +662,7 @@ export function LyricsEditorView() {
     } finally {
       setSaving(false);
     }
-  }, [trackId, song, baseMeta, duration, toast]);
+  }, [trackId, song, baseMeta, duration, toast, editorMode, wordLines, setResolvedLyrics]);
 
   const handleImport = useCallback(async () => {
     try {
@@ -507,6 +679,15 @@ export function LyricsEditorView() {
       if (/\.(ttml|xml)$/i.test(path)) {
         const imported = await api.importTtmlLyrics(trackId, path);
         setLines(toEditable(lyricsToLrcLines(imported)));
+        if (imported.synced?.length) {
+          setWordLines(
+            lyricLinesToWordLines(
+              imported.synced,
+              duration > 0 ? Math.round(duration * 1000) : null,
+            ),
+          );
+          setEditorMode("words");
+        }
         setSource("local");
         setDirty(false);
         setSelectedId(null);
@@ -548,6 +729,17 @@ export function LyricsEditorView() {
           song?.title ||
           "lyrics",
       );
+      if (editorMode === "words" && wordLines.length > 0) {
+        const path = await save({
+          defaultPath: `${baseName}.ttml`,
+          filters: [{ name: "TTML lyrics", extensions: ["ttml"] }],
+        });
+        if (!path) return;
+        const target = path.toLowerCase().endsWith(".ttml") ? path : `${path}.ttml`;
+        await api.exportTtmlFile(trackId, target);
+        toast("Exported .ttml file.");
+        return;
+      }
       const path = await save({
         defaultPath: `${baseName}.lrc`,
         filters: [{ name: "LRC lyrics", extensions: ["lrc"] }],
@@ -559,7 +751,7 @@ export function LyricsEditorView() {
     } catch (err) {
       usePlayer.getState().reportError(String(err));
     }
-  }, [dirty, source, saveLyrics, song, trackId, toast]);
+  }, [dirty, source, saveLyrics, song, trackId, toast, editorMode, wordLines.length]);
 
   const handleDelete = useCallback(async () => {
     try {
@@ -591,16 +783,6 @@ export function LyricsEditorView() {
     navigate("/lyrics");
   };
 
-  const sourceLabel =
-    source === "local"
-      ? "Local"
-      : source === "lyricsplus"
-        ? "LyricsPlus"
-        : source === "lrclib"
-          ? "LRCLIB"
-          : source === "server"
-            ? "Server"
-            : "New";
   const subtitle = [song?.artist, song?.album].filter(Boolean).join(" · ");
 
   if (loading) {
@@ -627,17 +809,7 @@ export function LyricsEditorView() {
           </div>
         </div>
         <div className={styles.headActions}>
-          <span
-            className={`${styles.status} ${
-              source === "local"
-                ? styles.statusLocal
-                : source === "lyricsplus" || source === "lrclib" || source === "server"
-                  ? styles.statusSynced
-                  : styles.statusNone
-            }`}
-          >
-            {sourceLabel}
-          </span>
+          <LyricsSourceMenu trackId={trackId} variant="editor" />
           <button
             type="button"
             className={`${ui.button} ${ui.ghost}`}
@@ -677,6 +849,7 @@ export function LyricsEditorView() {
         </div>
       </header>
 
+      {editorMode === "lines" ? (
       <div className={styles.transport}>
         <button
           type="button"
@@ -704,11 +877,60 @@ export function LyricsEditorView() {
           ariaLabel="Track position"
           height={42}
         />
+        <div className={styles.speedPills} role="group" aria-label="Playback speed">
+          {([0.5, 0.75, 1] as const).map((opt) => (
+            <button
+              key={opt}
+              type="button"
+              className={`${styles.speedPill} ${lineRate === opt ? styles.speedPillActive : ""}`}
+              onClick={() => changeLineRate(opt)}
+              title={`Play at ${opt}x speed`}
+            >
+              {opt}x
+            </button>
+          ))}
+        </div>
         <span className={styles.rowMeta}>
           {isCurrent ? "" : "Load the track to sync"}
         </span>
       </div>
+      ) : null}
 
+      <div className={styles.modeSwitchRow}>
+        <div className={ui.segmented} role="tablist" aria-label="Lyrics editor mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={editorMode === "lines"}
+            className={`${ui.segment} ${editorMode === "lines" ? ui.segmentActive : ""}`}
+            onClick={() => setEditorMode("lines")}
+          >
+            Lines (LRC)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={editorMode === "words"}
+            className={`${ui.segment} ${editorMode === "words" ? ui.segmentActive : ""}`}
+            onClick={() => {
+              if (!wordLines.length && lines.length > 0) {
+                convertLinesToWords();
+              } else {
+                setEditorMode("words");
+              }
+            }}
+          >
+            Words &amp; Syllables (TTML)
+          </button>
+        </div>
+        <span className={styles.rowMeta}>
+          {editorMode === "words"
+            ? `${wordLines.length} lines · saves as .ttml`
+            : `${lines.length} lines · saves as .lrc`}
+        </span>
+      </div>
+
+      {editorMode === "lines" ? (
       <div className={styles.toolbar}>
         <div className={styles.toolGroup}>
           <button
@@ -794,6 +1016,7 @@ export function LyricsEditorView() {
           <kbd>T</kbd>
         </button>
       </div>
+      ) : null}
 
       {error ? (
         <div className={`${styles.banner} ${styles.bannerError}`}>
@@ -815,7 +1038,7 @@ export function LyricsEditorView() {
         </div>
       ) : null}
 
-      {!isCurrent ? (
+      {!isCurrent && editorMode === "lines" ? (
         <div className={styles.banner}>
           <Info size={15} />
           <span>
@@ -848,17 +1071,25 @@ export function LyricsEditorView() {
         </div>
       ) : null}
 
-      {lines.length ? (
-        <div className={styles.linesHead}>
-          <span />
-          <span>Time</span>
-          <span>Line</span>
-          <span />
-          <span />
-        </div>
-      ) : null}
-
-      <div className={styles.lines}>
+      {editorMode === "words" ? (
+        <WordTimingEditor
+          trackId={trackId}
+          durationSec={duration}
+          wordLines={wordLines}
+          positionMs={position * 1000}
+          isCurrent={isCurrent}
+          playing={playing}
+          onPlayToggle={handlePlay}
+          onChange={handleWordLinesChange}
+          onSeek={(sec) => {
+            if (isCurrent) seek(sec);
+          }}
+          onConvertFromLines={convertLinesToWords}
+          getExactPositionMs={getExactPositionMs}
+        />
+      ) : (
+        <>
+          <div className={styles.lines}>
         {lines.map((line, index) => {
           const isSelected = line.id === selectedId;
           const near =
@@ -874,6 +1105,16 @@ export function LyricsEditorView() {
                 isSelected ? styles.lineSelected : ""
               } ${near ? styles.lineActive : ""}`}
               onMouseDown={() => setSelectedId(line.id)}
+              onDoubleClick={() => {
+                if (line.startMs != null && isCurrent) {
+                  seek(line.startMs / 1000);
+                }
+              }}
+              title={
+                line.startMs != null
+                  ? "Double-click to jump playback to this line"
+                  : undefined
+              }
             >
               <span className={styles.lineIndex}>
                 {String(index + 1).padStart(2, "0")}
@@ -957,6 +1198,8 @@ export function LyricsEditorView() {
           </span>
         </div>
       ) : null}
+        </>
+      )}
 
       <ConfirmDialog
         open={deleteOpen}
