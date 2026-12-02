@@ -651,9 +651,8 @@ fn decode_editor_waveform(uri: &str) -> Result<EditorWaveform> {
                 if let Ok(mut guard) = acc_probe.lock() {
                     let (ref mut peaks, ref mut cur_max, ref mut count) = *guard;
                     if peaks.len() < 45_000 {
-                        for chunk in map.as_slice().chunks_exact(2) {
-                            let sample =
-                                (i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32768.0).abs();
+                        for &chunk in map.as_slice().as_chunks::<2>().0 {
+                            let sample = (i16::from_le_bytes(chunk) as f32 / 32768.0).abs();
                             if sample > *cur_max {
                                 *cur_max = sample;
                             }
