@@ -4,6 +4,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AdvancedEvent,
   Album,
+  AlignGranularity,
+  AlignModelId,
   AlignModelProgress,
   AlignModelStatus,
   CredentialsUpdate,
@@ -114,12 +116,43 @@ export const api = {
     invoke<Lyrics>("save_local_ttml_lyrics", { trackId, lines, meta }),
   exportTtmlFile: (trackId: string, path: string) =>
     invoke<void>("export_ttml_file", { trackId, path }),
-  getAlignModelStatus: () =>
-    invoke<AlignModelStatus>("get_align_model_status"),
-  downloadAlignModel: () =>
-    invoke<AlignModelStatus>("download_align_model"),
-  autoAlignLyricsLines: (trackId: string, plainLines: string[]) =>
-    invoke<LyricLine[]>("auto_align_lyrics_lines", { trackId, plainLines }),
+  getAlignModelStatus: (modelId?: AlignModelId) =>
+    invoke<AlignModelStatus>("get_align_model_status", {
+      modelId: modelId ?? null,
+    }),
+  downloadAlignModel: (modelId?: AlignModelId) =>
+    invoke<AlignModelStatus>("download_align_model", {
+      modelId: modelId ?? null,
+    }),
+  autoAlignLyricsLines: (
+    trackId: string,
+    plainLines: string[],
+    modelId?: AlignModelId,
+  ) =>
+    invoke<LyricLine[]>("auto_align_lyrics_lines", {
+      trackId,
+      plainLines,
+      modelId: modelId ?? null,
+    }),
+  autoAlignLyricsSyllablesDebug: (
+    trackId: string,
+    lines: LyricLine[],
+    options?: {
+      modelId?: AlignModelId;
+      granularity?: AlignGranularity;
+      vocalFilter?: boolean;
+    },
+  ) =>
+    invoke<import("./types").SyllableAlignDebugResult>(
+      "auto_align_lyrics_syllables_debug",
+      {
+        trackId,
+        lines,
+        modelId: options?.modelId ?? null,
+        granularity: options?.granularity ?? null,
+        vocalFilter: options?.vocalFilter ?? null,
+      },
+    ),
   onAlignModelProgress: (handler: (progress: AlignModelProgress) => void) =>
     listen<AlignModelProgress>("align://model-progress", (event) =>
       handler(event.payload),

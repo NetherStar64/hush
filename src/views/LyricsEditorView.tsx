@@ -19,6 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { LyricsSourceMenu } from "../components/lyrics/LyricsSourceMenu";
+import { SyllableAlignDebugModal } from "../components/lyrics/SyllableAlignDebugModal";
 import {
   type EditableWordLine,
   lyricLinesToWordLines,
@@ -168,6 +169,7 @@ export function LyricsEditorView() {
   const [undoCount, setUndoCount] = useState(0);
   const [lineRate, setLineRate] = useState<number>(1);
   const [alignStatus, setAlignStatus] = useState<string | null>(null);
+  const [syllableDebugOpen, setSyllableDebugOpen] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -993,6 +995,16 @@ export function LyricsEditorView() {
             ? `${wordLines.length} lines · saves as .ttml`
             : `${lines.length} lines · saves as .lrc`}
         </span>
+        <button
+          type="button"
+          className={styles.toolButton}
+          onClick={() => setSyllableDebugOpen(true)}
+          disabled={!timedLines.length && !wordLines.length}
+          title="Align syllables/words independently per line with MMS-300M / Wav2Vec2 and inspect CTC predictions"
+        >
+          <Sparkles size={12} />
+          ML Syllable Sync &amp; Debug
+        </button>
       </div>
 
       {editorMode === "lines" ? (
@@ -1276,6 +1288,38 @@ export function LyricsEditorView() {
         </>
       )}
 
+      <SyllableAlignDebugModal
+        open={syllableDebugOpen}
+        trackId={trackId}
+        lines={
+          editorMode === "words" && wordLines.length > 0
+            ? wordLinesToLyricLines(wordLines)
+            : timedLines
+                .filter((l) => l.text.trim().length > 0)
+                .map((l) => ({
+                  startMs: l.startMs ?? 0,
+                  text: l.text,
+                }))
+        }
+        isCurrent={isCurrent}
+        onClose={() => setSyllableDebugOpen(false)}
+        onSeek={(sec) => {
+          if (isCurrent) seek(sec);
+        }}
+        onApply={(alignedLines) => {
+          const durMs = duration > 0 ? Math.round(duration * 1000) : null;
+          setWordLines(lyricLinesToWordLines(alignedLines, durMs));
+          setEditorMode("words");
+          setDirty(true);
+          setResolvedLyrics({
+            trackId,
+            source,
+            syncKind: "word",
+            mlSynced: true,
+          });
+          toast(`Applied ML syllable timings to ${alignedLines.length} lines.`);
+        }}
+      />
       <ConfirmDialog
         open={deleteOpen}
         title="Delete local lyrics?"

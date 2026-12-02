@@ -276,6 +276,7 @@ pub fn run() {
             commands::get_align_model_status,
             commands::download_align_model,
             commands::auto_align_lyrics_lines,
+            commands::auto_align_lyrics_syllables_debug,
             commands::player_position_now,
             commands::list_audio_devices,
             commands::get_genres,

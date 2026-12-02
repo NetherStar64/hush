@@ -1,13 +1,23 @@
-//! Local ML forced alignment for lyrics using Wav2Vec2 CTC via ONNX Runtime (`ort`).
+//! Local ML forced alignment for lyrics using ONNX Runtime (`ort`) CTC models.
 //!
-//! Decodes track audio to 16 kHz mono PCM via GStreamer, runs chunked ONNX
-//! inference on `onnx-community/wav2vec2-base-960h-ONNX` (INT8, ~95 MB,
-//! downloaded on demand), and performs exact CTC Viterbi forced alignment
-//! against known lyric lines to produce accurate line-level timestamps.
+//! Supports two downloadable INT8 ONNX models:
+//! - `mms-300m-fa` (`romara-labs/mms-300m-1130-forced-aligner-ONNX`, ~356 MB):
+//!   Meta's 300M-parameter Massively Multilingual Speech Forced Aligner (1,130+
+//!   languages, 31-token CTC vocab, high resistance to background music & rap).
+//! - `wav2vec2-base` (`onnx-community/wav2vec2-base-960h-ONNX`, ~95 MB):
+//!   Lightweight English Wav2Vec2-Base-960h (32-token CTC vocab, fast on CPU).
+//!
+//! Provides both:
+//! 1. **Line-by-line global CTC forced alignment** for plain unsynced lyrics.
+//! 2. **Independent windowed syllable/word CTC alignment** with full acoustic
+//!    debug telemetry (greedy CTC transcript, vocal activity curve, per-syllable
+//!    confidence, and fast-rap regularization).
 
 use std::collections::HashMap;
+use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use futures_util::StreamExt;
 use gstreamer as gst;
@@ -15,25 +25,18 @@ use gstreamer::prelude::*;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
 use crate::error::{HushError, Result};
-use crate::server::types::LyricLine;
-
-pub const ALIGN_MODEL_NAME: &str = "wav2vec2-base-960h (INT8)";
-const ALIGN_MODEL_FILENAME: &str = "wav2vec2-base-960h-int8.onnx";
-const ALIGN_MODEL_URL: &str =
-    "https://huggingface.co/onnx-community/wav2vec2-base-960h-ONNX/resolve/main/onnx/model_int8.onnx";
+use crate::server::types::{LyricLine, LyricSyllable};
 
 const SAMPLE_RATE: usize = 16_000;
-/// Wav2Vec2 CNN feature extractor stride is 320 samples (20 ms per frame at 16 kHz).
+/// Wav2Vec2 / MMS CNN feature extractor stride is 320 samples (20 ms/frame at 16 kHz).
 const FRAME_HOP_SAMPLES: usize = 320;
 const FRAME_MS: f64 = 20.0;
-const VOCAB_SIZE: usize = 32;
 const BLANK_ID: usize = 0;
-const SPACE_ID: usize = 4;
 
 /// 25s core + 2.5s overlap on each side = 30s inference windows.
 const CHUNK_CORE_SAMPLES: usize = 25 * SAMPLE_RATE;
@@ -42,9 +45,198 @@ const CHUNK_OVERLAP_SAMPLES: usize = 2_500 * (SAMPLE_RATE / 1000);
 /// Cap decoded audio at 15 minutes to keep memory bounded on unusually long files.
 const MAX_PCM_SAMPLES: usize = 15 * 60 * SAMPLE_RATE;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum AlignModelId {
+    #[default]
+    Wav2Vec2Base,
+    Mms300mFa,
+}
+
+impl AlignModelId {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Wav2Vec2Base => "Wav2Vec2-Base 960h (INT8 · 95 MB)",
+            Self::Mms300mFa => "MMS-300M Forced Aligner (INT8 · 356 MB)",
+        }
+    }
+
+    fn filename(self) -> &'static str {
+        match self {
+            Self::Wav2Vec2Base => "wav2vec2-base-960h-int8.onnx",
+            Self::Mms300mFa => "mms-300m-1130-forced-aligner-q8.onnx",
+        }
+    }
+
+    fn url(self) -> &'static str {
+        match self {
+            Self::Wav2Vec2Base => {
+                "https://huggingface.co/onnx-community/wav2vec2-base-960h-ONNX/resolve/main/onnx/model_int8.onnx"
+            }
+            Self::Mms300mFa => {
+                "https://huggingface.co/romara-labs/mms-300m-1130-forced-aligner-ONNX/resolve/main/model.q8.onnx"
+            }
+        }
+    }
+
+    fn vocab_size(self) -> usize {
+        match self {
+            Self::Wav2Vec2Base => 32,
+            Self::Mms300mFa => 31,
+        }
+    }
+
+    fn min_valid_bytes(self) -> u64 {
+        match self {
+            Self::Wav2Vec2Base => 10_000_000,
+            Self::Mms300mFa => 100_000_000,
+        }
+    }
+
+    fn space_id(self) -> Option<usize> {
+        match self {
+            Self::Wav2Vec2Base => Some(4), // '|'
+            Self::Mms300mFa => None,       // MMS-FA uses <blank>=0 between words
+        }
+    }
+
+    fn char_to_id(self, ch: char) -> Option<usize> {
+        let folded = fold_latin(ch);
+        match self {
+            Self::Wav2Vec2Base => match folded {
+                'E' => Some(5),
+                'T' => Some(6),
+                'A' => Some(7),
+                'O' => Some(8),
+                'N' => Some(9),
+                'I' => Some(10),
+                'H' => Some(11),
+                'S' => Some(12),
+                'R' => Some(13),
+                'D' => Some(14),
+                'L' => Some(15),
+                'U' => Some(16),
+                'M' => Some(17),
+                'W' => Some(18),
+                'C' => Some(19),
+                'F' => Some(20),
+                'G' => Some(21),
+                'Y' => Some(22),
+                'P' => Some(23),
+                'B' => Some(24),
+                'V' => Some(25),
+                'K' => Some(26),
+                '\'' => Some(27),
+                'X' => Some(28),
+                'J' => Some(29),
+                'Q' => Some(30),
+                'Z' => Some(31),
+                _ => None,
+            },
+            Self::Mms300mFa => match folded {
+                'A' => Some(4),
+                'I' => Some(5),
+                'E' => Some(6),
+                'N' => Some(7),
+                'O' => Some(8),
+                'U' => Some(9),
+                'T' => Some(10),
+                'S' => Some(11),
+                'R' => Some(12),
+                'M' => Some(13),
+                'K' => Some(14),
+                'L' => Some(15),
+                'D' => Some(16),
+                'G' => Some(17),
+                'H' => Some(18),
+                'Y' => Some(19),
+                'B' => Some(20),
+                'P' => Some(21),
+                'W' => Some(22),
+                'C' => Some(23),
+                'V' => Some(24),
+                'J' => Some(25),
+                'Z' => Some(26),
+                'F' => Some(27),
+                '\'' => Some(28),
+                'Q' => Some(29),
+                'X' => Some(30),
+                _ => None,
+            },
+        }
+    }
+
+    fn id_to_char(self, id: usize) -> Option<char> {
+        match self {
+            Self::Wav2Vec2Base => match id {
+                4 => Some(' '),
+                5 => Some('e'),
+                6 => Some('t'),
+                7 => Some('a'),
+                8 => Some('o'),
+                9 => Some('n'),
+                10 => Some('i'),
+                11 => Some('h'),
+                12 => Some('s'),
+                13 => Some('r'),
+                14 => Some('d'),
+                15 => Some('l'),
+                16 => Some('u'),
+                17 => Some('m'),
+                18 => Some('w'),
+                19 => Some('c'),
+                20 => Some('f'),
+                21 => Some('g'),
+                22 => Some('y'),
+                23 => Some('p'),
+                24 => Some('b'),
+                25 => Some('v'),
+                26 => Some('k'),
+                27 => Some('\''),
+                28 => Some('x'),
+                29 => Some('j'),
+                30 => Some('q'),
+                31 => Some('z'),
+                _ => None,
+            },
+            Self::Mms300mFa => match id {
+                4 => Some('a'),
+                5 => Some('i'),
+                6 => Some('e'),
+                7 => Some('n'),
+                8 => Some('o'),
+                9 => Some('u'),
+                10 => Some('t'),
+                11 => Some('s'),
+                12 => Some('r'),
+                13 => Some('m'),
+                14 => Some('k'),
+                15 => Some('l'),
+                16 => Some('d'),
+                17 => Some('g'),
+                18 => Some('h'),
+                19 => Some('y'),
+                20 => Some('b'),
+                21 => Some('p'),
+                22 => Some('w'),
+                23 => Some('c'),
+                24 => Some('v'),
+                25 => Some('j'),
+                26 => Some('z'),
+                27 => Some('f'),
+                28 => Some('\''),
+                29 => Some('q'),
+                30 => Some('x'),
+                _ => None,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlignModelStatus {
+    pub model_id: AlignModelId,
     pub ready: bool,
     pub size_bytes: u64,
     pub model_name: String,
@@ -53,20 +245,85 @@ pub struct AlignModelStatus {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlignModelProgress {
+    pub model_id: AlignModelId,
     pub downloaded: u64,
     pub total: Option<u64>,
     pub stage: String,
 }
 
-/// Manages the cached ONNX model, lazy ONNX Runtime session, and per-track
-/// aligned line cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AlignGranularity {
+    #[default]
+    Syllables,
+    Words,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlignedSyllableDebug {
+    pub text: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub confidence: f32,
+    pub regularized: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlignedLineDebug {
+    pub line_index: usize,
+    pub text: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub window_start_ms: u64,
+    pub window_end_ms: u64,
+    pub greedy_transcript: String,
+    pub mean_confidence: f32,
+    /// Per-frame `1.0 - P(<blank>)` inside `[window_start_ms, window_end_ms]` at 20 ms/frame.
+    pub vocal_activity: Vec<f32>,
+    pub syllables: Vec<AlignedSyllableDebug>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyllableAlignDebugResult {
+    pub model_id: AlignModelId,
+    pub model_name: String,
+    pub vocal_filter: bool,
+    pub granularity: AlignGranularity,
+    pub hop_ms: u32,
+    pub duration_ms: u64,
+    pub elapsed_ms: u64,
+    pub mean_confidence: f32,
+    pub regularized_count: usize,
+    pub lines: Vec<AlignedLineDebug>,
+    pub aligned_lines: Vec<LyricLine>,
+}
+
+/// Flat row-major 50 Hz log-probability matrix `[frames, vocab_size]`.
+pub struct FrameLogProbs {
+    pub frames: usize,
+    pub vocab_size: usize,
+    pub data: Vec<f32>,
+}
+
+impl FrameLogProbs {
+    #[inline]
+    pub fn row(&self, t: usize) -> &[f32] {
+        let off = t * self.vocab_size;
+        &self.data[off..off + self.vocab_size]
+    }
+}
+
+/// Manages cached ONNX models, lazy ONNX Runtime sessions, and per-track caches.
 #[derive(Clone)]
 pub struct AlignEngine {
     model_dir: PathBuf,
     http: reqwest::Client,
-    session: Arc<Mutex<Option<Session>>>,
-    /// In-memory cache of `(track_id, text_hash) -> aligned LyricLine[]`.
-    cache: Arc<Mutex<HashMap<String, Vec<LyricLine>>>>,
+    sessions: Arc<Mutex<HashMap<AlignModelId, Session>>>,
+    /// In-memory cache of `(track_id, text_hash) -> line-aligned LyricLine[]`.
+    line_cache: Arc<Mutex<HashMap<String, Vec<LyricLine>>>>,
 }
 
 impl AlignEngine {
@@ -74,35 +331,36 @@ impl AlignEngine {
         Self {
             model_dir: app_data_dir.join("models"),
             http,
-            session: Arc::new(Mutex::new(None)),
-            cache: Arc::new(Mutex::new(HashMap::new())),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            line_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    pub fn model_path(&self) -> PathBuf {
-        self.model_dir.join(ALIGN_MODEL_FILENAME)
+    pub fn model_path(&self, model_id: AlignModelId) -> PathBuf {
+        self.model_dir.join(model_id.filename())
     }
 
-    pub fn status(&self) -> AlignModelStatus {
-        let path = self.model_path();
+    pub fn status(&self, model_id: AlignModelId) -> AlignModelStatus {
+        let path = self.model_path(model_id);
         let meta = std::fs::metadata(&path).ok();
         let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-        let ready = size_bytes > 10_000_000;
+        let ready = size_bytes >= model_id.min_valid_bytes();
         AlignModelStatus {
+            model_id,
             ready,
             size_bytes,
-            model_name: ALIGN_MODEL_NAME.to_string(),
+            model_name: model_id.display_name().to_string(),
         }
     }
 
     pub fn get_cached(&self, track_id: &str, lines: &[String]) -> Option<Vec<LyricLine>> {
         let key = align_cache_key(track_id, lines);
-        self.cache.lock().ok()?.get(&key).cloned()
+        self.line_cache.lock().ok()?.get(&key).cloned()
     }
 
     pub fn put_cached(&self, track_id: &str, lines: &[String], aligned: Vec<LyricLine>) {
         let key = align_cache_key(track_id, lines);
-        if let Ok(mut guard) = self.cache.lock() {
+        if let Ok(mut guard) = self.line_cache.lock() {
             if guard.len() >= 64 {
                 guard.clear();
             }
@@ -110,10 +368,10 @@ impl AlignEngine {
         }
     }
 
-    /// Download the INT8 Wav2Vec2 ONNX model from HuggingFace if not already on disk.
-    pub async fn ensure_model(&self, app: &AppHandle) -> Result<PathBuf> {
-        let path = self.model_path();
-        if self.status().ready {
+    /// Download the requested INT8 ONNX model from HuggingFace if not already on disk.
+    pub async fn ensure_model(&self, app: &AppHandle, model_id: AlignModelId) -> Result<PathBuf> {
+        let path = self.model_path(model_id);
+        if self.status(model_id).ready {
             return Ok(path);
         }
 
@@ -123,6 +381,7 @@ impl AlignEngine {
         let _ = app.emit(
             "align://model-progress",
             AlignModelProgress {
+                model_id,
                 downloaded: 0,
                 total: None,
                 stage: "downloading".to_string(),
@@ -130,7 +389,7 @@ impl AlignEngine {
         );
 
         let response =
-            self.http.get(ALIGN_MODEL_URL).send().await.map_err(|e| {
+            self.http.get(model_id.url()).send().await.map_err(|e| {
                 HushError::Other(format!("Failed to download alignment model: {e}"))
             })?;
 
@@ -158,6 +417,7 @@ impl AlignEngine {
                 let _ = app.emit(
                     "align://model-progress",
                     AlignModelProgress {
+                        model_id,
                         downloaded,
                         total,
                         stage: "downloading".to_string(),
@@ -172,6 +432,7 @@ impl AlignEngine {
         let _ = app.emit(
             "align://model-progress",
             AlignModelProgress {
+                model_id,
                 downloaded,
                 total: Some(downloaded),
                 stage: "ready".to_string(),
@@ -180,36 +441,17 @@ impl AlignEngine {
         Ok(path)
     }
 
-    /// Run full ML line-by-line forced alignment on `audio_uri` for `plain_lines`.
-    pub fn align_lines_blocking(
+    fn run_inference(
         &self,
+        model_id: AlignModelId,
         model_path: &Path,
-        audio_uri: &str,
-        plain_lines: &[String],
-    ) -> Result<Vec<LyricLine>> {
-        let non_empty: Vec<String> = plain_lines
-            .iter()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect();
-        if non_empty.is_empty() {
-            return Err(HushError::Other("No lyric lines to align.".into()));
-        }
-
-        // 1. Decode track to 16 kHz mono F32LE PCM via GStreamer.
-        let pcm = decode_pcm_16k(audio_uri)?;
-        if pcm.len() < SAMPLE_RATE / 2 {
-            return Err(HushError::Other(
-                "Decoded audio is too short to align.".into(),
-            ));
-        }
-
-        // 2. Load (or reuse) the ONNX Runtime session and run chunked Wav2Vec2 inference.
+        pcm: &[f32],
+    ) -> Result<FrameLogProbs> {
         let mut guard = self
-            .session
+            .sessions
             .lock()
             .map_err(|_| HushError::Other("Aligner session lock poisoned.".into()))?;
-        if guard.is_none() {
+        if let std::collections::hash_map::Entry::Vacant(entry) = guard.entry(model_id) {
             let env = ort::init()
                 .build()
                 .map_err(|e| HushError::Other(format!("ONNX environment init failed: {e}")))?;
@@ -224,20 +466,198 @@ impl AlignEngine {
                 .map_err(|e| HushError::Other(format!("ONNX threads config failed: {e}")))?
                 .commit_from_file(model_path)
                 .map_err(|e| {
-                    HushError::Other(format!("Failed to load Wav2Vec2 ONNX model: {e}"))
+                    HushError::Other(format!("Failed to load ONNX alignment model: {e}"))
                 })?;
-            *guard = Some(session);
+            entry.insert(session);
         }
         let session = guard
-            .as_mut()
+            .get_mut(&model_id)
             .ok_or_else(|| HushError::Other("ONNX session unavailable.".into()))?;
 
-        let log_probs = run_chunked_wav2vec2(session, &pcm)?;
-        drop(guard);
+        run_chunked_ctc(session, pcm, model_id.vocab_size())
+    }
 
-        // 3. Exact CTC Viterbi forced alignment across all lines.
-        let aligned = ctc_viterbi_align_lines(&log_probs, &non_empty)?;
-        Ok(aligned)
+    /// Run global ML line-by-line forced alignment on `audio_uri` for `plain_lines`.
+    pub fn align_lines_blocking(
+        &self,
+        model_id: AlignModelId,
+        model_path: &Path,
+        audio_uri: &str,
+        plain_lines: &[String],
+    ) -> Result<Vec<LyricLine>> {
+        let non_empty: Vec<String> = plain_lines
+            .iter()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if non_empty.is_empty() {
+            return Err(HushError::Other("No lyric lines to align.".into()));
+        }
+
+        let mut pcm = decode_pcm_16k(audio_uri)?;
+        if pcm.len() < SAMPLE_RATE / 2 {
+            return Err(HushError::Other(
+                "Decoded audio is too short to align.".into(),
+            ));
+        }
+        apply_vocal_bandpass(&mut pcm);
+
+        let log_probs = self.run_inference(model_id, model_path, &pcm)?;
+        ctc_viterbi_align_lines(&log_probs, model_id, &non_empty)
+    }
+
+    /// Run independent per-line windowed syllable/word CTC forced alignment
+    /// with full debug telemetry (greedy CTC transcript, vocal activity curve,
+    /// per-syllable confidence, and fast-rap regularization).
+    pub fn align_syllables_blocking(
+        &self,
+        model_id: AlignModelId,
+        model_path: &Path,
+        audio_uri: &str,
+        timed_lines: &[LyricLine],
+        granularity: AlignGranularity,
+        vocal_filter: bool,
+    ) -> Result<SyllableAlignDebugResult> {
+        let started = Instant::now();
+        if timed_lines.is_empty() {
+            return Err(HushError::Other("No timed lines to align.".into()));
+        }
+
+        let mut pcm = decode_pcm_16k(audio_uri)?;
+        if pcm.len() < SAMPLE_RATE / 2 {
+            return Err(HushError::Other(
+                "Decoded audio is too short to align.".into(),
+            ));
+        }
+        if vocal_filter {
+            apply_vocal_bandpass(&mut pcm);
+        }
+
+        let log_probs = self.run_inference(model_id, model_path, &pcm)?;
+        let duration_ms = ((log_probs.frames as f64) * FRAME_MS).round() as u64;
+
+        let mut debug_lines = Vec::with_capacity(timed_lines.len());
+        let mut aligned_lines = Vec::with_capacity(timed_lines.len());
+        let mut total_conf = 0.0f64;
+        let mut total_syls = 0usize;
+        let mut regularized_count = 0usize;
+
+        for (i, line) in timed_lines.iter().enumerate() {
+            let next_start = timed_lines.get(i + 1).map(|l| l.start_ms);
+            let line_start = line.start_ms;
+            let raw_end = line
+                .end_ms
+                .filter(|&e| e > line_start + 150)
+                .or_else(|| {
+                    next_start
+                        .filter(|&n| n > line_start + 150)
+                        .map(|n| n.min(line_start + 9_000))
+                })
+                .unwrap_or_else(|| (line_start + 4_500).min(duration_ms));
+
+            // Padded search window around this line, bounded so adjacent lines
+            // cannot steal each other's audio.
+            let prev_start = if i > 0 {
+                timed_lines[i - 1].start_ms
+            } else {
+                0
+            };
+            let win_start_ms = line_start
+                .saturating_sub(350)
+                .max(prev_start)
+                .min(duration_ms.saturating_sub(100));
+            let win_end_limit = next_start
+                .map(|n| n.saturating_add(250))
+                .unwrap_or(duration_ms);
+            let win_end_ms = raw_end
+                .saturating_add(300)
+                .min(win_end_limit)
+                .min(duration_ms)
+                .max((win_start_ms + 200).min(duration_ms));
+
+            let f_start = ((win_start_ms as f64) / FRAME_MS).floor() as usize;
+            let f_end = (((win_end_ms as f64) / FRAME_MS).ceil() as usize)
+                .min(log_probs.frames)
+                .max((f_start + 1).min(log_probs.frames));
+
+            let units = split_line_into_units(&line.text, granularity);
+            let (syl_debugs, greedy_transcript, vocal_activity) = align_line_window(
+                &log_probs, model_id, f_start, f_end, line_start, raw_end, &units,
+            );
+
+            let line_conf = if syl_debugs.is_empty() {
+                0.0
+            } else {
+                syl_debugs.iter().map(|s| s.confidence).sum::<f32>() / (syl_debugs.len() as f32)
+            };
+            for s in &syl_debugs {
+                total_conf += s.confidence as f64;
+                total_syls += 1;
+                if s.regularized {
+                    regularized_count += 1;
+                }
+            }
+
+            let out_syls: Vec<LyricSyllable> = syl_debugs
+                .iter()
+                .map(|s| LyricSyllable {
+                    start_ms: s.start_ms,
+                    end_ms: s.end_ms,
+                    text: s.text.clone(),
+                    is_background: line.is_background,
+                })
+                .collect();
+
+            let eff_start = out_syls.first().map(|s| s.start_ms).unwrap_or(line_start);
+            let eff_end = out_syls.last().map(|s| s.end_ms).unwrap_or(raw_end);
+
+            debug_lines.push(AlignedLineDebug {
+                line_index: i,
+                text: line.text.clone(),
+                start_ms: eff_start,
+                end_ms: eff_end,
+                window_start_ms: ((f_start as f64) * FRAME_MS).round() as u64,
+                window_end_ms: ((f_end as f64) * FRAME_MS).round() as u64,
+                greedy_transcript,
+                mean_confidence: line_conf,
+                vocal_activity,
+                syllables: syl_debugs,
+            });
+
+            aligned_lines.push(LyricLine {
+                start_ms: eff_start,
+                end_ms: Some(eff_end),
+                text: line.text.clone(),
+                syllables: if out_syls.is_empty() {
+                    None
+                } else {
+                    Some(out_syls)
+                },
+                background: line.background.clone(),
+                opposite_aligned: line.opposite_aligned,
+                is_background: line.is_background,
+            });
+        }
+
+        let mean_confidence = if total_syls > 0 {
+            (total_conf / total_syls as f64) as f32
+        } else {
+            0.0
+        };
+
+        Ok(SyllableAlignDebugResult {
+            model_id,
+            model_name: model_id.display_name().to_string(),
+            vocal_filter,
+            granularity,
+            hop_ms: FRAME_MS as u32,
+            duration_ms,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            mean_confidence,
+            regularized_count,
+            lines: debug_lines,
+            aligned_lines,
+        })
     }
 }
 
@@ -252,6 +672,62 @@ fn align_cache_key(track_id: &str, lines: &[String]) -> String {
         hash = hash.wrapping_mul(1099511628211);
     }
     format!("{track_id}:{hash:016x}")
+}
+
+/// 2nd-order Butterworth high-pass (120 Hz) + low-pass (4200 Hz) vocal focus filter.
+/// Strips sub-bass/kick drums and cymbal fizz while keeping vocal formants & consonants.
+fn apply_vocal_bandpass(pcm: &mut [f32]) {
+    let fs = SAMPLE_RATE as f64;
+    apply_biquad(pcm, butterworth_highpass(120.0, fs));
+    apply_biquad(pcm, butterworth_lowpass(4200.0, fs));
+}
+
+#[derive(Clone, Copy)]
+struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+}
+
+fn butterworth_highpass(fc: f64, fs: f64) -> Biquad {
+    let w0 = 2.0 * PI * fc / fs;
+    let cos_w0 = w0.cos();
+    let alpha = w0.sin() / std::f64::consts::SQRT_2;
+    let a0 = 1.0 + alpha;
+    Biquad {
+        b0: ((1.0 + cos_w0) * 0.5) / a0,
+        b1: -(1.0 + cos_w0) / a0,
+        b2: ((1.0 + cos_w0) * 0.5) / a0,
+        a1: (-2.0 * cos_w0) / a0,
+        a2: (1.0 - alpha) / a0,
+    }
+}
+
+fn butterworth_lowpass(fc: f64, fs: f64) -> Biquad {
+    let w0 = 2.0 * PI * fc / fs;
+    let cos_w0 = w0.cos();
+    let alpha = w0.sin() / std::f64::consts::SQRT_2;
+    let a0 = 1.0 + alpha;
+    Biquad {
+        b0: ((1.0 - cos_w0) * 0.5) / a0,
+        b1: (1.0 - cos_w0) / a0,
+        b2: ((1.0 - cos_w0) * 0.5) / a0,
+        a1: (-2.0 * cos_w0) / a0,
+        a2: (1.0 - alpha) / a0,
+    }
+}
+
+fn apply_biquad(samples: &mut [f32], q: Biquad) {
+    let (mut z1, mut z2) = (0.0f64, 0.0f64);
+    for s in samples.iter_mut() {
+        let x = *s as f64;
+        let y = q.b0 * x + z1;
+        z1 = q.b1 * x - q.a1 * y + z2;
+        z2 = q.b2 * x - q.a2 * y;
+        *s = y as f32;
+    }
 }
 
 /// Decode any GStreamer-readable URI (local file or HTTP stream) into 16 kHz mono f32 PCM.
@@ -358,11 +834,16 @@ fn decode_pcm_16k(uri: &str) -> Result<Vec<f32>> {
     Ok(pcm)
 }
 
-/// Run Wav2Vec2 ONNX in overlapping 30s chunks and stitch into 50 Hz log-probabilities.
-fn run_chunked_wav2vec2(session: &mut Session, pcm: &[f32]) -> Result<Vec<[f32; VOCAB_SIZE]>> {
+/// Run CTC ONNX model in overlapping 30s chunks and stitch into 50 Hz log-probabilities.
+fn run_chunked_ctc(
+    session: &mut Session,
+    pcm: &[f32],
+    expected_vocab: usize,
+) -> Result<FrameLogProbs> {
     let total_samples = pcm.len();
     let expected_frames = total_samples / FRAME_HOP_SAMPLES;
-    let mut stitched: Vec<[f32; VOCAB_SIZE]> = Vec::with_capacity(expected_frames + 32);
+    let mut data: Vec<f32> = Vec::with_capacity((expected_frames + 32) * expected_vocab);
+    let mut frames = 0usize;
 
     let mut core_start = 0usize;
     while core_start < total_samples {
@@ -370,7 +851,6 @@ fn run_chunked_wav2vec2(session: &mut Session, pcm: &[f32]) -> Result<Vec<[f32; 
         let win_start = core_start.saturating_sub(CHUNK_OVERLAP_SAMPLES);
         let win_end = (core_end + CHUNK_OVERLAP_SAMPLES).min(total_samples);
 
-        // Zero-mean, unit-variance normalize this window (exact Wav2Vec2FeatureExtractor).
         let slice = &pcm[win_start..win_end];
         if slice.len() < 400 {
             break;
@@ -397,15 +877,15 @@ fn run_chunked_wav2vec2(session: &mut Session, pcm: &[f32]) -> Result<Vec<[f32; 
 
         let outputs = session
             .run(ort::inputs![input_tensor])
-            .map_err(|e| HushError::Other(format!("Wav2Vec2 inference failed: {e}")))?;
+            .map_err(|e| HushError::Other(format!("CTC ONNX inference failed: {e}")))?;
 
-        let (shape, data) = outputs[0]
+        let (shape, raw) = outputs[0]
             .try_extract_tensor::<f32>()
-            .map_err(|e| HushError::Other(format!("Failed to read Wav2Vec2 logits: {e}")))?;
+            .map_err(|e| HushError::Other(format!("Failed to read CTC logits: {e}")))?;
 
-        if shape.len() != 3 || shape[2] as usize != VOCAB_SIZE {
+        if shape.len() != 3 || shape[2] as usize != expected_vocab {
             return Err(HushError::Other(format!(
-                "Unexpected Wav2Vec2 output shape: {shape:?}"
+                "Unexpected CTC output shape: {shape:?} (expected vocab {expected_vocab})"
             )));
         }
 
@@ -415,24 +895,29 @@ fn run_chunked_wav2vec2(session: &mut Session, pcm: &[f32]) -> Result<Vec<[f32; 
         let right_end = (left_trim + keep_frames).min(t_frames);
 
         for f in left_trim..right_end {
-            let offset = f * VOCAB_SIZE;
-            let row = &data[offset..offset + VOCAB_SIZE];
-            stitched.push(log_softmax_32(row));
+            let offset = f * expected_vocab;
+            let row = &raw[offset..offset + expected_vocab];
+            push_log_softmax(row, &mut data);
+            frames += 1;
         }
 
         core_start = core_end;
     }
 
-    if stitched.is_empty() {
+    if frames == 0 {
         return Err(HushError::Other(
-            "Wav2Vec2 produced zero acoustic frames.".into(),
+            "CTC model produced zero acoustic frames.".into(),
         ));
     }
-    Ok(stitched)
+    Ok(FrameLogProbs {
+        frames,
+        vocab_size: expected_vocab,
+        data,
+    })
 }
 
 #[inline]
-fn log_softmax_32(logits: &[f32]) -> [f32; VOCAB_SIZE] {
+fn push_log_softmax(logits: &[f32], out: &mut Vec<f32>) {
     let mut max_v = f32::NEG_INFINITY;
     for &v in logits {
         if v > max_v {
@@ -444,16 +929,13 @@ fn log_softmax_32(logits: &[f32]) -> [f32; VOCAB_SIZE] {
         sum_exp += (v - max_v).exp();
     }
     let log_sum = max_v + sum_exp.ln();
-    let mut out = [0.0f32; VOCAB_SIZE];
-    for (i, &v) in logits.iter().enumerate() {
-        out[i] = v - log_sum;
+    for &v in logits {
+        out.push(v - log_sum);
     }
-    out
 }
 
-/// Map a character (with basic Latin diacritic folding) to a Wav2Vec2 vocab ID.
-fn char_to_vocab_id(ch: char) -> Option<usize> {
-    let folded = match ch {
+fn fold_latin(ch: char) -> char {
+    match ch {
         'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => 'A',
         'ç' | 'Ç' => 'C',
         'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => 'E',
@@ -464,131 +946,177 @@ fn char_to_vocab_id(ch: char) -> Option<usize> {
         'ý' | 'ÿ' | 'Ý' => 'Y',
         '’' | '‘' | '`' => '\'',
         other => other.to_ascii_uppercase(),
-    };
-    match folded {
-        'E' => Some(5),
-        'T' => Some(6),
-        'A' => Some(7),
-        'O' => Some(8),
-        'N' => Some(9),
-        'I' => Some(10),
-        'H' => Some(11),
-        'S' => Some(12),
-        'R' => Some(13),
-        'D' => Some(14),
-        'L' => Some(15),
-        'U' => Some(16),
-        'M' => Some(17),
-        'W' => Some(18),
-        'C' => Some(19),
-        'F' => Some(20),
-        'G' => Some(21),
-        'Y' => Some(22),
-        'P' => Some(23),
-        'B' => Some(24),
-        'V' => Some(25),
-        'K' => Some(26),
-        '\'' => Some(27),
-        'X' => Some(28),
-        'J' => Some(29),
-        'Q' => Some(30),
-        'Z' => Some(31),
-        _ => None,
     }
 }
 
-/// Tokenize a line into Wav2Vec2 vocab IDs (A-Z, ', separated by `|`).
-fn tokenize_line(text: &str) -> Vec<usize> {
+/// Tokenize text into model vocab IDs.
+fn tokenize_text(text: &str, model_id: AlignModelId) -> Vec<usize> {
     let mut out = Vec::new();
+    let space_id = model_id.space_id();
     let mut prev_space = true;
     for ch in text.chars() {
-        if let Some(id) = char_to_vocab_id(ch) {
+        if let Some(id) = model_id.char_to_id(ch) {
             out.push(id);
             prev_space = false;
         } else if (ch.is_whitespace() || ch == '-' || ch == '—' || ch == '/') && !prev_space {
-            out.push(SPACE_ID);
+            if let Some(sp) = space_id {
+                out.push(sp);
+            }
             prev_space = true;
         }
     }
-    while out.last() == Some(&SPACE_ID) {
-        out.pop();
+    if let Some(sp) = space_id {
+        while out.last() == Some(&sp) {
+            out.pop();
+        }
     }
     out
 }
 
-/// Exact CTC Viterbi forced alignment of `lines` against 50 Hz `log_probs`.
-///
-/// Returns one `LyricLine` per input line with globally optimal `start_ms` and
-/// `end_ms`. Long instrumental intros, bridges, and pauses are absorbed by the
-/// CTC `<pad>` blank state.
-pub fn ctc_viterbi_align_lines(
-    log_probs: &[[f32; VOCAB_SIZE]],
-    lines: &[String],
-) -> Result<Vec<LyricLine>> {
-    let t_len = log_probs.len();
-    if t_len == 0 || lines.is_empty() {
-        return Err(HushError::Other(
-            "Cannot run CTC alignment on empty audio or lyrics.".into(),
-        ));
-    }
+/// Split a single word into natural orthographic syllables while preserving
+/// exact punctuation and capitalization.
+pub fn split_word_to_syllables(word: &str) -> Vec<String> {
+    let chars: Vec<char> = word.chars().collect();
+    let is_vowel = |c: char| matches!(fold_latin(c), 'A' | 'E' | 'I' | 'O' | 'U' | 'Y');
+    let is_alpha = |c: char| fold_latin(c).is_ascii_alphabetic();
 
-    // Build flat token sequence across all lines, recording each line's token span.
-    let mut tokens: Vec<usize> = Vec::new();
-    let mut line_spans: Vec<Option<(usize, usize)>> = Vec::with_capacity(lines.len());
-
-    for line in lines {
-        let toks = tokenize_line(line);
-        if toks.is_empty() {
-            line_spans.push(None);
-            continue;
+    // Find vowel nuclei indices (contiguous vowel clusters).
+    let mut nuclei: Vec<(usize, usize)> = Vec::new();
+    let mut idx = 0;
+    while idx < chars.len() {
+        if is_vowel(chars[idx]) {
+            let start = idx;
+            while idx < chars.len() && is_vowel(chars[idx]) {
+                idx += 1;
+            }
+            nuclei.push((start, idx));
+        } else {
+            idx += 1;
         }
-        if !tokens.is_empty() {
-            tokens.push(SPACE_ID);
+    }
+
+    // Drop silent trailing 'e' nucleus (e.g. "like", "make", "time") if another nucleus precedes it.
+    if nuclei.len() > 1 {
+        let last_alpha = chars.iter().rposition(|&c| is_alpha(c));
+        if let (Some(la), Some(&(ns, ne))) = (last_alpha, nuclei.last()) {
+            if ne - ns == 1 && ns == la && fold_latin(chars[ns]) == 'E' {
+                // Keep "-le" after consonant (e.g. "lit-tle", "peo-ple").
+                let is_consonant_le =
+                    ns >= 2 && fold_latin(chars[ns - 1]) == 'L' && !is_vowel(chars[ns - 2]);
+                if !is_consonant_le {
+                    nuclei.pop();
+                }
+            }
         }
-        let start = tokens.len();
-        tokens.extend_from_slice(&toks);
-        let end = tokens.len(); // exclusive
-        line_spans.push(Some((start, end)));
     }
 
-    if tokens.is_empty() {
-        return Err(HushError::Other(
-            "Lyrics contain no alignable Latin characters.".into(),
-        ));
+    if nuclei.len() <= 1 {
+        return vec![word.to_string()];
     }
 
-    // CTC extended state sequence: [BLANK, tok[0], BLANK, tok[1], ..., BLANK]
+    let mut cut_points = Vec::with_capacity(nuclei.len() - 1);
+    for pair in nuclei.windows(2) {
+        let prev_end = pair[0].1;
+        let next_start = pair[1].0;
+        let gap = next_start.saturating_sub(prev_end);
+        let cut = match gap {
+            0 => next_start,
+            1 => prev_end, // V-CV (e.g. "o-ver", "con-fi-dent")
+            2 => {
+                // Keep common onset clusters together (e.g. "th", "ch", "sh", "tr", "pr", "bl").
+                let c0 = fold_latin(chars[prev_end]);
+                let c1 = fold_latin(chars[prev_end + 1]);
+                let cluster = matches!(
+                    (c0, c1),
+                    ('T' | 'C' | 'S' | 'P' | 'W', 'H')
+                        | ('B' | 'C' | 'D' | 'F' | 'G' | 'P' | 'T', 'R')
+                        | ('B' | 'C' | 'F' | 'G' | 'P' | 'S', 'L')
+                );
+                if cluster {
+                    prev_end
+                } else {
+                    prev_end + 1
+                }
+            }
+            _ => prev_end + 1,
+        };
+        cut_points.push(cut);
+    }
+
+    let mut out = Vec::with_capacity(cut_points.len() + 1);
+    let mut start = 0;
+    for cut in cut_points {
+        if cut > start && cut < chars.len() {
+            out.push(chars[start..cut].iter().collect());
+            start = cut;
+        }
+    }
+    if start < chars.len() {
+        out.push(chars[start..].iter().collect());
+    }
+    out
+}
+
+/// Split a lyric line into either words or syllables, preserving trailing spaces
+/// on word boundaries so joining `units` reconstructs the original line.
+fn split_line_into_units(line: &str, granularity: AlignGranularity) -> Vec<String> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut units = Vec::new();
+    for (w_idx, word) in words.iter().enumerate() {
+        let trailing = if w_idx + 1 < words.len() { " " } else { "" };
+        match granularity {
+            AlignGranularity::Words => units.push(format!("{word}{trailing}")),
+            AlignGranularity::Syllables => {
+                let mut syls = split_word_to_syllables(word);
+                if let Some(last) = syls.last_mut() {
+                    last.push_str(trailing);
+                }
+                units.extend(syls);
+            }
+        }
+    }
+    units
+}
+
+/// Core CTC Viterbi forced alignment over a contiguous frame range `[f_start, f_end)`.
+/// Returns `(tok_first_frame, tok_last_frame, tok_mean_confidence)` with frame
+/// indices relative to `f_start`.
+fn run_ctc_viterbi_window(
+    log_probs: &FrameLogProbs,
+    f_start: usize,
+    f_end: usize,
+    tokens: &[usize],
+) -> Option<(Vec<usize>, Vec<usize>, Vec<f32>)> {
+    let t_len = f_end.saturating_sub(f_start);
     let num_tokens = tokens.len();
-    let s_len = 2 * num_tokens + 1;
-
-    // Guard against degenerate case where lyrics have more tokens than audio frames.
-    if num_tokens >= t_len {
-        return Err(HushError::Other(
-            "Audio is shorter than the lyric token count.".into(),
-        ));
+    if t_len == 0 || num_tokens == 0 || num_tokens >= t_len {
+        return None;
     }
 
+    let s_len = 2 * num_tokens + 1;
     let mut state_tok = vec![BLANK_ID; s_len];
     for (i, &tok) in tokens.iter().enumerate() {
         state_tok[2 * i + 1] = tok;
     }
 
-    // Compact backpointer table: 0 = stay, 1 = from s-1, 2 = from s-2.
     let mut back = vec![0u8; t_len * s_len];
     let mut prev = vec![f32::NEG_INFINITY; s_len];
     let mut curr = vec![f32::NEG_INFINITY; s_len];
 
-    // Initialization at t = 0: can start at blank (0) or first token (1).
-    prev[0] = log_probs[0][BLANK_ID];
+    let row0 = log_probs.row(f_start);
+    prev[0] = row0[BLANK_ID];
     if s_len > 1 {
-        prev[1] = log_probs[0][state_tok[1]];
+        prev[1] = row0[state_tok[1]];
     }
 
-    for (t, lp) in log_probs.iter().enumerate().skip(1) {
+    for t in 1..t_len {
+        let lp = log_probs.row(f_start + t);
         let row_off = t * s_len;
         curr.fill(f32::NEG_INFINITY);
 
-        // Feasibility bounds so we don't waste work on unreachable states.
         let max_s = (2 * t + 2).min(s_len);
         let min_s = s_len.saturating_sub(2 * (t_len - t) + 1);
 
@@ -618,16 +1146,16 @@ pub fn ctc_viterbi_align_lines(
         std::mem::swap(&mut prev, &mut curr);
     }
 
-    // Best final state is either the trailing blank (s_len - 1) or last token (s_len - 2).
     let mut s = if s_len >= 2 && prev[s_len - 2] > prev[s_len - 1] {
         s_len - 2
     } else {
         s_len - 1
     };
 
-    // Backtrack to find the first and last frame assigned to each token index.
     let mut tok_first = vec![usize::MAX; num_tokens];
     let mut tok_last = vec![0usize; num_tokens];
+    let mut tok_lp_sum = vec![0.0f32; num_tokens];
+    let mut tok_lp_cnt = vec![0u32; num_tokens];
 
     for t in (0..t_len).rev() {
         if s % 2 == 1 {
@@ -638,12 +1166,323 @@ pub fn ctc_viterbi_align_lines(
             if t > tok_last[tok_idx] {
                 tok_last[tok_idx] = t;
             }
+            let lp_val = log_probs.row(f_start + t)[state_tok[s]];
+            tok_lp_sum[tok_idx] += lp_val;
+            tok_lp_cnt[tok_idx] += 1;
         }
         if t > 0 {
             let bp = back[t * s_len + s];
             s = s.saturating_sub(bp as usize);
         }
     }
+
+    let tok_conf: Vec<f32> = tok_lp_sum
+        .iter()
+        .zip(&tok_lp_cnt)
+        .map(|(&sum, &cnt)| {
+            if cnt > 0 {
+                (sum / cnt as f32).exp().clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+
+    Some((tok_first, tok_last, tok_conf))
+}
+
+/// Greedy CTC argmax decode of `[f_start, f_end)` so the debug view can display
+/// literally what the acoustic model heard.
+fn greedy_ctc_decode(
+    log_probs: &FrameLogProbs,
+    model_id: AlignModelId,
+    f_start: usize,
+    f_end: usize,
+) -> (String, Vec<f32>) {
+    let mut transcript = String::new();
+    let mut vocal_activity = Vec::with_capacity(f_end.saturating_sub(f_start));
+    let mut prev_id = BLANK_ID;
+
+    for f in f_start..f_end {
+        let row = log_probs.row(f);
+        let p_blank = row[BLANK_ID].exp().clamp(0.0, 1.0);
+        vocal_activity.push((1.0 - p_blank).clamp(0.0, 1.0));
+
+        let mut best_id = 0usize;
+        let mut best_v = f32::NEG_INFINITY;
+        for (id, &v) in row.iter().enumerate() {
+            if v > best_v {
+                best_v = v;
+                best_id = id;
+            }
+        }
+        if best_id != prev_id && best_id != BLANK_ID {
+            if let Some(ch) = model_id.id_to_char(best_id) {
+                transcript.push(ch);
+            }
+        }
+        prev_id = best_id;
+    }
+
+    (transcript.trim().to_string(), vocal_activity)
+}
+
+/// Align one line's units (syllables or words) inside `[f_start, f_end)` with
+/// fast-rap / low-confidence regularization.
+fn align_line_window(
+    log_probs: &FrameLogProbs,
+    model_id: AlignModelId,
+    f_start: usize,
+    f_end: usize,
+    fallback_start_ms: u64,
+    fallback_end_ms: u64,
+    units: &[String],
+) -> (Vec<AlignedSyllableDebug>, String, Vec<f32>) {
+    let (greedy, vocal_activity) = greedy_ctc_decode(log_probs, model_id, f_start, f_end);
+    if units.is_empty() {
+        return (Vec::new(), greedy, vocal_activity);
+    }
+
+    // Build flat token sequence for this line's units.
+    let mut tokens: Vec<usize> = Vec::new();
+    let mut unit_spans: Vec<Option<(usize, usize)>> = Vec::with_capacity(units.len());
+    let space_id = model_id.space_id();
+
+    for (idx, unit) in units.iter().enumerate() {
+        let toks = tokenize_text(unit, model_id);
+        if toks.is_empty() {
+            unit_spans.push(None);
+            continue;
+        }
+        let start = tokens.len();
+        tokens.extend_from_slice(&toks);
+        let end = tokens.len();
+        unit_spans.push(Some((start, end)));
+        // Insert word-space token after words that end with whitespace (for Wav2Vec2-Base).
+        if unit.ends_with(' ') && idx + 1 < units.len() {
+            if let Some(sp) = space_id {
+                tokens.push(sp);
+            }
+        }
+    }
+
+    // Proportional fallback if audio window is too short (e.g. ultra-fast rap) or non-Latin.
+    let viterbi = run_ctc_viterbi_window(log_probs, f_start, f_end, &tokens);
+    let Some((tok_first, tok_last, tok_conf)) = viterbi else {
+        return (
+            proportional_fallback(units, fallback_start_ms, fallback_end_ms),
+            greedy,
+            vocal_activity,
+        );
+    };
+
+    let mut raw: Vec<AlignedSyllableDebug> = Vec::with_capacity(units.len());
+    for (i, unit) in units.iter().enumerate() {
+        if let Some((ts, te)) = unit_spans[i] {
+            let f0 = (ts..te)
+                .map(|k| tok_first[k])
+                .filter(|&f| f != usize::MAX)
+                .min();
+            let f1 = (ts..te).map(|k| tok_last[k]).max().unwrap_or(0);
+            let conf = if te > ts {
+                (ts..te).map(|k| tok_conf[k]).sum::<f32>() / ((te - ts) as f32)
+            } else {
+                0.0
+            };
+            if let Some(first_rel) = f0 {
+                let s_ms = (((f_start + first_rel) as f64) * FRAME_MS).round() as u64;
+                let e_ms = (((f_start + f1 + 1) as f64) * FRAME_MS).round() as u64;
+                raw.push(AlignedSyllableDebug {
+                    text: unit.clone(),
+                    start_ms: s_ms,
+                    end_ms: e_ms.max(s_ms + 20),
+                    confidence: conf,
+                    regularized: false,
+                });
+                continue;
+            }
+        }
+        raw.push(AlignedSyllableDebug {
+            text: unit.clone(),
+            start_ms: 0,
+            end_ms: 0,
+            confidence: 0.0,
+            regularized: true,
+        });
+    }
+
+    // Fast-rap & low-confidence safeguard:
+    // Any unit that collapsed (<= 20ms with very low confidence < 0.12) or had no
+    // tokens is interpolated proportionally by character weight between its
+    // nearest confident neighbors, and adjacent overlaps are cleaned up.
+    regularize_syllables(&mut raw, fallback_start_ms, fallback_end_ms);
+    (raw, greedy, vocal_activity)
+}
+
+fn proportional_fallback(
+    units: &[String],
+    start_ms: u64,
+    end_ms: u64,
+) -> Vec<AlignedSyllableDebug> {
+    let safe_end = end_ms.max(start_ms + (units.len() as u64) * 60);
+    let span = (safe_end - start_ms) as f64;
+    let total_w: f64 = units
+        .iter()
+        .map(|u| u.trim().chars().count().max(1) as f64)
+        .sum();
+    let mut cursor = start_ms as f64;
+    units
+        .iter()
+        .enumerate()
+        .map(|(i, u)| {
+            let w = u.trim().chars().count().max(1) as f64;
+            let share = (w / total_w.max(1.0)) * span;
+            let s = cursor.round() as u64;
+            let e = if i + 1 == units.len() {
+                safe_end
+            } else {
+                (cursor + share).round() as u64
+            };
+            cursor += share;
+            AlignedSyllableDebug {
+                text: u.clone(),
+                start_ms: s,
+                end_ms: e.max(s + 30),
+                confidence: 0.0,
+                regularized: true,
+            }
+        })
+        .collect()
+}
+
+fn regularize_syllables(syls: &mut [AlignedSyllableDebug], line_start: u64, line_end: u64) {
+    if syls.is_empty() {
+        return;
+    }
+
+    // Mark collapsed low-confidence units for proportional interpolation.
+    let mut needs_fix = vec![false; syls.len()];
+    for (i, s) in syls.iter().enumerate() {
+        let dur = s.end_ms.saturating_sub(s.start_ms);
+        if s.regularized || (dur <= 25 && s.confidence < 0.12) {
+            needs_fix[i] = true;
+        }
+    }
+
+    let mut i = 0;
+    while i < syls.len() {
+        if !needs_fix[i] {
+            i += 1;
+            continue;
+        }
+        let run_start = i;
+        while i < syls.len() && needs_fix[i] {
+            i += 1;
+        }
+        let run_end = i;
+
+        let left_ms = if run_start > 0 {
+            syls[run_start - 1].end_ms
+        } else {
+            line_start
+        };
+        let right_ms = if run_end < syls.len() {
+            syls[run_end]
+                .start_ms
+                .max(left_ms + 60 * (run_end - run_start) as u64)
+        } else {
+            line_end.max(left_ms + 60 * (run_end - run_start) as u64)
+        };
+
+        let span = (right_ms - left_ms) as f64;
+        let total_w: f64 = syls[run_start..run_end]
+            .iter()
+            .map(|u| u.text.trim().chars().count().max(1) as f64)
+            .sum();
+        let mut cursor = left_ms as f64;
+        for (offset, s) in syls[run_start..run_end].iter_mut().enumerate() {
+            let w = s.text.trim().chars().count().max(1) as f64;
+            let share = (w / total_w.max(1.0)) * span;
+            let st = cursor.round() as u64;
+            let en = if run_start + offset + 1 == run_end {
+                right_ms
+            } else {
+                (cursor + share).round() as u64
+            };
+            cursor += share;
+            s.start_ms = st;
+            s.end_ms = en.max(st + 25);
+            s.regularized = true;
+        }
+    }
+
+    // Ensure strict monotonicity and close tiny intra-word gaps (<= 140ms) so
+    // sweeps flow smoothly like human-authored TTML.
+    for idx in 0..syls.len() {
+        if idx > 0 {
+            let prev_end = syls[idx - 1].end_ms;
+            if syls[idx].start_ms < prev_end {
+                syls[idx].start_ms = prev_end;
+            }
+            // Bridge small gaps inside the same multi-syllable word
+            if !syls[idx - 1].text.ends_with(' ')
+                && syls[idx].start_ms.saturating_sub(prev_end) <= 140
+            {
+                syls[idx - 1].end_ms = syls[idx].start_ms;
+            }
+        }
+        if syls[idx].end_ms <= syls[idx].start_ms + 20 {
+            syls[idx].end_ms = syls[idx].start_ms + 25;
+        }
+    }
+}
+
+/// Exact CTC Viterbi forced alignment of `lines` against 50 Hz `log_probs`.
+pub fn ctc_viterbi_align_lines(
+    log_probs: &FrameLogProbs,
+    model_id: AlignModelId,
+    lines: &[String],
+) -> Result<Vec<LyricLine>> {
+    let t_len = log_probs.frames;
+    if t_len == 0 || lines.is_empty() {
+        return Err(HushError::Other(
+            "Cannot run CTC alignment on empty audio or lyrics.".into(),
+        ));
+    }
+
+    let mut tokens: Vec<usize> = Vec::new();
+    let mut line_spans: Vec<Option<(usize, usize)>> = Vec::with_capacity(lines.len());
+    let space_id = model_id.space_id();
+
+    for line in lines {
+        let toks = tokenize_text(line, model_id);
+        if toks.is_empty() {
+            line_spans.push(None);
+            continue;
+        }
+        if !tokens.is_empty() {
+            if let Some(sp) = space_id {
+                tokens.push(sp);
+            }
+        }
+        let start = tokens.len();
+        tokens.extend_from_slice(&toks);
+        let end = tokens.len();
+        line_spans.push(Some((start, end)));
+    }
+
+    if tokens.is_empty() {
+        return Err(HushError::Other(
+            "Lyrics contain no alignable Latin characters.".into(),
+        ));
+    }
+
+    let Some((tok_first, tok_last, _)) = run_ctc_viterbi_window(log_probs, 0, t_len, &tokens)
+    else {
+        return Err(HushError::Other(
+            "Audio is shorter than the lyric token count.".into(),
+        ));
+    };
 
     let total_ms = (t_len as f64 * FRAME_MS).round() as u64;
     let mut results: Vec<LyricLine> = Vec::with_capacity(lines.len());
@@ -691,44 +1530,70 @@ pub fn ctc_viterbi_align_lines(
 mod tests {
     use super::*;
 
+    fn make_log_probs(frames: usize, vocab_size: usize) -> FrameLogProbs {
+        let mut data = vec![-6.0f32; frames * vocab_size];
+        for f in 0..frames {
+            data[f * vocab_size + BLANK_ID] = -0.05;
+        }
+        FrameLogProbs {
+            frames,
+            vocab_size,
+            data,
+        }
+    }
+
+    fn set_active(lp: &mut FrameLogProbs, range: std::ops::Range<usize>, tok: usize) {
+        for f in range {
+            let off = f * lp.vocab_size;
+            lp.data[off + BLANK_ID] = -4.0;
+            lp.data[off + tok] = -0.05;
+        }
+    }
+
     #[test]
     fn ctc_viterbi_aligns_lines_past_instrumental_intro_and_gap() {
-        // 300 frames = 6.0 seconds at 20ms/frame.
-        // Instrumental intro: frames 0..50 (0.0s..1.0s)
-        // Line 1 "HI": frames 50..70 (1.0s..1.4s)
-        // Instrumental gap: frames 70..180 (1.4s..3.6s)
-        // Line 2 "GO": frames 180..210 (3.6s..4.2s)
-        let mut lp = vec![[-6.0f32; VOCAB_SIZE]; 300];
-        for row in &mut lp {
-            row[BLANK_ID] = -0.05;
-        }
-
-        // Line 1: H (11) at frames 50..58, I (10) at frames 60..68
-        for row in &mut lp[50..58] {
-            row[BLANK_ID] = -4.0;
-            row[11] = -0.05;
-        }
-        for row in &mut lp[60..68] {
-            row[BLANK_ID] = -4.0;
-            row[10] = -0.05;
-        }
-
-        // Line 2: G (21) at frames 180..192, O (8) at frames 195..208
-        for row in &mut lp[180..192] {
-            row[BLANK_ID] = -4.0;
-            row[21] = -0.05;
-        }
-        for row in &mut lp[195..208] {
-            row[BLANK_ID] = -4.0;
-            row[8] = -0.05;
-        }
+        let mut lp = make_log_probs(300, 32);
+        // Line 1 "HI": H (11) at 50..58, I (10) at 60..68
+        set_active(&mut lp, 50..58, 11);
+        set_active(&mut lp, 60..68, 10);
+        // Line 2 "GO": G (21) at 180..192, O (8) at 195..208
+        set_active(&mut lp, 180..192, 21);
+        set_active(&mut lp, 195..208, 8);
 
         let lines = vec!["Hi".to_string(), "Go".to_string()];
-        let aligned = ctc_viterbi_align_lines(&lp, &lines).expect("alignment succeeds");
+        let aligned = ctc_viterbi_align_lines(&lp, AlignModelId::Wav2Vec2Base, &lines).expect("ok");
         assert_eq!(aligned.len(), 2);
-        // Line 1 should start right around 1000ms (frame 50)
         assert!((aligned[0].start_ms as i64 - 1000).abs() <= 40);
-        // Line 2 should start right around 3600ms (frame 180)
         assert!((aligned[1].start_ms as i64 - 3600).abs() <= 40);
+    }
+
+    #[test]
+    fn syllable_splitter_handles_common_english_words() {
+        assert_eq!(
+            split_word_to_syllables("confident"),
+            vec!["con", "fi", "dent"]
+        );
+        assert_eq!(split_word_to_syllables("little"), vec!["lit", "tle"]);
+        assert_eq!(split_word_to_syllables("like,"), vec!["like,"]);
+    }
+
+    #[test]
+    fn mms_window_aligner_returns_syllables_and_greedy_transcript() {
+        // MMS-300M-FA vocab: h=18, i=5, g=17, o=8
+        let mut lp = make_log_probs(120, 31);
+        set_active(&mut lp, 10..20, 18); // h
+        set_active(&mut lp, 22..32, 5); // i
+        set_active(&mut lp, 60..70, 17); // g
+        set_active(&mut lp, 72..84, 8); // o
+
+        let units = split_line_into_units("Hi go", AlignGranularity::Syllables);
+        let (syls, greedy, activity) =
+            align_line_window(&lp, AlignModelId::Mms300mFa, 0, 120, 0, 2400, &units);
+        assert_eq!(syls.len(), 2);
+        assert_eq!(greedy, "higo");
+        assert_eq!(activity.len(), 120);
+        assert!((syls[0].start_ms as i64 - 200).abs() <= 40);
+        assert!((syls[1].start_ms as i64 - 1200).abs() <= 40);
+        assert!(syls[0].confidence > 0.7);
     }
 }

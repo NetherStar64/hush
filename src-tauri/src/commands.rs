@@ -743,17 +743,22 @@ pub async fn get_editor_waveform(state: State<'_, AppState>, id: String) -> Resu
 }
 
 #[tauri::command]
-pub fn get_align_model_status(state: State<'_, AppState>) -> crate::align::AlignModelStatus {
-    state.align.status()
+pub fn get_align_model_status(
+    state: State<'_, AppState>,
+    model_id: Option<crate::align::AlignModelId>,
+) -> crate::align::AlignModelStatus {
+    state.align.status(model_id.unwrap_or_default())
 }
 
 #[tauri::command]
 pub async fn download_align_model(
     app: AppHandle,
     state: State<'_, AppState>,
+    model_id: Option<crate::align::AlignModelId>,
 ) -> Result<crate::align::AlignModelStatus> {
-    state.align.ensure_model(&app).await?;
-    Ok(state.align.status())
+    let id = model_id.unwrap_or_default();
+    state.align.ensure_model(&app, id).await?;
+    Ok(state.align.status(id))
 }
 
 #[tauri::command]
@@ -762,12 +767,14 @@ pub async fn auto_align_lyrics_lines(
     state: State<'_, AppState>,
     track_id: String,
     plain_lines: Vec<String>,
+    model_id: Option<crate::align::AlignModelId>,
 ) -> Result<Vec<crate::server::types::LyricLine>> {
+    let model = model_id.unwrap_or_default();
     if let Some(hit) = state.align.get_cached(&track_id, &plain_lines) {
         return Ok(hit);
     }
 
-    let model_path = state.align.ensure_model(&app).await?;
+    let model_path = state.align.ensure_model(&app, model).await?;
     let url = if let Some(local) = state.offline.local_url(&track_id) {
         local
     } else {
@@ -782,7 +789,7 @@ pub async fn auto_align_lyrics_lines(
     let engine = state.align.clone();
     let lines_for_task = plain_lines.clone();
     let aligned = tauri::async_runtime::spawn_blocking(move || {
-        engine.align_lines_blocking(&model_path, &url, &lines_for_task)
+        engine.align_lines_blocking(model, &model_path, &url, &lines_for_task)
     })
     .await
     .map_err(|err| HushError::Other(err.to_string()))??;
@@ -791,6 +798,40 @@ pub async fn auto_align_lyrics_lines(
         .align
         .put_cached(&track_id, &plain_lines, aligned.clone());
     Ok(aligned)
+}
+
+#[tauri::command]
+pub async fn auto_align_lyrics_syllables_debug(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    track_id: String,
+    lines: Vec<crate::server::types::LyricLine>,
+    model_id: Option<crate::align::AlignModelId>,
+    granularity: Option<crate::align::AlignGranularity>,
+    vocal_filter: Option<bool>,
+) -> Result<crate::align::SyllableAlignDebugResult> {
+    let model = model_id.unwrap_or(crate::align::AlignModelId::Mms300mFa);
+    let gran = granularity.unwrap_or_default();
+    let filter = vocal_filter.unwrap_or(true);
+
+    let model_path = state.align.ensure_model(&app, model).await?;
+    let url = if let Some(local) = state.offline.local_url(&track_id) {
+        local
+    } else {
+        build_server(&state)?.stream_url(&track_id)
+    };
+    if url.is_empty() {
+        return Err(HushError::Playback(
+            "Could not resolve stream URL for syllable alignment.".into(),
+        ));
+    }
+
+    let engine = state.align.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.align_syllables_blocking(model, &model_path, &url, &lines, gran, filter)
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))?
 }
 
 #[tauri::command]

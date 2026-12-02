@@ -330,16 +330,56 @@ export interface EditorWaveform {
   peaks: number[];
 }
 
+export type AlignModelId = "wav2vec2-base" | "mms-300m-fa";
+export type AlignGranularity = "syllables" | "words";
+
 export interface AlignModelStatus {
+  modelId: AlignModelId;
   ready: boolean;
   sizeBytes: number;
   modelName: string;
 }
 
 export interface AlignModelProgress {
+  modelId: AlignModelId;
   downloaded: number;
   total: number | null;
   stage: string;
+}
+
+export interface AlignedSyllableDebug {
+  text: string;
+  startMs: number;
+  endMs: number;
+  confidence: number;
+  regularized: boolean;
+}
+
+export interface AlignedLineDebug {
+  lineIndex: number;
+  text: string;
+  startMs: number;
+  endMs: number;
+  windowStartMs: number;
+  windowEndMs: number;
+  greedyTranscript: string;
+  meanConfidence: number;
+  vocalActivity: number[];
+  syllables: AlignedSyllableDebug[];
+}
+
+export interface SyllableAlignDebugResult {
+  modelId: AlignModelId;
+  modelName: string;
+  vocalFilter: boolean;
+  granularity: AlignGranularity;
+  hopMs: number;
+  durationMs: number;
+  elapsedMs: number;
+  meanConfidence: number;
+  regularizedCount: number;
+  lines: AlignedLineDebug[];
+  alignedLines: LyricLine[];
 }
 
 export interface WaveformEvent {
