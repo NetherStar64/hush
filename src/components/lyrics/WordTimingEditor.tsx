@@ -21,8 +21,8 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 
 import { api } from "../../lib/ipc";
 import { formatLrcTime } from "../../lib/lyrics";
-import type { LyricLine, LyricSyllable } from "../../lib/types";
-import { usePlayer } from "../../store/player";
+import { SYNC_TIME_OFFSET_MS } from "../../lib/lyricsEngine";
+import type { EditorWaveform, LyricLine, LyricSyllable } from "../../lib/types";
 import styles from "../../styles/lyrics.module.css";
 import ui from "../../styles/ui.module.css";
 
@@ -230,21 +230,83 @@ export function WordTimingEditor({
   const [loopLine, setLoopLine] = useState(false);
   const [rate, setRate] = useState<number>(1);
   const [zoom, setZoom] = useState<number>(1);
+  const [hiResWave, setHiResWave] = useState<EditorWaveform | null>(null);
+  const [loadingWave, setLoadingWave] = useState(false);
 
-  const peaks = usePlayer((state) => state.waveforms[trackId]?.peaks);
+  // 60fps rate-aware interpolated clock matching LyricsPanel's exact SYNC_TIME_OFFSET_MS
+  const [smoothPosMs, setSmoothPosMs] = useState<number>(positionMs);
+  const clockRef = useRef({
+    targetMs: positionMs,
+    targetAt: performance.now(),
+    smoothMs: positionMs,
+    lastFrameAt: performance.now(),
+  });
+  const rateRef = useRef(rate);
+  rateRef.current = rate;
 
   useEffect(() => {
-    if (!peaks?.length && trackId && durationSec > 0) {
-      void api
-        .ensureWaveform(trackId, durationSec)
-        .then((wf) => {
-          if (wf?.peaks.length) {
-            usePlayer.getState().setWaveform(trackId, wf.peaks, wf.complete);
-          }
-        })
-        .catch(() => {});
+    const now = performance.now();
+    const clock = clockRef.current;
+    clock.targetMs = positionMs;
+    clock.targetAt = now;
+    if (!playing || Math.abs(positionMs - clock.smoothMs) > 400) {
+      clock.smoothMs = positionMs;
+      clock.lastFrameAt = now;
+      setSmoothPosMs(positionMs + SYNC_TIME_OFFSET_MS);
     }
-  }, [peaks?.length, trackId, durationSec]);
+  }, [positionMs, playing]);
+
+  useEffect(() => {
+    if (!playing || !isCurrent) {
+      setSmoothPosMs(positionMs + SYNC_TIME_OFFSET_MS);
+      return;
+    }
+    let raf = 0;
+    clockRef.current.lastFrameAt = performance.now();
+    const tick = () => {
+      const now = performance.now();
+      const clock = clockRef.current;
+      const dtMs = Math.min(Math.max(1, now - clock.lastFrameAt), 64);
+      clock.lastFrameAt = now;
+      const r = rateRef.current;
+      const estimated =
+        clock.targetMs + Math.min(now - clock.targetAt, 450) * r;
+      const diff = estimated - clock.smoothMs;
+      if (Math.abs(diff) > 450) {
+        clock.smoothMs = estimated;
+      } else if (diff >= 0) {
+        clock.smoothMs += dtMs * r + diff * 0.16;
+      } else {
+        clock.smoothMs += dtMs * r * Math.max(0.55, 1 + diff / 250);
+      }
+      setSmoothPosMs(clock.smoothMs + SYNC_TIME_OFFSET_MS);
+      raf = window.requestAnimationFrame(tick);
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
+  }, [playing, isCurrent, positionMs]);
+
+  // Fetch high-resolution 20ms (50fps) waveform for syllable-level alignment
+  useEffect(() => {
+    if (!trackId) return;
+    let cancelled = false;
+    setHiResWave(null);
+    setLoadingWave(true);
+    void api
+      .getEditorWaveform(trackId)
+      .then((wf) => {
+        if (!cancelled) setHiResWave(wf);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingWave(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [trackId]);
+
+  const waveCanvasRef = useRef<HTMLCanvasElement>(null);
 
   const dragRef = useRef<DragState | null>(null);
   const timelineTrackRef = useRef<HTMLDivElement>(null);
@@ -338,9 +400,9 @@ export function WordTimingEditor({
   const playingLineIdx = useMemo(() => {
     if (!isCurrent) return -1;
     return wordLines.findIndex(
-      (l) => positionMs >= l.startMs && positionMs <= l.endMs,
+      (l) => smoothPosMs >= l.startMs && smoothPosMs <= l.endMs,
     );
-  }, [isCurrent, positionMs, wordLines]);
+  }, [isCurrent, smoothPosMs, wordLines]);
 
   const activeLineIdx = selected.lineIdx;
   const focusedLine = wordLines[activeLineIdx] ?? null;
@@ -735,8 +797,8 @@ export function WordTimingEditor({
     : 1000;
   const winSpan = Math.max(1, winEnd - winStart);
   const stagePlayheadPct =
-    isCurrent && positionMs >= winStart && positionMs <= winEnd
-      ? ((positionMs - winStart) / winSpan) * 100
+    isCurrent && smoothPosMs >= winStart && smoothPosMs <= winEnd
+      ? ((smoothPosMs - winStart) / winSpan) * 100
       : null;
 
   // Compute subtle ruler ticks (every 250ms or 500ms depending on zoom)
@@ -747,22 +809,54 @@ export function WordTimingEditor({
     ticks.push(t);
   }
 
-  // Slice waveform peaks for this line's time window
-  const totalMs = Math.max(1, durationSec * 1000);
-  const waveBars = useMemo(() => {
-    if (!peaks?.length || durationSec <= 0) return [];
-    const barCount = Math.round(72 * zoom);
-    const out: number[] = [];
-    for (let i = 0; i < barCount; i += 1) {
-      const ms = winStart + ((i + 0.5) / barCount) * winSpan;
-      const pIdx = Math.min(
-        peaks.length - 1,
-        Math.max(0, Math.floor((ms / totalMs) * peaks.length)),
-      );
-      out.push(peaks[pIdx] ?? 0);
+  // Draw crisp mirrored 20ms-resolution DAW waveform inside the Stage timeline
+  useEffect(() => {
+    const canvas = waveCanvasRef.current;
+    if (!canvas || !hiResWave?.peaks.length) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const width = canvas.clientWidth || 720;
+    const height = canvas.clientHeight || 42;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    ctx.scale(dpr, dpr);
+
+    ctx.clearRect(0, 0, width, height);
+    const midY = height / 2;
+    const hop = Math.max(1, hiResWave.hopMs);
+    const peaks = hiResWave.peaks;
+
+    // Subtle center baseline
+    ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+    ctx.fillRect(0, midY - 0.5, width, 1);
+
+    const barW = 2;
+    const gap = 1;
+    const stepPx = barW + gap;
+    const numBars = Math.max(1, Math.floor(width / stepPx));
+
+    for (let i = 0; i < numBars; i += 1) {
+      const ms = winStart + ((i + 0.5) / numBars) * winSpan;
+      const idx0 = Math.floor(ms / hop);
+      const idx1 = Math.max(idx0 + 1, Math.ceil((ms + winSpan / numBars) / hop));
+      let amp = 0;
+      for (let k = Math.max(0, idx0); k < Math.min(peaks.length, idx1); k += 1) {
+        if (peaks[k] > amp) amp = peaks[k];
+      }
+      const h = Math.max(2, amp * (height * 0.44));
+      const inSelected =
+        focusedWord && ms >= focusedWord.startMs && ms <= focusedWord.endMs;
+      const sung = isCurrent && ms <= smoothPosMs;
+      ctx.fillStyle = inSelected
+        ? "rgba(255, 255, 255, 0.85)"
+        : sung
+          ? "rgba(180, 210, 255, 0.55)"
+          : "rgba(255, 255, 255, 0.28)";
+      ctx.fillRect(i * stepPx, midY - h, barW, h * 2);
     }
-    return out;
-  }, [peaks, durationSec, zoom, winStart, winSpan, totalMs]);
+  }, [hiResWave, winStart, winSpan, zoom, focusedWord, isCurrent, smoothPosMs]);
 
   const scrubTimeline = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!isCurrent) return;
@@ -887,13 +981,15 @@ export function WordTimingEditor({
             {focusedLine.syllables.map((syl, wIdx) => {
               const isSel = selected.lane === "lead" && selected.wordIdx === wIdx;
               const fillPct =
-                !isCurrent || positionMs <= syl.startMs
+                !isCurrent || smoothPosMs <= syl.startMs
                   ? 0
-                  : positionMs >= syl.endMs
+                  : smoothPosMs >= syl.endMs
                     ? 100
-                    : ((positionMs - syl.startMs) /
+                    : ((smoothPosMs - syl.startMs) /
                         Math.max(1, syl.endMs - syl.startMs)) *
                       100;
+              const isWordActive =
+                isCurrent && smoothPosMs >= syl.startMs && smoothPosMs < syl.endMs;
               const joined =
                 !syl.text.endsWith(" ") && wIdx < focusedLine.syllables.length - 1;
               return (
@@ -902,7 +998,9 @@ export function WordTimingEditor({
                   type="button"
                   className={`${styles.stageWord} ${
                     isSel ? styles.stageWordSelected : ""
-                  } ${joined ? styles.stageWordJoined : ""}`}
+                  } ${isWordActive ? styles.stageWordActive : ""} ${
+                    joined ? styles.stageWordJoined : ""
+                  }`}
                   style={{ ["--fill" as string]: `${fillPct.toFixed(1)}%` }}
                   onClick={() => {
                     setSelected({ lineIdx: activeLineIdx, lane: "lead", wordIdx: wIdx });
@@ -921,11 +1019,11 @@ export function WordTimingEditor({
               {focusedLine.background.map((syl, wIdx) => {
                 const isSel = selected.lane === "bg" && selected.wordIdx === wIdx;
                 const fillPct =
-                  !isCurrent || positionMs <= syl.startMs
+                  !isCurrent || smoothPosMs <= syl.startMs
                     ? 0
-                    : positionMs >= syl.endMs
+                    : smoothPosMs >= syl.endMs
                       ? 100
-                      : ((positionMs - syl.startMs) /
+                      : ((smoothPosMs - syl.startMs) /
                           Math.max(1, syl.endMs - syl.startMs)) *
                         100;
                 return (
@@ -979,19 +1077,23 @@ export function WordTimingEditor({
                 })}
               </div>
 
-              {/* Lead Vocal Lane with Waveform Backdrop */}
-              <div className={styles.stageLane} onPointerDown={scrubTimeline}>
-                {waveBars.length > 0 ? (
-                  <div className={styles.stageWaveBg} aria-hidden="true">
-                    {waveBars.map((amp, i) => (
-                      <span
-                        key={i}
-                        style={{ height: `${Math.max(10, Math.round(amp * 92))}%` }}
-                      />
-                    ))}
-                  </div>
-                ) : null}
+              {/* High-Resolution 20ms Audio Waveform Strip */}
+              <div
+                className={styles.stageWaveStrip}
+                onPointerDown={scrubTimeline}
+                title="Click waveform to seek"
+              >
+                {hiResWave?.peaks.length ? (
+                  <canvas ref={waveCanvasRef} className={styles.stageWaveCanvas} />
+                ) : (
+                  <span className={styles.stageWaveLoading}>
+                    {loadingWave ? "Decoding 20ms waveform…" : "Waveform unavailable"}
+                  </span>
+                )}
+              </div>
 
+              {/* Lead Vocal Lane */}
+              <div className={styles.stageLane} onPointerDown={scrubTimeline}>
                 {focusedLine.syllables.map((syl, wIdx) => {
                   const leftPct = ((syl.startMs - winStart) / winSpan) * 100;
                   const widthPct = Math.max(
@@ -1000,7 +1102,7 @@ export function WordTimingEditor({
                   );
                   const isSel = selected.lane === "lead" && selected.wordIdx === wIdx;
                   const isWordPlaying =
-                    isCurrent && positionMs >= syl.startMs && positionMs < syl.endMs;
+                    isCurrent && smoothPosMs >= syl.startMs && smoothPosMs < syl.endMs;
                   return (
                     <div
                       key={`${focusedLine.id}-pill-${wIdx}`}
@@ -1047,7 +1149,7 @@ export function WordTimingEditor({
                     );
                     const isSel = selected.lane === "bg" && selected.wordIdx === wIdx;
                     const isWordPlaying =
-                      isCurrent && positionMs >= syl.startMs && positionMs < syl.endMs;
+                      isCurrent && smoothPosMs >= syl.startMs && smoothPosMs < syl.endMs;
                     return (
                       <div
                         key={`${focusedLine.id}-bgpill-${wIdx}`}

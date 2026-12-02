@@ -1461,3 +1461,31 @@
   background: color-mix(in srgb, var(--danger) 14%, transparent);
   color: var(--danger);
 }
+
+/* ---------- High-res 20ms DAW waveform strip & player-like active glow ---------- */
+.stageWordActive {
+  transform: translateY(-1.5px);
+  filter: drop-shadow(0 0 12px rgba(255, 255, 255, 0.38));
+}
+
+.stageWaveStrip {
+  position: relative;
+  height: 44px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(0, 0, 0, 0.22);
+  cursor: crosshair;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stageWaveCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.stageWaveLoading {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.35);
+}

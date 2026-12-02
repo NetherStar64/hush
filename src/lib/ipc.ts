@@ -11,6 +11,7 @@ import type {
   ArtistImageCacheInfo,
   ArtistImageInfo,
   AudioDevice,
+  EditorWaveform,
   GainEvent,
   Genre,
   ImportedLyrics,
@@ -144,6 +145,8 @@ export const api = {
     invoke<WaveformData | null>("get_waveform", { id }),
   ensureWaveform: (id: string, duration: number) =>
     invoke<WaveformData | null>("ensure_waveform", { id, duration }),
+  getEditorWaveform: (id: string) =>
+    invoke<EditorWaveform>("get_editor_waveform", { id }),
   scrobble: (id: string, submission: boolean) =>
     invoke<void>("scrobble", { id, submission }),
   setStar: (kind: StarKind, id: string, starred: boolean) =>

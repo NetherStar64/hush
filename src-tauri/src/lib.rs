@@ -286,6 +286,7 @@ pub fn run() {
             commands::get_cover_art_url,
             commands::get_waveform,
             commands::ensure_waveform,
+            commands::get_editor_waveform,
             commands::scrobble,
             commands::set_star,
             commands::player_load,

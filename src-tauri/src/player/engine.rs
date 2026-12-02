@@ -593,6 +593,21 @@ impl Engine {
         };
 
         let mut elements: Vec<gst::Element> = Vec::new();
+        // Pitch-preserving time-stretcher for slow-motion lyric editing (passthrough at 1.0x).
+        if let (Ok(st_conv), Ok(scaletempo), Ok(st_post)) = (
+            gst::ElementFactory::make("audioconvert").build(),
+            gst::ElementFactory::make("scaletempo").build(),
+            gst::ElementFactory::make("audioconvert").build(),
+        ) {
+            if chain.add(&st_conv).is_ok()
+                && chain.add(&scaletempo).is_ok()
+                && chain.add(&st_post).is_ok()
+            {
+                elements.push(st_conv);
+                elements.push(scaletempo);
+                elements.push(st_post);
+            }
+        }
         if let Some(rg) = &rg_el {
             elements.push(rg.clone());
         }
