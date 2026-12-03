@@ -38,6 +38,7 @@ export function PlayerBar() {
   const repeat = usePlayer((state) => state.repeat);
   const replaygain = usePlayer((state) => state.replaygain);
   const gainApplied = usePlayer((state) => state.gainApplied);
+  const gainEffectiveMode = usePlayer((state) => state.gainEffectiveMode);
   const toggle = usePlayer((state) => state.toggle);
   const next = usePlayer((state) => state.next);
   const prev = usePlayer((state) => state.prev);
@@ -65,12 +66,17 @@ export function PlayerBar() {
   const playing = status === "playing";
   const hasTrack = Boolean(track);
 
+  const rgModeText =
+    replaygain === "auto"
+      ? `auto · ${gainEffectiveMode === "album" || gainEffectiveMode === "track" ? gainEffectiveMode : "track"}`
+      : replaygain;
+
   const rgLabel =
     replaygain === "off"
       ? null
       : gainApplied != null && Number.isFinite(gainApplied)
-        ? `RG ${replaygain} · ${gainApplied > 0 ? "+" : ""}${gainApplied.toFixed(1)} dB`
-        : `RG ${replaygain}`;
+        ? `RG ${rgModeText} · ${gainApplied > 0 ? "+" : ""}${gainApplied.toFixed(1)} dB`
+        : `RG ${rgModeText}`;
 
   const isLiked = Boolean(
     track &&
