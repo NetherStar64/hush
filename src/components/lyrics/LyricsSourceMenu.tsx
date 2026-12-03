@@ -266,15 +266,16 @@ export function LyricsSourceMenu({
                   aria-checked={alignNwRefine}
                   className={styles.sourceToggleItem}
                   onClick={() => setAlignNwRefine(!alignNwRefine)}
+                  title="Global Needleman–Wunsch refinement: better for long intros, solos, and repeated choruses. Turn off for faster adaptive sync."
                 >
                   <span className={styles.sourceOptionMain}>
                     <span className={styles.sourceOptionTitleRow}>
                       <span className={styles.sourceOptionTitle}>
-                        Needleman–Wunsch refining
+                        Global sync refine
                       </span>
                     </span>
                     <span className={styles.sourceOptionHint}>
-                      Global DP chunk refinement (off = faster Stage 1)
+                      Better for solos &amp; repeats · slower
                     </span>
                   </span>
                   <span

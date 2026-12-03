@@ -491,14 +491,17 @@ export function SyllableAlignDebugModal({
             </div>
           </div>
 
-          <label className={styles.debugCheckbox}>
+          <label
+            className={styles.debugCheckbox}
+            title="Run Stage 2 Needleman–Wunsch global pass to handle long intros, solos, and repeated choruses. Turn off for faster adaptive sequential sync."
+          >
             <input
               type="checkbox"
               checked={nwRefine}
               onChange={(e) => setNwRefine(e.target.checked)}
               disabled={running}
             />
-            <span>Needleman–Wunsch refining</span>
+            <span>Global refine (Needleman–Wunsch)</span>
           </label>
 
           <label className={styles.debugCheckbox}>
