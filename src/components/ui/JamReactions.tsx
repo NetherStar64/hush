@@ -140,22 +140,30 @@ function saveRecent(emoji: string): string[] {
   return next;
 }
 
-/** Extract the first emoji/grapheme cluster or short custom emoji string. */
-function extractCustomEmoji(raw: string): string | null {
+const EMOJI_GRAPHEME_RE =
+  /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3)/u;
+
+/** Extract the first actual emoji grapheme cluster from user input. */
+export function extractCustomEmoji(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  // Require at least one non-ASCII symbol/emoji character so plain search words
-  // like "fire" filter the grid instead of sending literal English text.
-  if (/^[\x20-\x7E]+$/.test(trimmed)) return null;
-  if (typeof Intl !== "undefined" && "Segmenter" in Intl) {
-    const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-    const first = seg.segment(trimmed)[Symbol.iterator]().next().value;
-    if (first?.segment && [...first.segment].length <= 16) {
-      return first.segment;
+
+  const segments: string[] =
+    typeof Intl !== "undefined" && "Segmenter" in Intl
+      ? Array.from(
+          new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(
+            trimmed,
+          ),
+          (part) => part.segment,
+        )
+      : [...trimmed];
+
+  for (const segment of segments) {
+    if (EMOJI_GRAPHEME_RE.test(segment) && [...segment].length <= 16) {
+      return segment;
     }
   }
-  const chars = [...trimmed];
-  return chars.slice(0, 16).join("");
+  return null;
 }
 
 function EmojiPickerBody({
