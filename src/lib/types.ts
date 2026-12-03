@@ -368,6 +368,7 @@ export interface WaveformEvent {
 export interface SpectrumEvent {
   bands: number[];
   detailed?: number[];
+  analyzer?: number[];
 }
 
 export interface AdvancedEvent {

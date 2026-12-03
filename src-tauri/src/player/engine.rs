@@ -20,11 +20,12 @@ const MPRIS_POSITION_INTERVAL: Duration = Duration::from_millis(1000);
 const DISCORD_REFRESH: Duration = Duration::from_secs(12);
 const LEVELS_INTERVAL: Duration = Duration::from_millis(40);
 const SPECTRUM_INTERVAL: Duration = Duration::from_millis(40);
-const SPECTRUM_BANDS: u32 = 96;
+const SPECTRUM_BANDS: u32 = 512;
 const SPECTRUM_OUTPUT_BANDS: usize = 5;
 const SPECTRUM_FLOOR_DB: f64 = -60.0;
 const SPECTRUM_MAX_BOOST_DB: f64 = 36.0;
 const SPECTRUM_DETAILED_BANDS: usize = 32;
+const SPECTRUM_ANALYZER_BANDS: usize = 96;
 const LEVEL_ELEMENT_NAME: &str = "hush-level";
 const SPECTRUM_ELEMENT_NAME: &str = "hush-spectrum";
 
@@ -78,6 +79,7 @@ struct LevelsEvent {
 struct SpectrumEvent {
     bands: [f32; SPECTRUM_OUTPUT_BANDS],
     detailed: [f32; SPECTRUM_DETAILED_BANDS],
+    analyzer: Vec<f32>,
 }
 
 fn log_line(message: &str) {
@@ -214,6 +216,7 @@ struct Engine {
 
     last_spectrum: [f32; SPECTRUM_OUTPUT_BANDS],
     last_detailed_spectrum: [f32; SPECTRUM_DETAILED_BANDS],
+    last_analyzer_spectrum: Vec<f32>,
     last_spectrum_emit: Instant,
 
     last_position_emit: Instant,
@@ -295,6 +298,7 @@ pub fn run(
 
         last_spectrum: [0.0; SPECTRUM_OUTPUT_BANDS],
         last_detailed_spectrum: [0.0; SPECTRUM_DETAILED_BANDS],
+        last_analyzer_spectrum: vec![0.0; SPECTRUM_ANALYZER_BANDS],
         last_spectrum_emit: Instant::now() - SPECTRUM_INTERVAL,
 
         last_position_emit: Instant::now() - POSITION_INTERVAL,
@@ -1490,9 +1494,10 @@ impl Engine {
         }
 
         if name == SPECTRUM_ELEMENT_NAME && structure_name == "spectrum" {
-            let (bands, detailed) = read_spectrum(structure, self.spectrum_boost);
+            let (bands, detailed, analyzer) = read_spectrum(structure, self.spectrum_boost);
             self.last_spectrum = bands;
             self.last_detailed_spectrum = detailed;
+            self.last_analyzer_spectrum = analyzer;
         }
     }
 
@@ -1631,6 +1636,7 @@ impl Engine {
             SpectrumEvent {
                 bands: self.last_spectrum,
                 detailed: self.last_detailed_spectrum,
+                analyzer: self.last_analyzer_spectrum.clone(),
             },
         );
     }
@@ -2099,14 +2105,62 @@ fn aggregate_detailed_spectrum(
     out
 }
 
+fn aggregate_analyzer_spectrum(magnitudes: &[f64], boost_db: f64) -> Vec<f32> {
+    if magnitudes.is_empty() {
+        return vec![0.0; SPECTRUM_ANALYZER_BANDS];
+    }
+
+    let band_count = magnitudes.len();
+    let mut out = vec![0.0_f32; SPECTRUM_ANALYZER_BANDS];
+    const MIN_HZ: f64 = 20.0;
+    const MAX_HZ: f64 = 20_000.0;
+    const NYQUIST_HZ: f64 = 24_000.0;
+    let ratio = MAX_HZ / MIN_HZ;
+    let last = (SPECTRUM_ANALYZER_BANDS - 1) as f64;
+
+    for (i, slot) in out.iter_mut().enumerate() {
+        let f_lo = MIN_HZ * ratio.powf(i as f64 / SPECTRUM_ANALYZER_BANDS as f64);
+        let f_hi = MIN_HZ * ratio.powf((i + 1) as f64 / SPECTRUM_ANALYZER_BANDS as f64);
+        let f_center = (f_lo * f_hi).sqrt();
+
+        let bin_f = (f_center / NYQUIST_HZ) * (band_count - 1) as f64;
+        let lo_idx = (f_lo / NYQUIST_HZ * band_count as f64).floor() as usize;
+        let hi_idx = (f_hi / NYQUIST_HZ * band_count as f64).ceil() as usize;
+
+        let db = if hi_idx > lo_idx + 1 {
+            let start = lo_idx.min(band_count - 1);
+            let end = hi_idx.clamp(start + 1, band_count);
+            let slice = &magnitudes[start..end];
+            let power =
+                slice.iter().map(|d| 10_f64.powf(d / 10.0)).sum::<f64>() / slice.len() as f64;
+            10.0 * power.log10()
+        } else {
+            let i0 = (bin_f.floor() as usize).min(band_count - 1);
+            let i1 = (i0 + 1).min(band_count - 1);
+            let frac = bin_f - i0 as f64;
+            magnitudes[i0] * (1.0 - frac) + magnitudes[i1] * frac
+        };
+
+        let tilt = (i as f64 / last).powf(1.1);
+        *slot = spectrum_band_value(db + (boost_db * 0.75) * tilt) as f32;
+    }
+
+    out
+}
+
 fn read_spectrum(
     structure: &gst::StructureRef,
     boost_db: f64,
-) -> ([f32; SPECTRUM_OUTPUT_BANDS], [f32; SPECTRUM_DETAILED_BANDS]) {
+) -> (
+    [f32; SPECTRUM_OUTPUT_BANDS],
+    [f32; SPECTRUM_DETAILED_BANDS],
+    Vec<f32>,
+) {
     let magnitudes = read_level_array(structure, "magnitude");
     (
         aggregate_spectrum(&magnitudes, boost_db),
         aggregate_detailed_spectrum(&magnitudes, boost_db),
+        aggregate_analyzer_spectrum(&magnitudes, boost_db),
     )
 }
 

@@ -33,9 +33,12 @@ import {
   bandResponseDb,
   compositeResponseDb,
   computeAutoHeadroom,
+  computePeakBoost,
   formatFreqLabel,
+  freqToMusicalNote,
   freqToNormX,
   normXToFreq,
+  qToOctaves,
 } from "../../lib/eqMath";
 import { api, subscribePlayerEvents } from "../../lib/ipc";
 import type {
@@ -62,7 +65,12 @@ const PAD_B = 28;
 const PLOT_W = SVG_W - PAD_L - PAD_R;
 const PLOT_H = SVG_H - PAD_T - PAD_B;
 const FREQ_TICKS = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
-const DB_RANGE = 15;
+const FREQ_MINOR_TICKS = [
+  30, 40, 60, 70, 80, 90, 300, 400, 600, 700, 800, 900, 3000, 4000, 6000, 7000,
+  8000, 9000, 15000,
+];
+const DB_SCALES = [6, 12, 18, 24] as const;
+const ANALYZER_BINS = 96;
 
 const FREQ_REGIONS: { label: string; freq: number }[] = [
   { label: "SUB", freq: 34 },
@@ -136,6 +144,10 @@ export function EqualizerModal() {
   const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [selectedBand, setSelectedBand] = useState(0);
   const [draggingBand, setDraggingBand] = useState<number | null>(null);
+  const [dbScale, setDbScale] = useState<(typeof DB_SCALES)[number]>(12);
+  const [hoverPt, setHoverPt] = useState<{ x: number; y: number; freq: number } | null>(null);
+  const [abSlot, setAbSlot] = useState<"A" | "B">("A");
+  const slotBRef = useRef<EqProfile | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [importName, setImportName] = useState("");
   const [importText, setImportText] = useState("");
@@ -175,19 +187,26 @@ export function EqualizerModal() {
     };
   }, []);
 
-  // Live silky-smooth 32-band monochrome FFT spectrum behind the EQ curve.
+  // High-resolution 96-bin 20 Hz–20 kHz monochrome RTA + peak-hold trace behind the EQ curve.
   useEffect(() => {
     if (!open) return;
-    const target = new Float32Array(32);
-    const smoothed = new Float32Array(32);
+    const target = new Float32Array(ANALYZER_BINS);
+    const smoothed = new Float32Array(ANALYZER_BINS);
+    const peaks = new Float32Array(ANALYZER_BINS);
     let rafId = 0;
 
     const unsubscribe = subscribePlayerEvents({
       spectrum: (event) => {
-        const src = event.detailed;
+        const src = event.analyzer?.length ? event.analyzer : event.detailed;
         if (!src?.length) return;
-        for (let i = 0; i < 32 && i < src.length; i += 1) {
-          target[i] = Math.max(0, Math.min(1, src[i] ?? 0));
+        const len = src.length;
+        for (let i = 0; i < ANALYZER_BINS; i += 1) {
+          const pos = (i / (ANALYZER_BINS - 1)) * (len - 1);
+          const i0 = Math.floor(pos);
+          const i1 = Math.min(len - 1, i0 + 1);
+          const frac = pos - i0;
+          const v = (src[i0] ?? 0) * (1 - frac) + (src[i1] ?? 0) * frac;
+          target[i] = Math.max(0, Math.min(1, v));
         }
       },
     });
@@ -212,11 +231,16 @@ export function EqualizerModal() {
             ctx.clearRect(0, 0, w, h);
 
             let energy = 0;
-            for (let i = 0; i < 32; i += 1) {
+            for (let i = 0; i < ANALYZER_BINS; i += 1) {
               const t = target[i];
-              const rate = t > smoothed[i] ? 0.32 : 0.12;
+              const rate = t > smoothed[i] ? 0.42 : 0.14;
               smoothed[i] += (t - smoothed[i]) * rate;
-              energy += smoothed[i];
+              if (smoothed[i] >= peaks[i]) {
+                peaks[i] = smoothed[i];
+              } else {
+                peaks[i] = Math.max(smoothed[i], peaks[i] - 0.0045);
+              }
+              energy += peaks[i];
             }
 
             if (energy > 0.01) {
@@ -227,43 +251,47 @@ export function EqualizerModal() {
               const bottom = (PAD_T + PLOT_H) * scaleY;
               const plotH = PLOT_H * scaleY;
 
-              const pts: [number, number][] = [];
-              for (let i = 0; i < 32; i += 1) {
-                const x = left + (i / 31) * width;
-                const amp = Math.pow(smoothed[i], 1.15);
-                const y = bottom - amp * plotH * 0.72;
-                pts.push([x, y]);
-              }
+              const traceY = (val: number) => bottom - Math.pow(val, 1.08) * plotH * 0.84;
 
+              // Live FFT filled spectrum
               ctx.beginPath();
               ctx.moveTo(left, bottom);
-              ctx.lineTo(pts[0][0], pts[0][1]);
-              for (let i = 0; i < pts.length - 1; i += 1) {
-                const cx = (pts[i][0] + pts[i + 1][0]) / 2;
-                const cy = (pts[i][1] + pts[i + 1][1]) / 2;
-                ctx.quadraticCurveTo(pts[i][0], pts[i][1], cx, cy);
+              for (let i = 0; i < ANALYZER_BINS; i += 1) {
+                const x = left + (i / (ANALYZER_BINS - 1)) * width;
+                ctx.lineTo(x, traceY(smoothed[i]));
               }
-              const last = pts[pts.length - 1];
-              ctx.lineTo(last[0], last[1]);
               ctx.lineTo(left + width, bottom);
               ctx.closePath();
 
-              const grad = ctx.createLinearGradient(0, bottom - plotH * 0.72, 0, bottom);
-              grad.addColorStop(0, "rgba(255, 255, 255, 0.13)");
-              grad.addColorStop(1, "rgba(255, 255, 255, 0.01)");
+              const grad = ctx.createLinearGradient(0, bottom - plotH * 0.84, 0, bottom);
+              grad.addColorStop(0, "rgba(255, 255, 255, 0.14)");
+              grad.addColorStop(0.65, "rgba(255, 255, 255, 0.05)");
+              grad.addColorStop(1, "rgba(255, 255, 255, 0.005)");
               ctx.fillStyle = grad;
               ctx.fill();
 
+              // Crisp live FFT stroke
               ctx.beginPath();
-              ctx.moveTo(pts[0][0], pts[0][1]);
-              for (let i = 0; i < pts.length - 1; i += 1) {
-                const cx = (pts[i][0] + pts[i + 1][0]) / 2;
-                const cy = (pts[i][1] + pts[i + 1][1]) / 2;
-                ctx.quadraticCurveTo(pts[i][0], pts[i][1], cx, cy);
+              for (let i = 0; i < ANALYZER_BINS; i += 1) {
+                const x = left + (i / (ANALYZER_BINS - 1)) * width;
+                const y = traceY(smoothed[i]);
+                if (i === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
               }
-              ctx.lineTo(last[0], last[1]);
-              ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+              ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
               ctx.lineWidth = 1;
+              ctx.stroke();
+
+              // Delicate peak-hold trace
+              ctx.beginPath();
+              for (let i = 0; i < ANALYZER_BINS; i += 1) {
+                const x = left + (i / (ANALYZER_BINS - 1)) * width;
+                const y = traceY(peaks[i]);
+                if (i === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+              }
+              ctx.strokeStyle = "rgba(255, 255, 255, 0.11)";
+              ctx.lineWidth = 0.8;
               ctx.stroke();
             }
 
@@ -362,18 +390,48 @@ export function EqualizerModal() {
     [updateActiveProfile],
   );
 
-  const dbRange = useMemo(() => {
-    const maxAbs = activeProfile.bands.reduce(
-      (acc, b) => Math.max(acc, Math.abs(b.gain)),
-      0,
-    );
-    return maxAbs > 12 ? 24 : DB_RANGE;
-  }, [activeProfile.bands]);
+  const dbRange = dbScale;
 
-  const dbTicks = useMemo(
-    () => (dbRange > 15 ? [18, 12, 6, 0, -6, -12, -18] : [12, 6, 0, -6, -12]),
-    [dbRange],
+  const { dbTicks, dbMinorTicks } = useMemo(() => {
+    if (dbRange === 6) {
+      return { dbTicks: [6, 4, 2, 0, -2, -4, -6], dbMinorTicks: [5, 3, 1, -1, -3, -5] };
+    }
+    if (dbRange === 12) {
+      return { dbTicks: [12, 6, 0, -6, -12], dbMinorTicks: [9, 3, -3, -9] };
+    }
+    if (dbRange === 18) {
+      return { dbTicks: [18, 12, 6, 0, -6, -12, -18], dbMinorTicks: [15, 9, 3, -3, -9, -15] };
+    }
+    return { dbTicks: [24, 12, 0, -12, -24], dbMinorTicks: [18, 6, -6, -18] };
+  }, [dbRange]);
+
+  const peakBoost = useMemo(
+    () => computePeakBoost(activeProfile.bands),
+    [activeProfile.bands],
   );
+  const netPeak = peakBoost + activeProfile.preamp;
+  const clipRisk = draft.enabled && netPeak > 0.1;
+
+  const cycleDbScale = () => {
+    const idx = DB_SCALES.indexOf(dbScale);
+    setDbScale(DB_SCALES[(idx + 1) % DB_SCALES.length]);
+  };
+
+  const toggleAbSlot = (nextSlot: "A" | "B") => {
+    if (nextSlot === abSlot) return;
+    const current = structuredClone(activeProfile);
+    const other = slotBRef.current ?? makeFlatProfile(activeProfile.id, activeProfile.name);
+    slotBRef.current = current;
+    setAbSlot(nextSlot);
+    updateActiveProfile(
+      (profile) => ({
+        ...profile,
+        preamp: other.preamp,
+        bands: structuredClone(other.bands),
+      }),
+      true,
+    );
+  };
 
   const composite = useMemo(
     () =>
@@ -417,9 +475,19 @@ export function EqualizerModal() {
   };
 
   const onSvgPointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
-    if (draggingBand == null) return;
     const pt = svgPoint(event.clientX, event.clientY);
     if (!pt) return;
+    if (
+      pt.x >= PAD_L &&
+      pt.x <= PAD_L + PLOT_W &&
+      pt.y >= PAD_T &&
+      pt.y <= PAD_T + PLOT_H
+    ) {
+      setHoverPt({ x: pt.x, y: pt.y, freq: xToFreq(pt.x) });
+    } else {
+      setHoverPt(null);
+    }
+    if (draggingBand == null) return;
     const freq = xToFreq(pt.x);
     const gain = yToDb(pt.y, dbRange);
     updateBand(draggingBand, { freq, gain, enabled: true }, false);
@@ -727,6 +795,22 @@ export function EqualizerModal() {
         </div>
 
         <div className={styles.headerRight}>
+          <div className={styles.abGroup} title="Compare A/B EQ curves live">
+            <button
+              type="button"
+              className={`${styles.abBtn} ${abSlot === "A" ? styles.abBtnActive : ""}`}
+              onClick={() => toggleAbSlot("A")}
+            >
+              A
+            </button>
+            <button
+              type="button"
+              className={`${styles.abBtn} ${abSlot === "B" ? styles.abBtnActive : ""}`}
+              onClick={() => toggleAbSlot("B")}
+            >
+              B
+            </button>
+          </div>
           <button
             type="button"
             className={`${styles.iconBtn} ${importOpen ? styles.iconBtnActive : ""}`}
@@ -844,6 +928,7 @@ export function EqualizerModal() {
             className={styles.graphSvg}
             viewBox={`0 0 ${SVG_W} ${SVG_H}`}
             onPointerMove={onSvgPointerMove}
+            onPointerLeave={() => setHoverPt(null)}
             onPointerUp={onSvgPointerUp}
             onPointerCancel={onSvgPointerUp}
             onDoubleClick={onSvgDoubleClick}
@@ -867,6 +952,36 @@ export function EqualizerModal() {
                 {region.label}
               </text>
             ))}
+
+            {/* Minor decade log-frequency grid */}
+            {FREQ_MINOR_TICKS.map((freq) => {
+              const x = freqToX(freq);
+              return (
+                <line
+                  key={`mf-${freq}`}
+                  x1={x}
+                  y1={PAD_T}
+                  x2={x}
+                  y2={PAD_T + PLOT_H}
+                  className={styles.gridMinor}
+                />
+              );
+            })}
+
+            {/* Minor dB grid */}
+            {dbMinorTicks.map((db) => {
+              const y = dbToY(db, dbRange);
+              return (
+                <line
+                  key={`md-${db}`}
+                  x1={PAD_L}
+                  y1={y}
+                  x2={PAD_L + PLOT_W}
+                  y2={y}
+                  className={styles.gridMinor}
+                />
+              );
+            })}
 
             {/* Vertical log-frequency grid */}
             {FREQ_TICKS.map((freq) => {
@@ -915,6 +1030,17 @@ export function EqualizerModal() {
                 </g>
               );
             })}
+
+            {/* Live hover cursor crosshair */}
+            {hoverPt && draggingBand == null ? (
+              <line
+                x1={hoverPt.x}
+                y1={PAD_T}
+                x2={hoverPt.x}
+                y2={PAD_T + PLOT_H}
+                className={styles.cursorLine}
+              />
+            ) : null}
 
             {/* Selected band crosshair guide */}
             {selectedBandObj ? (
@@ -989,18 +1115,48 @@ export function EqualizerModal() {
             })}
           </svg>
 
-          {selectedBandObj ? (
+          <button
+            type="button"
+            className={styles.scaleBtn}
+            onClick={cycleDbScale}
+            title="Cycle vertical dB zoom scale (±6 / ±12 / ±18 / ±24 dB)"
+          >
+            ±{dbRange} dB
+          </button>
+
+          {hoverPt && draggingBand == null ? (
+            <div className={styles.graphHud}>
+              <span>{hoverPt.freq} Hz</span>
+              <span className={styles.hudSep}>·</span>
+              <span>{freqToMusicalNote(hoverPt.freq)}</span>
+              <span className={styles.hudSep}>·</span>
+              <span>
+                Curve{" "}
+                {compositeResponseDb(activeProfile.bands, hoverPt.freq) > 0
+                  ? "+"
+                  : ""}
+                {compositeResponseDb(activeProfile.bands, hoverPt.freq).toFixed(1)}{" "}
+                dB
+              </span>
+            </div>
+          ) : selectedBandObj ? (
             <div className={styles.graphHud}>
               <span>Band {selectedBand + 1}</span>
               <span className={styles.hudSep}>·</span>
-              <span>{Math.round(selectedBandObj.freq)} Hz</span>
+              <span>
+                {Math.round(selectedBandObj.freq)} Hz (
+                {freqToMusicalNote(selectedBandObj.freq)})
+              </span>
               <span className={styles.hudSep}>·</span>
               <span>
                 {selectedBandObj.gain > 0 ? "+" : ""}
                 {selectedBandObj.gain.toFixed(1)} dB
               </span>
               <span className={styles.hudSep}>·</span>
-              <span>Q {selectedBandObj.q.toFixed(2)}</span>
+              <span>
+                Q {selectedBandObj.q.toFixed(2)} (BW{" "}
+                {qToOctaves(selectedBandObj.q).toFixed(2)} oct)
+              </span>
             </div>
           ) : null}
         </div>
@@ -1094,6 +1250,9 @@ export function EqualizerModal() {
                   }}
                 />
               </label>
+              <span className={styles.bwTag}>
+                BW {qToOctaves(selectedBandObj.q).toFixed(2)} oct
+              </span>
               <button
                 type="button"
                 className={`${styles.iconBtn} ${selectedBandObj.enabled ? styles.iconBtnActive : ""}`}
@@ -1139,6 +1298,18 @@ export function EqualizerModal() {
             <span className={styles.preampValue}>
               {activeProfile.preamp > 0 ? "+" : ""}
               {activeProfile.preamp.toFixed(1)} dB
+            </span>
+            <span
+              className={`${styles.peakPill} ${clipRisk ? styles.peakPillClip : ""}`}
+              title={
+                clipRisk
+                  ? `Peak boost + preamp = +${netPeak.toFixed(1)} dB (may clip)`
+                  : `Peak boost: +${peakBoost.toFixed(1)} dB`
+              }
+            >
+              {clipRisk
+                ? `Clip +${netPeak.toFixed(1)} dB`
+                : `Peak +${peakBoost.toFixed(1)} dB`}
             </span>
             <button
               type="button"

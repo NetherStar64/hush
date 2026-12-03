@@ -125,3 +125,45 @@ export function formatFreqLabel(freq: number): string {
   }
   return `${Math.round(freq)}`;
 }
+
+const NOTE_NAMES = [
+  "C",
+  "C#",
+  "D",
+  "D#",
+  "E",
+  "F",
+  "F#",
+  "G",
+  "G#",
+  "A",
+  "A#",
+  "B",
+];
+
+/** Map a frequency in Hz to the nearest musical note (e.g. 440 -> "A4"). */
+export function freqToMusicalNote(freq: number): string {
+  if (!Number.isFinite(freq) || freq <= 0) return "";
+  const midi = Math.round(69 + 12 * Math.log2(freq / 440));
+  const note = NOTE_NAMES[((midi % 12) + 12) % 12];
+  const octave = Math.floor(midi / 12) - 1;
+  return `${note}${octave}`;
+}
+
+/** Convert filter Q factor to bandwidth in octaves. */
+export function qToOctaves(q: number): number {
+  const safeQ = Math.max(0.1, q);
+  return 2 * Math.asinh(1 / (2 * safeQ)) / Math.LN2;
+}
+
+/** Compute the maximum positive EQ boost in dB across 20 Hz - 20 kHz. */
+export function computePeakBoost(bands: EqBand[]): number {
+  let maxBoost = 0;
+  const steps = 160;
+  for (let i = 0; i <= steps; i += 1) {
+    const freq = normXToFreq(i / steps);
+    const db = compositeResponseDb(bands, freq);
+    if (db > maxBoost) maxBoost = db;
+  }
+  return maxBoost;
+}
