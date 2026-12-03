@@ -28,9 +28,11 @@ use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
 use crate::error::{HushError, Result};
-use crate::server::types::LyricLine;
+use crate::server::types::{LyricLine, LyricSyllable};
 
 const SAMPLE_RATE: usize = 16_000;
+const ALIGN_CACHE_SCHEMA_VERSION: &str = "v1";
+const ALIGN_DISK_CACHE_MAX_FILES: usize = 256;
 
 /// Cap decoded audio at 15 minutes to keep memory bounded on unusually long files.
 const MAX_PCM_SAMPLES: usize = 15 * 60 * SAMPLE_RATE;
@@ -80,7 +82,7 @@ pub struct AlignModelProgress {
     pub detail: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlignBlockTrace {
     pub block_index: usize,
@@ -96,7 +98,7 @@ pub struct AlignBlockTrace {
     pub skipped_chunks_before: usize,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlignDiagnostics {
     pub algorithm: String,
@@ -128,7 +130,7 @@ pub enum AlignGranularity {
     Words,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlignedSyllableDebug {
     pub text: String,
@@ -138,7 +140,7 @@ pub struct AlignedSyllableDebug {
     pub regularized: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlignedLineDebug {
     pub line_index: usize,
@@ -154,7 +156,7 @@ pub struct AlignedLineDebug {
     pub syllables: Vec<AlignedSyllableDebug>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyllableAlignDebugResult {
     pub model_id: AlignModelId,
@@ -173,14 +175,18 @@ pub struct SyllableAlignDebugResult {
     pub diagnostics: Option<AlignDiagnostics>,
 }
 
-/// Manages cached Whisper ONNX models, lazy ONNX Runtime sessions, and per-track caches.
+/// Manages cached Whisper ONNX models, lazy ONNX Runtime sessions, and
+/// two-tier (RAM + persistent disk) canonical word-level alignment caches.
 #[derive(Clone)]
 pub struct AlignEngine {
     model_dir: PathBuf,
+    cache_dir: PathBuf,
     http: reqwest::Client,
     whisper_states: Arc<Mutex<HashMap<AlignModelId, crate::whisper_align::WhisperState>>>,
-    /// In-memory cache of `(track_id, model, nw_refine, text_hash) -> line-aligned LyricLine[]`.
-    line_cache: Arc<Mutex<HashMap<String, Vec<LyricLine>>>>,
+    /// In-memory cache of canonical `Words`-granularity `SyllableAlignDebugResult`,
+    /// keyed by `(schema, track_id, model, nw_refine, vocal_filter, text_hash)`.
+    /// Lines, Words, and Syllables outputs are all derived from this single entry.
+    result_cache: Arc<Mutex<HashMap<String, SyllableAlignDebugResult>>>,
     /// Cancellation token for the currently active alignment run.
     /// Starting a new run (`begin_run`) cancels any previous run's token so rapid
     /// settings changes never clobber an in-flight cancellation.
@@ -191,9 +197,10 @@ impl AlignEngine {
     pub fn new(app_data_dir: PathBuf, http: reqwest::Client) -> Self {
         Self {
             model_dir: app_data_dir.join("models"),
+            cache_dir: app_data_dir.join("align-cache"),
             http,
             whisper_states: Arc::new(Mutex::new(HashMap::new())),
-            line_cache: Arc::new(Mutex::new(HashMap::new())),
+            result_cache: Arc::new(Mutex::new(HashMap::new())),
             active_cancel: Arc::new(Mutex::new(Arc::new(AtomicBool::new(false)))),
         }
     }
@@ -265,32 +272,79 @@ impl AlignEngine {
         }
     }
 
-    pub fn get_cached(
+    /// Look up a cached canonical `Words` alignment result in RAM, falling back
+    /// to persistent disk cache (`<app_data_dir>/align-cache/<key>.json`).
+    pub fn get_cached_result(
+        &self,
+        track_id: &str,
+        model_id: AlignModelId,
+        nw_refine: bool,
+        vocal_filter: bool,
+        lines: &[String],
+    ) -> Option<SyllableAlignDebugResult> {
+        let key = align_cache_key(track_id, model_id, nw_refine, vocal_filter, lines);
+        if let Some(hit) = self.result_cache.lock().ok()?.get(&key).cloned() {
+            return Some(hit);
+        }
+        let disk_path = self.cache_dir.join(format!("{key}.json"));
+        let bytes = std::fs::read(&disk_path).ok()?;
+        match serde_json::from_slice::<SyllableAlignDebugResult>(&bytes) {
+            Ok(parsed) => {
+                if let Ok(mut guard) = self.result_cache.lock() {
+                    if guard.len() >= 64 {
+                        guard.clear();
+                    }
+                    guard.insert(key, parsed.clone());
+                }
+                Some(parsed)
+            }
+            Err(_) => {
+                // Corrupt or incompatible cache entry — remove so it gets regenerated.
+                let _ = std::fs::remove_file(&disk_path);
+                None
+            }
+        }
+    }
+
+    /// Persist a canonical `Words` alignment result into RAM and disk cache.
+    pub fn put_cached_result(
+        &self,
+        track_id: &str,
+        model_id: AlignModelId,
+        nw_refine: bool,
+        vocal_filter: bool,
+        lines: &[String],
+        canonical_words: &SyllableAlignDebugResult,
+    ) {
+        let key = align_cache_key(track_id, model_id, nw_refine, vocal_filter, lines);
+        if let Ok(mut guard) = self.result_cache.lock() {
+            if guard.len() >= 64 {
+                guard.clear();
+            }
+            guard.insert(key.clone(), canonical_words.clone());
+        }
+        if std::fs::create_dir_all(&self.cache_dir).is_ok() {
+            if let Ok(json) = serde_json::to_vec(canonical_words) {
+                let tmp_path = self.cache_dir.join(format!("{key}.json.tmp"));
+                let final_path = self.cache_dir.join(format!("{key}.json"));
+                if std::fs::write(&tmp_path, json).is_ok() {
+                    let _ = std::fs::rename(&tmp_path, &final_path);
+                }
+                prune_disk_cache(&self.cache_dir, ALIGN_DISK_CACHE_MAX_FILES);
+            }
+        }
+    }
+
+    /// Convenience lookup for line-only alignment (derived from canonical cached words).
+    pub fn get_cached_lines(
         &self,
         track_id: &str,
         model_id: AlignModelId,
         nw_refine: bool,
         lines: &[String],
     ) -> Option<Vec<LyricLine>> {
-        let key = align_cache_key(track_id, model_id, nw_refine, lines);
-        self.line_cache.lock().ok()?.get(&key).cloned()
-    }
-
-    pub fn put_cached(
-        &self,
-        track_id: &str,
-        model_id: AlignModelId,
-        nw_refine: bool,
-        lines: &[String],
-        aligned: Vec<LyricLine>,
-    ) {
-        let key = align_cache_key(track_id, model_id, nw_refine, lines);
-        if let Ok(mut guard) = self.line_cache.lock() {
-            if guard.len() >= 64 {
-                guard.clear();
-            }
-            guard.insert(key, aligned);
-        }
+        let cached = self.get_cached_result(track_id, model_id, nw_refine, false, lines)?;
+        Some(debug_result_to_lines(&cached))
     }
 
     async fn download_asset_if_missing(
@@ -497,7 +551,9 @@ impl AlignEngine {
         f(state)
     }
 
-    /// Run Whisper line-by-line forced alignment on `audio_uri` for `plain_lines`.
+    /// Run Whisper line-by-line forced alignment on `audio_uri` for `plain_lines`,
+    /// caching the canonical word-level result so switching to Words/Syllables or
+    /// opening the debug studio is an instant cache hit.
     #[allow(clippy::too_many_arguments)]
     pub fn align_lines_blocking(
         &self,
@@ -520,6 +576,19 @@ impl AlignEngine {
             return Err(HushError::Other("No lyric lines to align.".into()));
         }
 
+        let seed_lines: Vec<LyricLine> = non_empty
+            .iter()
+            .map(|text| LyricLine {
+                start_ms: 0,
+                end_ms: None,
+                text: text.clone(),
+                syllables: None,
+                background: None,
+                opposite_aligned: false,
+                is_background: false,
+            })
+            .collect();
+
         let pcm = self.prepare_pcm_blocking(audio_uri, false)?;
         Self::check_cancelled(cancel)?;
 
@@ -536,12 +605,14 @@ impl AlignEngine {
             );
         }
 
-        self.with_whisper_state(whisper_paths, |ws| {
+        let canonical = self.with_whisper_state(whisper_paths, |ws| {
             Self::check_cancelled(cancel)?;
-            crate::whisper_align::whisper_align_lines(
+            crate::whisper_align::whisper_align_syllables_debug(
                 ws,
                 &pcm,
-                &non_empty,
+                &seed_lines,
+                None,
+                false,
                 nw_refine,
                 cancel,
                 |done, total, detail| {
@@ -572,10 +643,14 @@ impl AlignEngine {
                     }
                 },
             )
-        })
+        })?;
+
+        self.put_cached_result(track_id, model_id, nw_refine, false, &non_empty, &canonical);
+        Ok(debug_result_to_lines(&canonical))
     }
 
-    /// Run Whisper syllable/word forced alignment with full debug telemetry.
+    /// Run Whisper syllable/word forced alignment with full debug telemetry,
+    /// caching the canonical word-level result and projecting to `granularity`.
     #[allow(clippy::too_many_arguments)]
     pub fn align_syllables_blocking(
         &self,
@@ -595,6 +670,7 @@ impl AlignEngine {
             return Err(HushError::Other("No timed lines to align.".into()));
         }
 
+        let plain_lines: Vec<String> = timed_lines.iter().map(|l| l.text.clone()).collect();
         let pcm = self.prepare_pcm_blocking(audio_uri, vocal_filter)?;
         Self::check_cancelled(cancel)?;
 
@@ -611,13 +687,13 @@ impl AlignEngine {
             );
         }
 
-        self.with_whisper_state(whisper_paths, |ws| {
+        let canonical = self.with_whisper_state(whisper_paths, |ws| {
             Self::check_cancelled(cancel)?;
             crate::whisper_align::whisper_align_syllables_debug(
                 ws,
                 &pcm,
                 timed_lines,
-                granularity,
+                Some(granularity),
                 vocal_filter,
                 nw_refine,
                 cancel,
@@ -649,7 +725,17 @@ impl AlignEngine {
                     }
                 },
             )
-        })
+        })?;
+
+        self.put_cached_result(
+            track_id,
+            model_id,
+            nw_refine,
+            vocal_filter,
+            &plain_lines,
+            &canonical,
+        );
+        Ok(project_debug_result(&canonical, granularity))
     }
 }
 
@@ -662,25 +748,208 @@ fn shared_ort_env() -> Result<&'static ort::environment::Environment> {
         .map_err(|e| HushError::Other(format!("ONNX environment init failed: {e}")))
 }
 
+fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= b as u64;
+        *hash = hash.wrapping_mul(1099511628211);
+    }
+}
+
 fn align_cache_key(
     track_id: &str,
     model_id: AlignModelId,
     nw_refine: bool,
+    vocal_filter: bool,
     lines: &[String],
 ) -> String {
     let mut hash: u64 = 14695981039346656037;
+    fnv1a_update(&mut hash, ALIGN_CACHE_SCHEMA_VERSION.as_bytes());
+    fnv1a_update(&mut hash, b"|");
+    fnv1a_update(&mut hash, track_id.as_bytes());
+    fnv1a_update(&mut hash, b"|");
+    fnv1a_update(
+        &mut hash,
+        match model_id {
+            AlignModelId::WhisperBase => b"whisper-base",
+            AlignModelId::WhisperSmall => b"whisper-small",
+        },
+    );
+    fnv1a_update(&mut hash, if nw_refine { b"|nw" } else { b"|fast" });
+    fnv1a_update(&mut hash, if vocal_filter { b"|bp" } else { b"|raw" });
+    fnv1a_update(&mut hash, b"|");
     for line in lines {
-        for b in line.trim().as_bytes() {
-            hash ^= *b as u64;
-            hash = hash.wrapping_mul(1099511628211);
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
         }
-        hash ^= b'\n' as u64;
-        hash = hash.wrapping_mul(1099511628211);
+        fnv1a_update(&mut hash, trimmed.as_bytes());
+        fnv1a_update(&mut hash, b"\n");
     }
-    format!(
-        "{track_id}:{model_id:?}:{}:{hash:016x}",
-        if nw_refine { "nw" } else { "fast" }
-    )
+    format!("{ALIGN_CACHE_SCHEMA_VERSION}-{hash:016x}")
+}
+
+fn prune_disk_cache(cache_dir: &std::path::Path, max_files: usize) {
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            Some((modified, path))
+        })
+        .collect();
+    if files.len() <= max_files {
+        return;
+    }
+    files.sort_by_key(|(mtime, _)| *mtime);
+    let remove_count = files.len() - max_files;
+    for (_, path) in files.into_iter().take(remove_count) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Strip word/syllable spans from a canonical cached alignment to produce line-only lyrics.
+pub fn debug_result_to_lines(base: &SyllableAlignDebugResult) -> Vec<LyricLine> {
+    base.aligned_lines
+        .iter()
+        .map(|l| LyricLine {
+            start_ms: l.start_ms,
+            end_ms: l.end_ms,
+            text: l.text.clone(),
+            syllables: None,
+            background: l.background.clone(),
+            opposite_aligned: l.opposite_aligned,
+            is_background: l.is_background,
+        })
+        .collect()
+}
+
+pub(crate) fn distribute_units_proportionally(
+    units: &[String],
+    start_ms: u64,
+    end_ms: u64,
+    confidence: f32,
+    regularized: bool,
+) -> Vec<AlignedSyllableDebug> {
+    if units.is_empty() {
+        return Vec::new();
+    }
+    let span = end_ms.saturating_sub(start_ms).max(units.len() as u64 * 25) as f64;
+    let weights: Vec<f64> = units
+        .iter()
+        .map(|u| u.chars().filter(|c| c.is_alphanumeric()).count().max(1) as f64)
+        .collect();
+    let total_w: f64 = weights.iter().sum::<f64>().max(1.0);
+    let mut out = Vec::with_capacity(units.len());
+    let mut acc = 0.0f64;
+    for (unit, w) in units.iter().zip(weights) {
+        let s = start_ms + ((acc / total_w) * span).round() as u64;
+        acc += w;
+        let e = start_ms + ((acc / total_w) * span).round() as u64;
+        out.push(AlignedSyllableDebug {
+            text: unit.clone(),
+            start_ms: s,
+            end_ms: e.max(s + 25),
+            confidence,
+            regularized,
+        });
+    }
+    out
+}
+
+/// Project a canonical `Words`-granularity debug result into `Words` or `Syllables`
+/// without re-running Whisper inference.
+pub fn project_debug_result(
+    base_words: &SyllableAlignDebugResult,
+    granularity: AlignGranularity,
+) -> SyllableAlignDebugResult {
+    if granularity == base_words.granularity {
+        return base_words.clone();
+    }
+    let mut projected = base_words.clone();
+    projected.granularity = granularity;
+    if granularity == AlignGranularity::Words {
+        return projected;
+    }
+
+    let mut total_conf = 0.0f64;
+    let mut total_syls = 0usize;
+    let mut regularized_count = 0usize;
+
+    for (debug_line, aligned_line) in projected
+        .lines
+        .iter_mut()
+        .zip(projected.aligned_lines.iter_mut())
+    {
+        let mut syl_debugs = Vec::new();
+        for w in &debug_line.syllables {
+            let mut parts = split_line_into_units(&w.text, AlignGranularity::Syllables);
+            if w.text.ends_with(' ') {
+                if let Some(last) = parts.last_mut() {
+                    if !last.ends_with(' ') {
+                        last.push(' ');
+                    }
+                }
+            }
+            if parts.len() <= 1 {
+                syl_debugs.push(w.clone());
+            } else {
+                syl_debugs.extend(distribute_units_proportionally(
+                    &parts,
+                    w.start_ms,
+                    w.end_ms,
+                    w.confidence,
+                    w.regularized,
+                ));
+            }
+        }
+        let line_conf = if syl_debugs.is_empty() {
+            0.0
+        } else {
+            syl_debugs.iter().map(|s| s.confidence).sum::<f32>() / (syl_debugs.len() as f32)
+        };
+        for s in &syl_debugs {
+            total_conf += s.confidence as f64;
+            total_syls += 1;
+            if s.regularized {
+                regularized_count += 1;
+            }
+        }
+        let is_bg = aligned_line.is_background;
+        let out_syls: Vec<LyricSyllable> = syl_debugs
+            .iter()
+            .map(|s| LyricSyllable {
+                start_ms: s.start_ms,
+                end_ms: s.end_ms,
+                text: s.text.clone(),
+                is_background: is_bg,
+            })
+            .collect();
+        debug_line.mean_confidence = line_conf;
+        debug_line.syllables = syl_debugs;
+        aligned_line.syllables = if out_syls.is_empty() {
+            None
+        } else {
+            Some(out_syls)
+        };
+    }
+
+    projected.mean_confidence = if total_syls > 0 {
+        (total_conf / total_syls as f64) as f32
+    } else {
+        0.0
+    };
+    projected.regularized_count = regularized_count;
+    projected
 }
 
 /// 2nd-order Butterworth high-pass (120 Hz) + low-pass (4200 Hz) vocal focus filter.
@@ -978,5 +1247,134 @@ mod tests {
         );
         assert_eq!(split_word_to_syllables("little"), vec!["lit", "tle"]);
         assert_eq!(split_word_to_syllables("like,"), vec!["like,"]);
+    }
+
+    #[test]
+    fn alignment_cache_persists_to_disk_and_projects_granularities() {
+        let dir =
+            std::env::temp_dir().join(format!("hush-align-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let lines = vec!["Confident little line".to_string()];
+        let sample = SyllableAlignDebugResult {
+            model_id: AlignModelId::WhisperSmall,
+            model_name: AlignModelId::WhisperSmall.display_name().to_string(),
+            vocal_filter: false,
+            nw_refine: true,
+            granularity: AlignGranularity::Words,
+            hop_ms: 20,
+            duration_ms: 3000,
+            elapsed_ms: 420,
+            mean_confidence: 0.85,
+            regularized_count: 0,
+            lines: vec![AlignedLineDebug {
+                line_index: 0,
+                text: lines[0].clone(),
+                start_ms: 100,
+                end_ms: 1900,
+                window_start_ms: 0,
+                window_end_ms: 2000,
+                greedy_transcript: "(Whisper Cross-Attention DTW)".to_string(),
+                mean_confidence: 0.85,
+                vocal_activity: vec![0.1, 0.9],
+                syllables: vec![
+                    AlignedSyllableDebug {
+                        text: "Confident ".to_string(),
+                        start_ms: 100,
+                        end_ms: 1000,
+                        confidence: 0.9,
+                        regularized: false,
+                    },
+                    AlignedSyllableDebug {
+                        text: "little ".to_string(),
+                        start_ms: 1000,
+                        end_ms: 1500,
+                        confidence: 0.8,
+                        regularized: false,
+                    },
+                    AlignedSyllableDebug {
+                        text: "line".to_string(),
+                        start_ms: 1500,
+                        end_ms: 1900,
+                        confidence: 0.85,
+                        regularized: false,
+                    },
+                ],
+            }],
+            aligned_lines: vec![LyricLine {
+                start_ms: 100,
+                end_ms: Some(1900),
+                text: lines[0].clone(),
+                syllables: Some(vec![
+                    LyricSyllable {
+                        start_ms: 100,
+                        end_ms: 1000,
+                        text: "Confident ".to_string(),
+                        is_background: false,
+                    },
+                    LyricSyllable {
+                        start_ms: 1000,
+                        end_ms: 1500,
+                        text: "little ".to_string(),
+                        is_background: false,
+                    },
+                    LyricSyllable {
+                        start_ms: 1500,
+                        end_ms: 1900,
+                        text: "line".to_string(),
+                        is_background: false,
+                    },
+                ]),
+                background: None,
+                opposite_aligned: false,
+                is_background: false,
+            }],
+            diagnostics: None,
+        };
+
+        let engine1 = AlignEngine::new(dir.clone(), reqwest::Client::new());
+        engine1.put_cached_result(
+            "track-1",
+            AlignModelId::WhisperSmall,
+            true,
+            false,
+            &lines,
+            &sample,
+        );
+
+        // Fresh engine instance (empty RAM cache) must hit from disk.
+        let engine2 = AlignEngine::new(dir.clone(), reqwest::Client::new());
+        let hit = engine2
+            .get_cached_result("track-1", AlignModelId::WhisperSmall, true, false, &lines)
+            .expect("disk cache hit");
+        assert_eq!(hit.granularity, AlignGranularity::Words);
+
+        // Switching NW refine or model must miss.
+        assert!(engine2
+            .get_cached_result("track-1", AlignModelId::WhisperSmall, false, false, &lines)
+            .is_none());
+        assert!(engine2
+            .get_cached_result("track-1", AlignModelId::WhisperBase, true, false, &lines)
+            .is_none());
+
+        // Projecting Words -> Syllables splits "Confident " + "little " + "line" into 6 syllables.
+        let syl_proj = project_debug_result(&hit, AlignGranularity::Syllables);
+        assert_eq!(syl_proj.granularity, AlignGranularity::Syllables);
+        let texts: Vec<&str> = syl_proj.lines[0]
+            .syllables
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["Con", "fi", "dent ", "lit", "tle ", "line"]);
+
+        // Deriving line-only output strips syllables cleanly.
+        let line_only = engine2
+            .get_cached_lines("track-1", AlignModelId::WhisperSmall, true, &lines)
+            .expect("cached lines");
+        assert_eq!(line_only.len(), 1);
+        assert!(line_only[0].syllables.is_none());
+        assert_eq!(line_only[0].start_ms, 100);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

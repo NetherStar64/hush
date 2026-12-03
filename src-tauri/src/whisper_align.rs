@@ -19,8 +19,9 @@ use rustfft::num_complex::Complex;
 use rustfft::FftPlanner;
 
 use crate::align::{
-    split_line_into_units, AlignBlockTrace, AlignDiagnostics, AlignGranularity, AlignModelId,
-    AlignedLineDebug, AlignedSyllableDebug, SyllableAlignDebugResult,
+    distribute_units_proportionally, split_line_into_units, AlignBlockTrace, AlignDiagnostics,
+    AlignGranularity, AlignModelId, AlignedLineDebug, AlignedSyllableDebug,
+    SyllableAlignDebugResult,
 };
 use crate::error::{HushError, Result};
 use crate::server::types::{LyricLine, LyricSyllable};
@@ -2095,83 +2096,16 @@ fn whisper_align_words_core(
     Ok((out, diagnostics))
 }
 
-fn distribute_units_proportionally(
-    units: &[String],
-    start_ms: u64,
-    end_ms: u64,
-    confidence: f32,
-    regularized: bool,
-) -> Vec<AlignedSyllableDebug> {
-    if units.is_empty() {
-        return Vec::new();
-    }
-    let span = end_ms.saturating_sub(start_ms).max(units.len() as u64 * 25) as f64;
-    let weights: Vec<f64> = units
-        .iter()
-        .map(|u| u.chars().filter(|c| c.is_alphanumeric()).count().max(1) as f64)
-        .collect();
-    let total_w: f64 = weights.iter().sum::<f64>().max(1.0);
-    let mut out = Vec::with_capacity(units.len());
-    let mut acc = 0.0f64;
-    for (unit, w) in units.iter().zip(weights) {
-        let s = start_ms + ((acc / total_w) * span).round() as u64;
-        acc += w;
-        let e = start_ms + ((acc / total_w) * span).round() as u64;
-        out.push(AlignedSyllableDebug {
-            text: unit.clone(),
-            start_ms: s,
-            end_ms: e.max(s + 25),
-            confidence,
-            regularized,
-        });
-    }
-    out
-}
-
-/// Sliding-window Whisper Cross-Attention DTW forced alignment for plain lyrics.
-pub fn whisper_align_lines(
-    state: &mut WhisperState,
-    pcm_16k: &[f32],
-    lines: &[String],
-    nw_refine: bool,
-    cancel: &AtomicBool,
-    on_progress: impl Fn(usize, usize, &str),
-    on_partial: impl Fn(Vec<LyricLine>, usize),
-) -> Result<Vec<LyricLine>> {
-    let (aligned, _diag) = whisper_align_words_core(
-        state,
-        pcm_16k,
-        lines,
-        None,
-        nw_refine,
-        cancel,
-        on_progress,
-        on_partial,
-    )?;
-    Ok(aligned
-        .into_iter()
-        .zip(lines)
-        .map(|(a, text)| LyricLine {
-            start_ms: a.start_ms,
-            end_ms: Some(a.end_ms),
-            text: text.clone(),
-            syllables: None,
-            background: None,
-            opposite_aligned: false,
-            is_background: false,
-        })
-        .collect())
-}
-
-/// Global sliding-window syllable/word forced alignment using Whisper
-/// Cross-Attention DTW (ignores pre-existing line timestamps so Whisper
-/// aligns lines and words together with full multi-line context).
+/// Global sliding-window word forced alignment using Whisper Cross-Attention
+/// DTW. Always returns canonical `Words` granularity (caller can project to
+/// `Syllables` or strip to `Lines` without re-running Whisper), while streaming
+/// `on_partial` previews at `partial_granularity`.
 #[allow(clippy::too_many_arguments)]
 pub fn whisper_align_syllables_debug(
     state: &mut WhisperState,
     pcm_16k: &[f32],
     timed_lines: &[LyricLine],
-    granularity: AlignGranularity,
+    partial_granularity: Option<AlignGranularity>,
     vocal_filter: bool,
     nw_refine: bool,
     cancel: &AtomicBool,
@@ -2186,7 +2120,7 @@ pub fn whisper_align_syllables_debug(
         state,
         pcm_16k,
         &plain_lines,
-        Some(granularity),
+        partial_granularity,
         nw_refine,
         cancel,
         on_progress,
@@ -2200,35 +2134,7 @@ pub fn whisper_align_syllables_debug(
     let mut regularized_count = 0usize;
 
     for (i, (line, item)) in timed_lines.iter().zip(core).enumerate() {
-        let syl_debugs: Vec<AlignedSyllableDebug> = match granularity {
-            AlignGranularity::Words => item.words,
-            AlignGranularity::Syllables => {
-                // Split each Whisper-aligned word proportionally across its orthographic syllables.
-                let mut out = Vec::new();
-                for w in &item.words {
-                    let mut parts = split_line_into_units(&w.text, AlignGranularity::Syllables);
-                    if w.text.ends_with(' ') {
-                        if let Some(last) = parts.last_mut() {
-                            if !last.ends_with(' ') {
-                                last.push(' ');
-                            }
-                        }
-                    }
-                    if parts.len() <= 1 {
-                        out.push(w.clone());
-                    } else {
-                        out.extend(distribute_units_proportionally(
-                            &parts,
-                            w.start_ms,
-                            w.end_ms,
-                            w.confidence,
-                            w.regularized,
-                        ));
-                    }
-                }
-                out
-            }
-        };
+        let syl_debugs = item.words;
 
         let line_conf = if syl_debugs.is_empty() {
             0.0
@@ -2299,7 +2205,7 @@ pub fn whisper_align_syllables_debug(
         model_name: model_id.display_name().to_string(),
         vocal_filter,
         nw_refine,
-        granularity,
+        granularity: AlignGranularity::Words,
         hop_ms: FRAME_MS as u32,
         duration_ms,
         elapsed_ms: started.elapsed().as_millis() as u64,

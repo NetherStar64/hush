@@ -784,7 +784,7 @@ pub async fn auto_align_lyrics_lines(
     let use_nw_refine = nw_refine.unwrap_or(true);
     if let Some(hit) = state
         .align
-        .get_cached(&track_id, model, use_nw_refine, &plain_lines)
+        .get_cached_lines(&track_id, model, use_nw_refine, &plain_lines)
     {
         return Ok(hit);
     }
@@ -808,7 +808,7 @@ pub async fn auto_align_lyrics_lines(
     let app_for_task = app.clone();
     let track_id_for_task = track_id.clone();
     let cancel_for_task = cancel.clone();
-    let aligned = tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         engine.align_lines_blocking(
             Some(&app_for_task),
             &track_id_for_task,
@@ -821,16 +821,7 @@ pub async fn auto_align_lyrics_lines(
         )
     })
     .await
-    .map_err(|err| HushError::Other(err.to_string()))??;
-
-    state.align.put_cached(
-        &track_id,
-        model,
-        use_nw_refine,
-        &plain_lines,
-        aligned.clone(),
-    );
-    Ok(aligned)
+    .map_err(|err| HushError::Other(err.to_string()))?
 }
 
 #[tauri::command]
@@ -849,6 +840,15 @@ pub async fn auto_align_lyrics_syllables_debug(
     let gran = granularity.unwrap_or_default();
     let use_nw_refine = nw_refine.unwrap_or(true);
     let filter = vocal_filter.unwrap_or(false);
+
+    let plain_lines: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
+    if let Some(hit) =
+        state
+            .align
+            .get_cached_result(&track_id, model, use_nw_refine, filter, &plain_lines)
+    {
+        return Ok(crate::align::project_debug_result(&hit, gran));
+    }
 
     let cancel = state.align.begin_run();
 
