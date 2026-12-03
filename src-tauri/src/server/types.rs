@@ -66,17 +66,41 @@ where
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplayGainTags {
-    #[serde(default, deserialize_with = "opt_f64", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "opt_f64",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub track_gain: Option<f64>,
-    #[serde(default, deserialize_with = "opt_f64", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "opt_f64",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub album_gain: Option<f64>,
-    #[serde(default, deserialize_with = "opt_f64", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "opt_f64",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub track_peak: Option<f64>,
-    #[serde(default, deserialize_with = "opt_f64", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "opt_f64",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub album_peak: Option<f64>,
-    #[serde(default, deserialize_with = "opt_f64", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "opt_f64",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub base_gain: Option<f64>,
-    #[serde(default, deserialize_with = "opt_f64", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "opt_f64",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub fallback_gain: Option<f64>,
 }
 
@@ -110,11 +134,23 @@ pub struct RecordLabel {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemDate {
-    #[serde(default, deserialize_with = "opt_u32", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "opt_u32",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub year: Option<u32>,
-    #[serde(default, deserialize_with = "opt_u32", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "opt_u32",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub month: Option<u32>,
-    #[serde(default, deserialize_with = "opt_u32", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "opt_u32",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub day: Option<u32>,
 }
 
@@ -185,7 +221,11 @@ pub struct Song {
     pub contributors: Vec<Contributor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_composer: Option<String>,
-    #[serde(default, deserialize_with = "opt_u32", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "opt_u32",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub bpm: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
