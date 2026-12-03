@@ -1,4 +1,4 @@
-import { Disc3, RefreshCw, SlidersHorizontal } from "lucide-react";
+import { Disc3, RefreshCw, SlidersVertical } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { Slider } from "../../components/ui/Slider";
@@ -107,7 +107,7 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
           className={`${ui.button} ${ui.ghost}`}
           onClick={() => useEqModal.getState().openModal()}
         >
-          <SlidersHorizontal size={14} />
+          <SlidersVertical size={14} />
           Open EQ
         </button>
       </div>

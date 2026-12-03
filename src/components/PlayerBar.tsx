@@ -10,7 +10,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
-  SlidersHorizontal,
+  SlidersVertical,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -253,7 +253,7 @@ export function PlayerBar() {
               : "Parametric EQ (bypassed)"
           }
         >
-          <SlidersHorizontal size={16} />
+          <SlidersVertical size={16} />
         </button>
 
         <button
