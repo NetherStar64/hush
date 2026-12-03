@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import { api } from "../lib/ipc";
 import { findQueueIndex, hydrateQueue, withQueueId } from "../lib/queue";
+import { resolveAutoReplayGain } from "../lib/replaygain";
 import { ScrobbleClock } from "../lib/scrobble";
 import { songToTrack } from "../lib/track";
 import type {
@@ -58,6 +59,17 @@ const SEEK_GUARD_MS = 500;
 
 // Waveform on-demand requests already issued in this session (not reactive).
 const requestedWaveforms = new Set<string>();
+
+// Last Smart ReplayGain auto-album decision pushed to Rust (not reactive).
+let lastAutoReplayGainAlbum: boolean | null = null;
+
+function syncAutoReplayGain(get: () => PlayerStore, force = false): void {
+  const { queue, currentIndex, shuffle } = get();
+  const useAlbum = resolveAutoReplayGain(queue, currentIndex, shuffle) === "album";
+  if (!force && lastAutoReplayGainAlbum === useAlbum) return;
+  lastAutoReplayGainAlbum = useAlbum;
+  void api.playerSetReplayGainAutoAlbum(useAlbum).catch(() => {});
+}
 
 const toTrack = songToTrack;
 
@@ -192,6 +204,7 @@ interface PlayerStore {
   buffering: boolean;
   track: TrackInfo | null;
   gainApplied: number | null;
+  gainEffectiveMode: ReplayGainMode | null;
   waveforms: Record<string, WaveformData>;
 
   queue: Song[];
@@ -217,7 +230,7 @@ interface PlayerStore {
   onEnded: () => void;
   onError: (message: string) => void;
   reportError: (message: string) => void;
-  setGain: (applied: number | null) => void;
+  setGain: (applied: number | null, effective?: ReplayGainMode | null) => void;
   setWaveform: (trackId: string, peaks: number[], complete: boolean) => void;
   ensureWaveform: (trackId: string, duration: number) => void;
 
@@ -277,6 +290,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     });
 
     scheduleSessionSave(get);
+    syncAutoReplayGain(get);
 
     void api
       .playerLoad(track)
@@ -311,6 +325,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     buffering: false,
     track: null,
     gainApplied: null,
+    gainEffectiveMode: null,
     waveforms: {},
 
     queue: [],
@@ -366,6 +381,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         });
 
         void api.setPlaybackModes(shuffle, repeat).catch(() => {});
+        syncAutoReplayGain(get, true);
 
         if (useSettings.getState().settings?.resumePlayback) {
           get().resumeRestored();
@@ -393,6 +409,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         position,
       });
       scheduleSessionSave(get);
+      syncAutoReplayGain(get, true);
       void api
         .playerLoad(track, position)
         .then(() => {
@@ -497,10 +514,13 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       }
 
       scheduleSessionSave(get);
+      syncAutoReplayGain(get);
       get().preloadNext();
     },
 
     applySnapshot: (snapshot) => {
+      const switchedToAuto =
+        snapshot.replaygain === "auto" && get().replaygain !== "auto";
       if (snapshot.status === "playing") resumeScrobbleClock();
       else pauseScrobbleClock();
       set((state) => {
@@ -548,6 +568,9 @@ export const usePlayer = create<PlayerStore>((set, get) => {
             : snapshot.track,
         };
       });
+      if (switchedToAuto) {
+        syncAutoReplayGain(get, true);
+      }
     },
 
     applyPosition: (position, duration) => {
@@ -605,7 +628,11 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
     reportError: (message) => set({ error: message }),
 
-    setGain: (applied) => set({ gainApplied: applied }),
+    setGain: (applied, effective) =>
+      set((state) => ({
+        gainApplied: applied,
+        gainEffectiveMode: effective ?? state.gainEffectiveMode,
+      })),
 
     setWaveform: (trackId, peaks, complete) => {
       if (!trackId || !peaks.length) return;
@@ -815,6 +842,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
       void api.setPlaybackModes(shuffle, get().repeat);
       scheduleSessionSave(get);
+      syncAutoReplayGain(get);
       get().preloadNext();
     },
 
@@ -904,6 +932,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       nextBase.splice(insertAt, 0, { ...entry });
       set({ queue: nextQueue, baseQueue: nextBase });
       scheduleSessionSave(get);
+      syncAutoReplayGain(get);
       get().preloadNext();
     },
 
@@ -915,6 +944,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         baseQueue: [...baseQueue, { ...entry }],
       });
       scheduleSessionSave(get);
+      syncAutoReplayGain(get);
       get().preloadNext();
     },
 
@@ -953,6 +983,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         currentIndex: Math.max(0, nextIndex),
       });
       scheduleSessionSave(get);
+      syncAutoReplayGain(get);
       get().preloadNext();
 
       if (index === currentIndex) {
@@ -991,6 +1022,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         set({ queue: nextQueue, baseQueue, currentIndex: nextIndex });
       }
       scheduleSessionSave(get);
+      syncAutoReplayGain(get);
       get().preloadNext();
     },
 

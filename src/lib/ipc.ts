@@ -180,6 +180,8 @@ export const api = {
     invoke<void>("player_fade_out", { seconds, pauseAfter }),
   playerSetReplayGain: (mode: ReplayGainMode) =>
     invoke<void>("player_set_replaygain", { mode }),
+  playerSetReplayGainAutoAlbum: (album: boolean) =>
+    invoke<void>("player_set_replaygain_auto_album", { album }),
   listAudioDevices: () => invoke<AudioDevice[]>("list_audio_devices"),
 
   getPlayerState: () => invoke<PlayerSnapshot>("get_player_state"),
