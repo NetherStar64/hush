@@ -2,32 +2,34 @@
 
 **hush** is a calm, minimal desktop music player for [Navidrome](https://www.navidrome.org/) and any Subsonic-compatible server. It pairs a Tauri v2 shell with a native Rust audio pipeline (GStreamer), so playback quality and ReplayGain do not depend on the WebView.
 
-The visual language is a flat, dark gothic-greyscale theme with off-white text, monochrome accents, and **no gradients**. Typography is self-hosted Montserrat. The app name is always written lowercase: **hush**.
+The visual language is a flat, dark gothic-greyscale theme with off-white text, monochrome accents, and **no gradients** (aside from the optional fullscreen ambient lyrics backdrop). Typography is self-hosted Montserrat. The app name is always written lowercase: **hush**.
 
 ---
 
 ## Features
 
-- Browse your library: Home, Artists, Albums, Songs, Genres, Playlists, Liked; each list has its own search/filter bar (Artists and Playlists filter locally, Albums and Songs search the server).
+- Browse your library: Home, Artists, Albums, Songs, Playlists, Liked, and genre detail pages; each list has its own search/filter bar (Artists and Playlists filter locally, Albums and Songs search the server).
+- Command Palette (`Ctrl+K` / `Cmd+K` or the titlebar search pill) for quick navigation, searching tracks/albums/artists, and triggering playback actions.
 - Back buttons on album, artist, playlist, genre and lyrics-editor pages: in-app navigation returns to the previous view, while deep links fall back to the parent list.
 - Album pages end with "More by {artist}" and "More {genre} albums" shelves (current album and duplicates excluded, empty shelves hidden).
 - Full transport: play, pause, stop/clear, next, previous, seek, volume, mute.
 - Scroll-wheel volume control (5% per step) with a transient percentage readout in the player bar.
+- Audio output device selection in Settings.
 - Queue management: play next, add to queue, remove, drag-to-reorder, clear, save as playlist.
-- Offline downloads: save individual tracks for playback without a network, with per-track progress and storage management in Settings.
-- Shuffle and repeat (off / all / one).
+- Offline downloads: save individual tracks or albums for playback without a network, with per-track progress and storage management in Settings.
+- Shuffle and repeat (off / all / one), plus automatic Subsonic scrobbling (now-playing and played submissions).
 - Native GStreamer playback: FLAC, MP3, AAC/M4A, Opus, Ogg Vorbis, WAV (ALAC with `gst-libav`).
 - Gapless album playback (next track preloaded in Rust) with an optional short fade between tracks.
 - Linux and Windows 10/11 x64 builds; the Windows installer bundles the GStreamer runtime.
 - Borderless, theme-matched window controls (minimize, maximize/restore, close) in the titlebar and the fullscreen view, with drag and double-click-to-maximize support.
 - Automatic update checks (opt-out) for the Windows installer and the Linux AppImage, with in-app download progress and restart-to-apply.
 - ReplayGain: Off / Track / Album, applied with GStreamer `rgvolume`, optional pre-amp.
-- Real waveform seek bar in the player bar and the fullscreen view, generated from the audio you play (a zero-bandwidth playthrough probe) plus a background analyser, persisted across restarts, and filled in progressively while the rest is analysed; hovering highlights the waveform bars up to the skip target and shows the target time, and the bar is hidden while the fullscreen view is open so only one timeline is visible.
-- Fullscreen ambient lyrics view with a calm blurred backdrop, a spectrum visualizer, and inline playback controls.
+- Configurable seek bar style in Settings: **Normal** (default) or **Waveform**. In waveform mode, peaks are generated from the audio you play (a zero-bandwidth playthrough probe) plus a background analyser, persisted across restarts, and filled in progressively; hovering highlights the bars up to the skip target and shows the target time.
+- Fullscreen ambient lyrics view with a configurable blurred artwork backdrop (vividness, motion speed, dithering), optional auto-hiding chrome, a spectrum visualizer, and inline playback controls.
 - Click the player bar title to open the current track's album and scroll directly to the playing song.
 - Live 5-bar spectrum visualizer next to the active track in every list, driven by the GStreamer audio pipeline.
-- Synced or plain lyrics from the music server (OpenSubsonic `getLyricsBySongId`) or LRCLIB, with click-to-seek lines and a provider switcher in the fullscreen view.
-- Local lyrics layer and editor: tap-sync lines to playback, nudge/distribute timings, import and export `.lrc` files, and manage every edited track from a dedicated Lyrics view. Local lyrics always take priority.
+- Synced (word/syllable and line) or plain lyrics from **LyricsPlus**, the music server (OpenSubsonic `getLyricsBySongId`), or **LRCLIB**, with duet alignment, background vocals, optional interlude dots, click-to-seek lines, and a unified source dropdown in both the fullscreen view and editor.
+- Local lyrics layer and editor: tap-sync lines or word/syllable timings, nudge/distribute timings, import and export `.lrc` and `.ttml` files, and manage edited tracks (plus the currently playing track) from the Lyrics view. Local lyrics always take priority in Auto mode.
 - Track quality information (format, bit depth, sample rate, bitrate) in the player bar, plus an explicit-content badge.
 - Artist pictures in artist cards and the artist page: server-provided images first, then an automatic, locally cached Deezer lookup with an iTunes fallback (can be limited to server-only or turned off in Settings).
 - Favorites for songs (heart in track lists) and albums (hero + card).
@@ -35,8 +37,8 @@ The visual language is a flat, dark gothic-greyscale theme with off-white text, 
 - Resume session: the queue, track, position, shuffle and repeat state are restored on launch (optionally auto-resuming playback).
 - Library metadata is cached locally, so the last known artists/albums/songs appear immediately after relaunch while the server refreshes in the background.
 - Home shelves for recently added/played, most played, starred albums and a Continue listening card.
-- Discord Rich Presence (Listening), hidden on pause/stop, with customizable templates, an optional album-art cover, and a progress timeline.
-- **Listen together** — create a session, share a 6-character code, and keep playback in sync with friends on the same Navidrome server via the self-hosted `hush-sync` relay.
+- Discord Rich Presence (Listening), hidden on pause/stop, with customizable templates, an optional album-art cover (proxied without credentials via `hush-sync`), and a progress timeline.
+- **Listen together** — browse live sessions on your relay or share a 6-character code, keep playback in sync with friends on the same Navidrome server via the self-hosted `hush-sync` relay, with private sessions, optional collaborative guest queueing, live emoji reactions, host handoff ("Make DJ"), kick moderation, and guest local pause.
 - MPRIS desktop integration (media keys + desktop media controls) on Linux; System Media Transport Controls (media overlay + hardware keys) on Windows.
 - System tray with Play/Pause, Next, Previous, Show and Quit.
 - Compact always-on-top mini player window, available from the player bar and command palette.
@@ -50,16 +52,19 @@ The visual language is a flat, dark gothic-greyscale theme with off-white text, 
 
 ```
 ┌──────────────────────────────  React (WebView)  ─────────────────────────────┐
-│  Views: Home · Artists · Albums · Songs · Genres · Playlists · Liked · …     │
-│  Zustand: player (queue/transport) · settings · context menu · toast         │
+│  Views: Home · Together · Artists · Albums · Songs · Playlists · Liked · …   │
+│  Zustand: player · library · session · settings · lyrics · offline · …       │
 │  lib/ipc.ts — typed invoke() wrappers + event subscriptions                  │
 └──────────────▲───────────────────────────────┬───────────────────────────────┘
       commands (invoke)                events (player://state, position, …)
 ┌──────────────┴───────────────────────────────▼───────────────────────────────┐
 │  Rust core                                                                   │
 │  ├─ config.rs        settings persistence (atomic JSON write)                │
+│  ├─ secrets.rs       OS keyring + private local fallback                     │
 │  ├─ artist_images.rs artist artwork providers + disk cache (hushimg://)      │
-│  ├─ lyrics.rs        local LRC storage, parser and serializer               │
+│  ├─ lyrics.rs        local LRC/TTML storage, parser and serializer           │
+│  ├─ ttml.rs          TTML word/syllable lyrics parser and writer             │
+│  ├─ lyricsplus.rs    LyricsPlus word/syllable lyrics provider + cache        │
 │  ├─ lrclib.rs        LRCLIB lyrics provider + session cache                  │
 │  ├─ session_state.rs resumable queue/position snapshot (atomic JSON)         │
 │  ├─ server/          MusicServer trait + SubsonicClient (reqwest + rustls)   │
@@ -76,7 +81,7 @@ The visual language is a flat, dark gothic-greyscale theme with off-white text, 
    Navidrome / Subsonic                    GStreamer → PipeWire / Pulse / ALSA
 ```
 
-Listen Together is optional and additive: hush instances connect to a tiny self-hosted WebSocket relay (`hush-sync/`) and exchange only playback state (track, position, play/pause, clock pings). Audio still streams directly from each listener's own Navidrome.
+Listen Together is optional and additive: hush instances connect to a tiny self-hosted WebSocket relay (`hush-sync/`) and exchange only playback state (track, position, play/pause, clock pings, optional queue additions and reactions). Audio still streams directly from each listener's own Navidrome.
 
 ### Frontend / backend split
 
@@ -109,7 +114,7 @@ Listen Together is optional and additive: hush instances connect to a tiny self-
 ## Project structure
 
 ```
-hush-tauri/
+hush/
 ├── index.html
 ├── package.json
 ├── vite.config.ts
@@ -121,19 +126,25 @@ hush-tauri/
 │   ├── components/
 │   │   ├── TitleBar.tsx · Sidebar.tsx · PlayerBar.tsx · NowPlaying.tsx (fullscreen) · QueuePanel.tsx
 │   │   ├── library/             TrackList · AlbumCard · ArtistCard · PlaylistCard
-│   │   └── ui/                  Artwork · ArtistAvatar · Slider · VolumeControl · WaveformSeek ·
-│   │                            ViewSearchBar · LyricsPanel · Modal · Dialog · ToastHost · UpdateDialog ·
-│   │                            WindowControls ·
-│   │                            ExplicitBadge · Switch · states · context menu
-│   ├── views/                   Home · Together · Artists · Albums · Songs · Genres · Playlists · Liked ·
-│   │                            Lyrics · LyricsEditor · Settings
-│   ├── store/                   player.ts · library.ts · session.ts · settings.ts · offline.ts · updater.ts · contextMenu.ts
-│   ├── lib/                     ipc.ts · types.ts · format.ts · lyrics.ts · queue.ts · track.ts · useAsync.ts · usePresence.ts · hooks.ts
+│   │   ├── lyrics/              LyricsSourceMenu · WordTimingEditor
+│   │   └── ui/                  AmbientBackdrop · Artwork · ArtistAvatar · AsyncContent ·
+│   │                            CommandPalette · Dialog · EmptyState · ErrorState · ExplicitBadge ·
+│   │                            JamReactions · LyricsPanel · Modal · NotConfigured · Slider ·
+│   │                            SongContextMenu · Switch · TimelineSeek · ToastHost · UpdateDialog ·
+│   │                            ViewSearchBar · VolumeControl · WaveformSeek · WindowControls ·
+│   │                            WindowResizeHandles
+│   ├── views/                   Home · Together · Artists · Artist · Albums · Album · Songs · Genre ·
+│   │                            Playlists · Playlist · Liked · Lyrics · LyricsEditor · Settings (+ settings/*)
+│   ├── store/                   player.ts · library.ts · lyrics.ts · session.ts · settings.ts ·
+│   │                            offline.ts · updater.ts · contextMenu.ts · toast.ts
+│   ├── lib/                     ipc.ts · types.ts · cache.ts · cubicBezier.ts · format.ts · hooks.ts ·
+│   │                            lyrics.ts · lyricsEngine.ts · queue.ts · scrobble.ts · spectrum.ts ·
+│   │                            spring.ts · track.ts · useAsync.ts · usePresence.ts
 │   └── styles/                  tokens.css · global.css · *.module.css
 ├── hush-sync/                   # self-hosted Listen Together relay
 │   ├── Cargo.toml · Dockerfile · README.md
 │   ├── protocol/                # shared wire types (hush-session-protocol)
-│   └── src/main.rs              # rooms, presence, host migration, message fan-out
+│   └── src/                     # main.rs (rooms, presence, cover proxy, /health) · updater.rs
 ├── scripts/
 │   ├── set-version.mjs          # sync version from a release tag
 │   ├── build-appimage.sh        # Linux build wrapper; keeps GStreamer out of the AppImage
@@ -142,22 +153,24 @@ hush-tauri/
 │   ├── stage-gstreamer.ps1      # stage the Windows GStreamer runtime
 │   └── build-pacman.sh          # build the Arch Linux .pkg.tar.zst with makepkg
 ├── packaging/arch/PKGBUILD      # Arch Linux package definition
-├── .github/workflows/release.yml
+├── .github/workflows/           # ci.yml · release.yml
 └── src-tauri/
     ├── Cargo.toml · tauri.conf.json · tauri.windows.conf.json
     ├── capabilities/default.json · icons/
     ├── gstreamer-runtime/       # Windows runtime staging (binaries gitignored)
     └── src/
-        ├── main.rs · lib.rs · commands.rs · config.rs · error.rs · events.rs · playback.rs
+        ├── main.rs · lib.rs · commands.rs · config.rs · secrets.rs · error.rs · events.rs · playback.rs
         ├── artist_images.rs  (artist artwork providers, disk cache, hushimg:// handler)
-        ├── lyrics.rs  (local .lrc parser, storage and export helpers)
-        ├── lrclib.rs  (LRCLIB lyrics provider with a session cache)
+        ├── lyrics.rs  (local .lrc/.ttml parser, storage and export helpers)
+        ├── ttml.rs  (TTML word/syllable parser and serializer)
+        ├── lyricsplus.rs  (LyricsPlus word/syllable lyrics provider with session cache)
+        ├── lrclib.rs  (LRCLIB lyrics provider with session cache)
         ├── session_state.rs  (resumable queue/position snapshot)
         ├── offline.rs  (offline download index and local playback paths)
         ├── server/  mod.rs (trait) · subsonic.rs · types.rs
         ├── player/  mod.rs · engine.rs · waveform.rs
         ├── session/  mod.rs · service.rs
-        ├── mpris/   linux.rs · windows.rs · stub.rs
+        ├── mpris/   mod.rs · linux.rs · windows.rs · stub.rs
         └── discord.rs · tray.rs
 ```
 
@@ -173,13 +186,13 @@ npx tauri icon hush.png
 
 This regenerates `src-tauri/icons/` (desktop PNG/ICO/ICNS plus mobile assets). hush also sets the window and tray icons from the embedded PNGs at runtime.
 
-> On KDE Wayland in `tauri dev`, KWin resolves the window-decoration icon through a desktop entry. A hidden `~/.local/share/applications/hush.desktop` (`NoDisplay=true`, pointing at `src-tauri/icons/128x128.png`, `StartupWMClass=hush`) was added on this machine for that. Production bundles ship their own desktop entry and hicolor icons.
+> On KDE Wayland in `tauri dev`, KWin resolves the window-decoration icon through a desktop entry (e.g. a hidden `~/.local/share/applications/hush.desktop` with `NoDisplay=true`, pointing at `src-tauri/icons/128x128.png` and `StartupWMClass=hush`). Production bundles ship their own desktop entry and hicolor icons.
 
 ---
 
 ## Prerequisites
 
-- Node.js 20+ and npm
+- Node.js 22+ and npm
 - Rust stable + Cargo
 - GStreamer 1.24+ (base, good, bad, ugly). Install `gst-libav` for ALAC.
 - GStreamer development headers (required to compile the `gstreamer` crate).
@@ -190,7 +203,7 @@ This regenerates `src-tauri/icons/` (desktop PNG/ICO/ICNS plus mobile assets). h
 - GTK 3 and WebKitGTK 4.1 development packages
 - `libappindicator`/`libayatana-appindicator` for the system tray
 
-### Arch Linux (matching the development environment)
+### Arch Linux
 
 ```bash
 sudo pacman -S --needed base-devel curl wget file openssl \
@@ -266,7 +279,7 @@ cargo run --release
 # listening on 0.0.0.0:8787
 ```
 
-The app defaults to `ws://127.0.0.1:8787`; change it in **Settings → Listen together**.
+The app defaults to `ws://127.0.0.1:8787`; change it in **Settings → Listen together**. `hush-sync` also includes a `/health` endpoint and a built-in GitHub Releases self-updater (`--update` or `HUSH_SYNC_AUTO_UPDATE=1`) — see [`hush-sync/README.md`](./hush-sync/README.md).
 
 ### Production build
 
@@ -332,18 +345,18 @@ The desktop identifier is `app.hush.desktop`, so the config file lives at:
 %APPDATA%\app.hush.desktop\player-session.json   # Windows (resume queue)
 %APPDATA%\app.hush.desktop\waveforms.json        # Windows (cached waveforms)
 %APPDATA%\app.hush.desktop\secrets.json          # Windows (fallback when no keyring)
-%APPDATA%\app.hush.desktop\offline\               # Windows (offline downloads)
+%APPDATA%\app.hush.desktop\offline\              # Windows (offline downloads)
 ```
 
 Waveforms are collected from the audio being played (no second download) and from a background analyser, then reduced to 240 peak bars per track. Up to 2,000 tracks are kept and written atomically, so a track you have played once shows its waveform instantly — even after a restart.
 
-### Releases
+### CI & Releases
 
-`.github/workflows/release.yml` builds and publishes:
-
-- **Linux:** `.deb` + `.AppImage` on Ubuntu 22.04, plus an Arch Linux `.pkg.tar.zst` built in an `archlinux:base-devel` container.
-- **Windows:** NSIS `.exe` installer + a portable `.zip`, with the GStreamer runtime bundled.
-- **Relay:** a Linux x86_64 `hush-sync` binary.
+- `.github/workflows/ci.yml` runs frontend tests/build (`npm test`, `npm run build`) and Rust formatting, clippy, and unit tests for both `src-tauri` and `hush-sync` on pushes and pull requests.
+- `.github/workflows/release.yml` builds and publishes:
+  - **Linux:** `.deb` + `.AppImage` on Ubuntu 22.04, plus an Arch Linux `.pkg.tar.zst` built in an `archlinux:base-devel` container.
+  - **Windows:** NSIS `.exe` installer + a portable `.zip`, with the GStreamer runtime bundled.
+  - **Relay:** a Linux x86_64 `hush-sync` binary (with SHA-256 checksum).
 
 Push a semver tag to trigger a release:
 
@@ -365,10 +378,7 @@ must be stored in the repository secrets:
 - `TAURI_SIGNING_PRIVATE_KEY` — the contents of the private key file
 - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — its password, or empty if it has none
 
-This repository is already configured with a generated keypair. The **private**
-key is at `~/.tauri/hush.key` on the development machine. To rotate it, generate
-a new pair and update both this public key and the secret (existing installs
-will need one manual update):
+To rotate the keypair, generate a new pair and update both the public key in `tauri.conf.json` and the repository secret (existing installs will need one manual update):
 
 ```bash
 npx tauri signer generate -w ~/.tauri/hush.key
@@ -380,7 +390,7 @@ Then add the **private** key to the repository:
 - Name: `TAURI_SIGNING_PRIVATE_KEY`
 - Value: the entire contents of `~/.tauri/hush.key`
 
-The generated key has no password, so `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` can
+If the generated key has no password, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` can
 be left unset. Keep the private key safe: losing it means existing installs can
 no longer verify or apply updates.
 
@@ -403,10 +413,9 @@ If you only need a local binary and not installers, use
 file. `~/.tauri/hush.key` is one long base64 line (~348 characters). Do **not**
 use `~/.tauri/hush.key.pub` (~152 characters), a file path, or only the decoded
 payload. The release workflow validates the secret before building and fails
-with a clear message if it is malformed. The generated key has no password, so
-leave `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` unset (delete the secret if it
-exists). After fixing the secret, re-run the failed workflow; the `.sig` files
-and `latest.json` will be attached to the draft release.
+with a clear message if it is malformed. Leave `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+unset if the key has no password. After fixing the secret, re-run the failed
+workflow; the `.sig` files and `latest.json` will be attached to the draft release.
 
 `tauri-action` writes the `.sig` files and
 `latest.json` into the release. Draft releases are invisible to the updater,
@@ -437,9 +446,18 @@ Everything is editable in **Settings**. A representative `settings.json`:
   "replaygainPreamp": 0,
   "volume": 0.8,
   "muted": false,
+  "audioDevice": "",
   "resumePlayback": false,
   "transitionMode": "gapless",
   "fadeSeconds": 3,
+  "timelineStyle": "normal",
+  "lyricsProvider": "auto",
+  "lyricsInterludeDots": true,
+  "fullscreenAutoHideChrome": true,
+  "fullscreenAutoHideSeconds": 5,
+  "ambientVividness": 1,
+  "ambientSpeed": 1,
+  "ambientDither": true,
   "discordEnabled": true,
   "discordClientId": "1573866319844212849",
   "discordDetails": "{title}",
@@ -449,7 +467,7 @@ Everything is editable in **Settings**. A representative `settings.json`:
   "discordUseCover": true,
   "artistImages": "auto",
   "autoUpdate": true,
-  "sessionName": "noah",
+  "sessionName": "you",
   "sessionRelayUrl": "ws://127.0.0.1:8787",
   "windowWidth": 1280,
   "windowHeight": 840,
@@ -508,9 +526,8 @@ Example: details `{title}`, state `on {album} • {app}`.
 
 **Album art and timeline**
 
-- **Use album art as the large image** (Settings → Discord) passes the current track's authenticated HTTPS cover URL to Discord. If the URL is unavailable or not HTTPS, hush falls back to the configured static asset key.
+- **Use album art as the large image** (Settings → Discord) uploads the current track's cover bytes to your configured `hush-sync` relay's `/cover` proxy (when using a public `wss://` relay) and passes that credential-free URL to Discord. Your Subsonic credentials are never sent to Discord. If no public relay is configured or upload fails, hush falls back to the configured static asset key.
 - The presence uses both a start and end timestamp, so Discord renders a live progress timeline rather than only elapsed time.
-- An authenticated cover URL contains your Subsonic token in its query string; it is shared with Discord's image proxy. Disable the album-art toggle if you prefer the static asset.
 
 ---
 
@@ -520,11 +537,10 @@ Hear the same track at the same time with friends.
 
 **How it works**
 
-- One person hosts: hush creates a room and shows a 6-character code.
-- Friends join with the code (or a `#/together?code=CODE` invite link).
+- Start a session (public or private) to get a 6-character code, or join an active public session directly from the Listen Together lobby (or via a `#/together?code=CODE` invite link).
 - The host controls playback. Play, pause, seek and track changes are mirrored; every guest streams from their own copy of the **same Navidrome server**.
-- Guests estimate the host clock with NTP-style pings and correct drift with periodic seeks.
-- Presence only: participants, shared now-playing and sync status. No chat.
+- Guests estimate the host clock with NTP-style pings and correct drift with periodic seeks, and can locally pause/resume without disrupting the room.
+- Hosts can toggle **collaborative guest queueing**, **live floating emoji reactions**, and **private sessions**, hand off host control ("Make DJ"), or kick members.
 
 **Self-host the relay**
 
@@ -549,9 +565,8 @@ Set the relay URL in **Settings → Listen together** (`ws://host:8787`). For re
 **Requirements and limits**
 
 - Everyone must use the **same Navidrome server**; sync is by stable track ID.
-- **Host-only control** in this version.
 - Music-grade sync: the host clock is estimated continuously and playback is corrected when drift becomes noticeable. Final alignment depends on network and seek latency.
-- The relay sees display names and track metadata/positions, never music credentials or audio. Treat the 6-character code as a shared secret.
+- The relay sees display names and track metadata/positions, never music credentials or audio. Treat a private session's 6-character code as a shared secret.
 
 ---
 
@@ -559,17 +574,18 @@ Set the relay URL in **Settings → Listen together** (`ws://host:8787`). For re
 
 hush can pull lyrics from multiple providers and keeps its own editable layer on top:
 
-- **Provider order** — local lyrics always win in **Auto** mode. Without a local file, hush prefers synced lyrics from the music server, then **LRCLIB** (lrclib.net). Plain lyrics are used only when neither provider has a synced version. Provider lookups are cached for the session (including misses) and never written to the local layer.
-- **Provider switcher** — the fullscreen ambient view has a small provider button that cycles **Auto → LRCLIB → Server**. The choice is remembered across restarts, and explicitly choosing a provider bypasses local lyrics so you can compare sources.
-- **Local storage** — edited lyrics live in `<app data>/lyrics/<track-id>.lrc` (on Linux `~/.local/share/app.hush.desktop/lyrics/`; track IDs are hex-encoded in the filename so they are always filesystem-safe). Writes are atomic.
+- **Provider order** — local lyrics always win in **Auto** mode. Without a local file, hush checks **LyricsPlus** (word/syllable-synced lyrics with duet and background-vocal metadata), the music server (OpenSubsonic `getLyricsBySongId`), and **LRCLIB** (lrclib.net), preferring syllable-synced over line-synced over plain lyrics. Provider lookups are cached for the session (including misses) and never written to the local layer.
+- **Source switcher** — both the fullscreen ambient view and the lyrics editor have a unified source dropdown (**Auto**, **LyricsPlus**, **Server**, **LRCLIB**). The choice is remembered across restarts, and explicitly choosing a provider bypasses local lyrics so you can compare sources.
+- **Local storage** — edited lyrics live in `<app data>/lyrics/` (`.lrc` for line-synced/plain or `.ttml` for word/syllable-synced; track IDs are hex-encoded in the filename so they are always filesystem-safe). Writes are atomic.
 - **Precedence** — a local file always overrides provider lyrics in Auto mode. Provider lyrics remain visible and editable: saving creates a local copy without touching any provider.
 - **Editor route** — open **Lyrics** in the sidebar, or use the song context menu. The editor (`#/lyrics/:trackId`) includes:
   - a real waveform timeline and transport for the track;
   - **Tap** sync (button or `T`) that stamps the selected — or next untimed — line with the *exact* pipeline position, then advances;
+  - a **Word Timing Editor** for fine-tuning word/syllable timestamps, duet alignment, and background vocals;
   - per-line timestamp editing, ±100 ms nudges, shift-all, even distribution, sort-by-time and undo;
-  - import of `.lrc`/`.txt` files and export back to `.lrc`;
+  - import and export of `.lrc`, `.ttml`, and `.txt` files;
   - validation hints for untimed, duplicate and out-of-order lines.
-- **Management view** — `#/lyrics` lists local lyrics and searches the library, showing a lazily loaded status for each result: *Local*, *Synced (LRCLIB)*, *Plain (LRCLIB)*, *Synced (server)*, *Plain (server)* or *None*.
+- **Management view** — `#/lyrics` pins the currently playing track at the top, lists saved local lyrics, and searches the library with a lazily loaded source/sync status badge for each track.
 - **Navidrome bridge** — export the `.lrc` next to the audio file on the server's music mount and trigger a Navidrome rescan. Navidrome then serves those lyrics natively, including to other clients. hush does not upload files itself.
 
 The lyrics editor needs the track's audio to be playable, so it relies on the configured Navidrome/Subsonic server for playback while the lyric text itself stays local.
@@ -580,6 +596,7 @@ The lyrics editor needs the track's audio to be playable, so it relies on the co
 
 | Keys | Action |
 | --- | --- |
+| `Ctrl` + `K` / `Cmd` + `K` | Open Command Palette |
 | `Space` | Play / pause |
 | `Ctrl` + `→` / `←` | Next / previous |
 | `Ctrl` + `↑` / `↓` | Volume up / down |
@@ -587,7 +604,7 @@ The lyrics editor needs the track's audio to be playable, so it relies on the co
 | `T` (lyrics editor) | Tap-sync the selected / next untimed line |
 | `↑` / `↓` (lyrics editor) | Select the previous / next line |
 | `Z` (lyrics editor) | Undo the last timing edit |
-| `Esc` | Close the fullscreen ambient lyrics view / queue |
+| `Esc` | Close the fullscreen ambient lyrics view / queue / command palette |
 
 Media keys and desktop media controls are handled via MPRIS on Linux and SMTC on Windows.
 
@@ -704,12 +721,12 @@ Navidrome should serve the **original** file (transcoding off) so ReplayGain tag
 - **Gapless playback** uses playbin's documented `about-to-finish` mechanism with a preloaded next track; MP3 gapless depends on accurate stream metadata. "Fade" transitions are sequential (fade-out, rebuild, fade-in), not an overlapping crossfade. Boundary bookkeeping is anchored to stream-start / end-of-track detection, with a narrow end-of-track fallback, so early buffering cannot trigger a premature advance.
 - **Explicit badges** require the server to expose `explicitStatus` (Navidrome 0.56+, which reads `ITUNESADVISORY`/`rtng` at scan time). Older servers only get the `🅴`-in-title fallback.
 - **Resume session** is written to `player-session.json` with a short debounce; an abrupt kill can lose the last few seconds of position.
-- **Discord cover art** requires a publicly reachable HTTPS cover URL. When unavailable (or disabled) hush falls back to the static `hush` asset key.
+- **Discord cover art** requires a publicly reachable `wss://` `hush-sync` relay (for the credential-free `/cover` proxy). When unavailable (or disabled) hush falls back to the static `hush` asset key.
 - **Artist images** in `Automatic` mode send artist names to Deezer and iTunes when no server image exists. Set the mode to **Server** or **Off** for fully offline operation; cached images keep working offline regardless.
 - **Songs view** browses the library through `search3` with an empty query (the OpenSubsonic full-library mechanism). Navidrome 0.63+ keeps deep-offset paging fast; older versions slow down progressively on very large libraries, and strict legacy Subsonic servers may require a search term.
 - **Credentials** are stored in the OS keyring, with a private local fallback when no keyring is available. Prefer a token and keep the fallback file private.
 - **Offline downloads** are per track (or per album). They consume disk space until removed from the context menu or Settings, and they are not automatically refreshed when the server replaces a file.
-- **Listen Together** requires a running `hush-sync` relay, the same Navidrome server for all participants, and host-only control (no collaborative queue yet). Sync is music-grade, not video-grade.
+- **Listen Together** requires a running `hush-sync` relay and the same Navidrome server for all participants. Sync is music-grade, not video-grade.
 - **Media controls** are MPRIS on Linux and SMTC on Windows. SMTC is bound to the main window handle: closing the main window while the mini player keeps the app alive unregisters the overlay until the main window is shown again. `souvlaki` cover art is passed only for HTTPS URLs (token-bearing query strings never go over plain HTTP).
 - **Windows** releases are unsigned and target Windows 10/11 x64 with WebView2. The Windows runtime bundles GStreamer (LGPL; sources and license at [gstreamer.freedesktop.org](https://gstreamer.freedesktop.org/)); the Linux `.deb` and AppImage use the distribution's GStreamer packages.
 - **Automatic updates** are supported for the Windows NSIS installer and the Linux AppImage. The `.deb`, the Arch package and the Windows portable `.zip` must be updated manually from GitHub Releases. Updates roll out only when a draft release is published, and the first release containing the updater must be installed by hand. On Windows the installer closes hush while applying the update; reopen hush when it finishes. On Linux the AppImage relaunches automatically.
@@ -726,12 +743,13 @@ Release notes live in [`CHANGELOG.md`](./CHANGELOG.md).
 ## Testing checklist
 
 - [ ] App launches; window title and branding read `hush`; Montserrat is applied.
-- [ ] Theme is flat dark gothic greyscale; no gradients anywhere.
+- [ ] Theme is flat dark gothic greyscale; no gradients outside the fullscreen ambient backdrop.
+- [ ] Command Palette (`Ctrl+K` / `Cmd+K`) opens, searches library items, and triggers actions.
 - [ ] Settings shows a grid of cards; clicking a card opens its section in a modal; **Cancel** discards, **Save** persists.
 - [ ] Settings → Music server: enter URL + token/salt; **Test connection** succeeds; **Save** persists across restart without returning the secret to the WebView.
 - [ ] Settings → Music server with invalid URL / wrong credentials → clear error state.
 - [ ] Home loads recently added / recently played / most played / starred, plus Continue listening when a session exists.
-- [ ] Artists, Albums, Songs and Playlists each have a working search/filter bar; the global Search entry is gone; clearing a query restores the normal listing (and the album sort control).
+- [ ] Artists, Albums, Songs and Playlists each have a working search/filter bar; clearing a query restores the normal listing (and the album sort control).
 - [ ] Songs view loads the library, Play/Shuffle work, and "Load more" pages through it without duplicates; searching filters the list.
 - [ ] Album, artist, genre and playlist detail pages render; **Play** and **Shuffle** start playback.
 - [ ] Detail pages show a back button; it returns to the previous in-app view, or to the parent list when the page was opened directly.
@@ -739,10 +757,9 @@ Release notes live in [`CHANGELOG.md`](./CHANGELOG.md).
 - [ ] Clicking the player bar title opens that track's album and smoothly scrolls the playing row into the center of the view.
 - [ ] The active row in any track list shows a live 5-bar spectrum visualizer while playing; it pauses to a short static bar when paused and respects reduced motion.
 - [ ] Scrolling over the player-bar volume slider steps the volume; the percentage chip appears for drag/wheel/keyboard changes; the page does not scroll.
-- [ ] Hovering a waveform shows a marker line, a highlighted skip region and the target time; dragging keeps the indicator on the commit target.
-- [ ] Genres list loads with counts; a genre page plays its songs (and albums when the server supports `byGenre`).
+- [ ] Seek bar switches cleanly between **Normal** and **Waveform** in Settings; hovering a waveform shows a marker line, a highlighted skip region and the target time; dragging keeps the indicator on the commit target.
 - [ ] Play, pause, stop, next, previous work; progress and time labels update.
-- [ ] Click/drag the seek bar; volume slider and mute work.
+- [ ] Click/drag the seek bar; volume slider, mute, and audio output device selection work.
 - [ ] The waveform timeline fills in from the left on first play, is instant on replay/restart, and seeks correctly.
 - [ ] Add/remove favorites for a song and an album; reload and confirm they persist.
 - [ ] Shuffle toggles order; repeat cycles off → all → one; queue advances on track end.
@@ -753,10 +770,10 @@ Release notes live in [`CHANGELOG.md`](./CHANGELOG.md).
 - [ ] Explicit badge appears for flagged tracks/albums (and the 🅴 title fallback).
 - [ ] ReplayGain Off/Track/Album applies gain; pre-amp changes loudness.
 - [ ] Album playback is gapless; fade mode ramps at boundaries; changing the mode applies immediately.
-- [ ] Fullscreen: the ambient lyrics view opens from the player bar, shows synced lyrics and controls, and `Esc` closes it.
-- [ ] Synced lyrics highlight and auto-scroll; clicking a line seeks; plain lyrics render; missing lyrics show an empty state. Auto prefers server synced lyrics, then LRCLIB; the fullscreen provider button cycles sources and a saved local file overrides Auto.
+- [ ] Fullscreen: the ambient lyrics view opens from the player bar, shows synced lyrics and controls, auto-hides chrome when enabled, and `Esc` closes it.
+- [ ] Synced lyrics (syllable & line) highlight and auto-scroll; clicking a line seeks; plain lyrics render; missing lyrics show an empty state. The source dropdown switches between Auto, LyricsPlus, Server, and LRCLIB, and a saved local `.lrc`/`.ttml` file overrides Auto.
 - [ ] Artist images appear in the artist grid and artist page; obscure artists keep the initial-letter avatar; no request burst when opening the full artist grid; images still show offline after they were cached.
-- [ ] Discord presence appears while playing, hides on pause/stop; templates update; album art and the progress timeline show.
+- [ ] Discord presence appears while playing, hides on pause/stop; templates update; proxied album art and the progress timeline show.
 - [ ] Tray play/pause/next/previous/show/quit.
 - [ ] MPRIS (Linux): `playerctl play-pause`, `playerctl next`, media keys.
 - [ ] SMTC (Windows): media overlay and hardware keys control playback; metadata updates at gapless boundaries.
@@ -766,8 +783,8 @@ Release notes live in [`CHANGELOG.md`](./CHANGELOG.md).
 - [ ] Mini player opens, stays on top, controls playback, closes.
 - [ ] Volume and window size are restored after closing and relaunching.
 - [ ] Resume session: queue/track/position/shuffle/repeat restored on relaunch; optional auto-resume works.
-- [ ] Listen together: create a session, join with a second client (or `#/together?code=…`), and confirm both sides show the same now-playing and participants.
-- [ ] Host play/pause/seek/skip mirrors on the guest; the sync badge settles to “In sync”.
+- [ ] Listen together: start a session, join from the lobby or with a code (`#/together?code=…`), and confirm both sides show the same now-playing, participants, guest queue, reactions, and private toggle.
+- [ ] Host play/pause/seek/skip mirrors on the guest; the sync badge settles to “In sync”; guest local pause works cleanly.
 - [ ] Host leaves → the relay promotes another member; relay down → clear error state.
 - [ ] Custom titlebar: drag the window, double-click to maximize/restore, resize from the edges/corners, and verify minimize/maximize/close; the maximize icon flips when the window is restored or maximized. The controls are also reachable in the fullscreen ambient lyrics view.
 - [ ] Updates: Settings shows the current version; a manual check reports up to date or a network error gracefully; the startup check respects the "Check automatically" toggle; on a published release, download progress and "Restart now" work.

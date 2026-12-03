@@ -241,6 +241,7 @@ function SearchRow({
 export function LyricsView() {
   const configured = useConfigured();
   const toast = useToast((state) => state.show);
+  const currentTrack = usePlayer((state) => state.track);
 
   const [query, setQuery] = useState("");
   const debouncedQuery = useDebounced(query, 340);
@@ -272,6 +273,20 @@ export function LyricsView() {
     () => new Set((local.data ?? []).map((entry) => entry.trackId)),
     [local.data],
   );
+
+  const nowPlayingSong = useMemo<Song | null>(() => {
+    if (!currentTrack) return null;
+    return {
+      id: currentTrack.id,
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+      album: currentTrack.album,
+      albumId: currentTrack.albumId,
+      artistId: currentTrack.artistId,
+      coverArt: currentTrack.coverArt,
+      duration: currentTrack.duration,
+    };
+  }, [currentTrack]);
 
   const localCount = local.data?.length ?? 0;
   const songs = search.data ?? null;
@@ -325,6 +340,22 @@ export function LyricsView() {
           aria-label="Search songs for lyrics editing"
         />
       </div>
+
+      {nowPlayingSong ? (
+        <section className={styles.section}>
+          <div className={styles.sectionHead}>
+            <span className={styles.sectionTitle}>Now playing</span>
+          </div>
+          <div className={styles.list}>
+            <SearchRow
+              key={nowPlayingSong.id}
+              song={nowPlayingSong}
+              isLocal={localIds.has(nowPlayingSong.id)}
+              version={version}
+            />
+          </div>
+        </section>
+      ) : null}
 
       {debouncedQuery.trim() ? (
         <section className={styles.section}>

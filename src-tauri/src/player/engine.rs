@@ -961,12 +961,14 @@ impl Engine {
     }
 
     /// Audible playback position in seconds. Falls back to the pipeline query
-    /// when no concrete sink could be found.
+    /// only when no concrete audio sink has been resolved yet — falling back
+    /// transiently after sink resolution would jump ahead to decode position
+    /// and then snap backwards on the next sink query.
     fn playback_position(&self) -> Option<f64> {
         if let Some(sink) = self.audio_sink_el.as_ref() {
-            if let Some(position) = sink.query_position::<gst::ClockTime>() {
-                return Some(position.seconds_f64());
-            }
+            return sink
+                .query_position::<gst::ClockTime>()
+                .map(|position| position.seconds_f64());
         }
         self.pipeline
             .as_ref()

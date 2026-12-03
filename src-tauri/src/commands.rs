@@ -1251,7 +1251,7 @@ pub fn show_main(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn toggle_mini_player(app: AppHandle) -> Result<()> {
+pub async fn toggle_mini_player(app: AppHandle) -> Result<()> {
     if let Some(window) = app.get_webview_window("mini") {
         let visible = window.is_visible().unwrap_or(false);
         if visible {
@@ -1275,6 +1275,9 @@ pub fn toggle_mini_player(app: AppHandle) -> Result<()> {
         .resizable(false)
         .decorations(false)
         .transparent(true)
+        .shadow(false)
+        .theme(Some(tauri::Theme::Dark))
+        .background_color(tauri::window::Color(0, 0, 0, 0))
         .always_on_top(true)
         .skip_taskbar(true)
         .visible(true)

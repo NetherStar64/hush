@@ -32,6 +32,10 @@ let sessionRestored = false;
 // Gapless/fade boundary bookkeeping (not reactive).
 let lastAdvancedAt = 0;
 
+// Suppress stale pre-seek position ticks that arrive while a seek IPC is in flight.
+let seekGuard: { target: number; until: number } | null = null;
+const SEEK_GUARD_MS = 500;
+
 // Waveform on-demand requests already issued in this session (not reactive).
 const requestedWaveforms = new Set<string>();
 
@@ -129,6 +133,7 @@ function heartbeatSessionSave(get: () => PlayerStore): void {
 interface PlayerStore {
   status: PlaybackStatus;
   position: number;
+  seekEpoch: number;
   duration: number;
   volume: number;
   muted: boolean;
@@ -245,6 +250,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
   return {
     status: "stopped",
     position: 0,
+    seekEpoch: 0,
     duration: 0,
     volume: 0.8,
     muted: false,
@@ -445,11 +451,21 @@ export const usePlayer = create<PlayerStore>((set, get) => {
             buffering: snapshot.buffering,
           };
         }
+        let nextPosition = Number.isFinite(snapshot.position)
+          ? snapshot.position
+          : state.position;
+        if (snapshot.track?.id !== state.track?.id) {
+          seekGuard = null;
+        } else if (seekGuard && performance.now() < seekGuard.until) {
+          if (Math.abs(nextPosition - seekGuard.target) <= 1.0) {
+            seekGuard = null;
+          } else {
+            nextPosition = state.position;
+          }
+        }
         return {
           status: snapshot.status,
-          position: Number.isFinite(snapshot.position)
-            ? snapshot.position
-            : state.position,
+          position: nextPosition,
           duration:
             snapshot.duration > 0
               ? snapshot.duration
@@ -470,8 +486,18 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     applyPosition: (position, duration) => {
       set((state) => {
         if (state.restoredPosition != null) return state;
+        let nextPosition = Number.isFinite(position) ? position : state.position;
+        if (seekGuard) {
+          if (performance.now() >= seekGuard.until) {
+            seekGuard = null;
+          } else if (Math.abs(nextPosition - seekGuard.target) <= 1.0) {
+            seekGuard = null;
+          } else {
+            nextPosition = state.position;
+          }
+        }
         return {
-          position: Number.isFinite(position) ? position : state.position,
+          position: nextPosition,
           duration: duration > 0 ? duration : state.duration,
         };
       });
@@ -637,12 +663,17 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         0,
         duration > 0 ? Math.min(position, duration) : position,
       );
+      seekGuard = { target, until: performance.now() + SEEK_GUARD_MS };
       void api.playerSeek(target);
       const restored = get().restoredPosition;
-      set(
+      set((state) =>
         restored != null
-          ? { position: target, restoredPosition: target }
-          : { position: target },
+          ? {
+              position: target,
+              restoredPosition: target,
+              seekEpoch: state.seekEpoch + 1,
+            }
+          : { position: target, seekEpoch: state.seekEpoch + 1 },
       );
       scheduleSessionSave(get);
     },
