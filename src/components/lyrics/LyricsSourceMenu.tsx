@@ -41,8 +41,6 @@ export function LyricsSourceMenu({
   const setAlignNwRefine = useLyricsProvider((s) => s.setAlignNwRefine);
   const alignSyncMode = useLyricsProvider((s) => s.alignSyncMode);
   const setAlignSyncMode = useLyricsProvider((s) => s.setAlignSyncMode);
-  const stripLyricsTiming = useLyricsProvider((s) => s.stripLyricsTiming);
-  const setStripLyricsTiming = useLyricsProvider((s) => s.setStripLyricsTiming);
   const aligningTrackId = useLyricsProvider((s) => s.aligningTrackId);
   const alignStatusText = useLyricsProvider((s) => s.alignStatusText);
   const alignProgressPct = useLyricsProvider((s) => s.alignProgressPct);
@@ -348,32 +346,6 @@ export function LyricsSourceMenu({
                 </div>
               </>
             ) : null}
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={stripLyricsTiming}
-              className={styles.sourceToggleItem}
-              onClick={() => setStripLyricsTiming(!stripLyricsTiming)}
-            >
-              <span className={styles.sourceOptionMain}>
-                <span className={styles.sourceOptionTitleRow}>
-                  <span className={styles.sourceOptionTitle}>
-                    Strip source timing
-                  </span>
-                </span>
-                <span className={styles.sourceOptionHint}>
-                  Force plain text (debug ML auto-sync)
-                </span>
-              </span>
-              <span
-                className={`${styles.sourceSwitch} ${
-                  stripLyricsTiming ? styles.sourceSwitchOn : ""
-                }`}
-                aria-hidden="true"
-              >
-                <span className={styles.sourceSwitchThumb} />
-              </span>
-            </button>
           </div>
 
           {extraSections ? (

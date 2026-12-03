@@ -11,6 +11,7 @@ import type {
   TimelineStyle,
   TransitionMode,
 } from "../../lib/types";
+import { useLyricsProvider } from "../../store/lyrics";
 import ui from "../../styles/ui.module.css";
 import styles from "../../styles/settings.module.css";
 
@@ -28,6 +29,8 @@ interface PlaybackSectionProps {
 
 export function PlaybackSection({ form, update }: PlaybackSectionProps) {
   const [devices, setDevices] = useState<AudioDevice[]>([]);
+  const stripLyricsTiming = useLyricsProvider((s) => s.stripLyricsTiming);
+  const setStripLyricsTiming = useLyricsProvider((s) => s.setStripLyricsTiming);
   const [loadingDevices, setLoadingDevices] = useState(false);
 
   const loadDevices = useCallback(async () => {
@@ -335,6 +338,23 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
           checked={form.ambientDither ?? true}
           onChange={(value) => update({ ambientDither: value })}
           label="Backdrop dithering"
+        />
+      </div>
+
+      <div className={styles.rowBetween}>
+        <div>
+          <div className={styles.rowLabel}>
+            Strip source lyrics timing (Debug)
+          </div>
+          <div className={styles.rowHint}>
+            Ignore synced timestamps from lyrics providers so tracks fall back
+            to plain text for testing local ML auto-sync.
+          </div>
+        </div>
+        <Switch
+          checked={stripLyricsTiming}
+          onChange={setStripLyricsTiming}
+          label="Strip source lyrics timing (Debug)"
         />
       </div>
     </div>
