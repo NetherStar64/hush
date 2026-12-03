@@ -8,6 +8,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import {
   useCallback,
@@ -51,12 +52,12 @@ import ui from "../../styles/ui.module.css";
 import { Modal } from "./Modal";
 import { Slider } from "./Slider";
 
-const SVG_W = 800;
-const SVG_H = 270;
-const PAD_L = 40;
-const PAD_R = 16;
-const PAD_T = 18;
-const PAD_B = 26;
+const SVG_W = 860;
+const SVG_H = 284;
+const PAD_L = 42;
+const PAD_R = 18;
+const PAD_T = 20;
+const PAD_B = 28;
 const PLOT_W = SVG_W - PAD_L - PAD_R;
 const PLOT_H = SVG_H - PAD_T - PAD_B;
 const FREQ_TICKS = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
@@ -481,20 +482,33 @@ export function EqualizerModal() {
       onClose={closeModal}
       className={styles.modal}
     >
+      <div className={styles.modalHeader}>
+        <div className={styles.modalTitleGroup}>
+          <span className={styles.modalTitle}>Parametric EQ</span>
+          <button
+            type="button"
+            className={`${styles.powerBtn} ${draft.enabled ? styles.powerBtnOn : ""}`}
+            onClick={() => commit({ ...draft, enabled: !draft.enabled }, true)}
+            aria-pressed={draft.enabled}
+          >
+            <span className={styles.powerDot} />
+            {draft.enabled ? "Active" : "Bypassed"}
+          </button>
+        </div>
+        <button
+          type="button"
+          className={styles.closeBtn}
+          onClick={closeModal}
+          aria-label="Close Parametric EQ"
+        >
+          <X size={16} />
+        </button>
+      </div>
+
       <div className={styles.shell}>
         {/* Top controls */}
         <div className={styles.toolbar}>
           <div className={styles.toolbarLeft}>
-            <button
-              type="button"
-              className={`${styles.powerBtn} ${draft.enabled ? styles.powerBtnOn : ""}`}
-              onClick={() => commit({ ...draft, enabled: !draft.enabled }, true)}
-              aria-pressed={draft.enabled}
-            >
-              <span className={styles.powerDot} />
-              {draft.enabled ? "EQ Active" : "Bypassed"}
-            </button>
-
             <select
               className={styles.profileSelect}
               aria-label="EQ Profile"
@@ -556,26 +570,6 @@ export function EqualizerModal() {
               </button>
             ) : null}
           </div>
-        </div>
-
-        {/* Per-device profile link */}
-        <div className={styles.deviceBar}>
-          <div className={styles.deviceInfo}>
-            <Headphones size={14} />
-            <span>Output:</span>
-            <span className={styles.deviceName}>{currentDeviceName}</span>
-            {isLinkedToDevice ? (
-              <span className={styles.deviceBadge}>Auto-switched</span>
-            ) : null}
-          </div>
-          <button
-            type="button"
-            className={`${styles.iconBtn} ${isLinkedToDevice ? styles.iconBtnActive : ""}`}
-            onClick={toggleLinkToDevice}
-          >
-            <Link2 size={13} />
-            {isLinkedToDevice ? "Linked to device" : "Link to this device"}
-          </button>
         </div>
 
         {/* AutoEQ / EqualizerAPO Import drawer */}
@@ -646,10 +640,18 @@ export function EqualizerModal() {
             ref={svgRef}
             className={styles.graphSvg}
             viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+            preserveAspectRatio="none"
             onPointerMove={onSvgPointerMove}
             onPointerUp={onSvgPointerUp}
             onPointerCancel={onSvgPointerUp}
           >
+            <defs>
+              <linearGradient id="hushEqFill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="rgba(244,244,247,0.16)" />
+                <stop offset="50%" stopColor="rgba(244,244,247,0.03)" />
+                <stop offset="100%" stopColor="rgba(244,244,247,0.12)" />
+              </linearGradient>
+            </defs>
             {/* Vertical log-frequency grid */}
             {FREQ_TICKS.map((freq) => {
               const x = freqToX(freq);
@@ -699,7 +701,11 @@ export function EqualizerModal() {
             })}
 
             {/* Shaded response area & selected band hairline */}
-            <path d={composite.area} className={styles.compositeArea} />
+            <path
+              d={composite.area}
+              className={styles.compositeArea}
+              fill="url(#hushEqFill)"
+            />
             {selectedBandCurve ? (
               <path d={selectedBandCurve} className={styles.bandCurve} />
             ) : null}
@@ -747,11 +753,14 @@ export function EqualizerModal() {
           {selectedBandObj ? (
             <div className={styles.graphHud}>
               <span>Band {selectedBand + 1}</span>
+              <span className={styles.hudSep}>·</span>
               <span>{Math.round(selectedBandObj.freq)} Hz</span>
+              <span className={styles.hudSep}>·</span>
               <span>
                 {selectedBandObj.gain > 0 ? "+" : ""}
                 {selectedBandObj.gain.toFixed(1)} dB
               </span>
+              <span className={styles.hudSep}>·</span>
               <span>Q {selectedBandObj.q.toFixed(2)}</span>
             </div>
           ) : null}
@@ -761,34 +770,52 @@ export function EqualizerModal() {
           </div>
         </div>
 
-        {/* Preamp & Auto-Headroom */}
-        <div className={styles.preampBar}>
-          <span className={styles.preampLabel}>Preamp</span>
-          <Slider
-            value={activeProfile.preamp + 18}
-            max={24}
-            step={0.1}
-            ariaLabel="EQ Preamp"
-            onChange={(v) =>
-              updateActiveProfile(
-                (p) => ({ ...p, preamp: Math.round((v - 18) * 10) / 10 }),
-                true,
-              )
-            }
-          />
-          <span className={styles.preampValue}>
-            {activeProfile.preamp > 0 ? "+" : ""}
-            {activeProfile.preamp.toFixed(1)} dB
-          </span>
-          <button
-            type="button"
-            className={styles.iconBtn}
-            onClick={applyAutoHeadroom}
-            title="Automatically set preamp so peak boost never clips 0 dBFS"
-          >
-            <Sparkles size={13} />
-            Auto headroom
-          </button>
+        {/* Preamp & Per-Device Link */}
+        <div className={styles.bottomControls}>
+          <div className={styles.preampBar}>
+            <span className={styles.preampLabel}>Preamp</span>
+            <Slider
+              value={activeProfile.preamp + 18}
+              max={24}
+              step={0.1}
+              ariaLabel="EQ Preamp"
+              onChange={(v) =>
+                updateActiveProfile(
+                  (p) => ({ ...p, preamp: Math.round((v - 18) * 10) / 10 }),
+                  true,
+                )
+              }
+            />
+            <span className={styles.preampValue}>
+              {activeProfile.preamp > 0 ? "+" : ""}
+              {activeProfile.preamp.toFixed(1)} dB
+            </span>
+            <button
+              type="button"
+              className={styles.iconBtn}
+              onClick={applyAutoHeadroom}
+              title="Automatically set preamp so peak boost never clips 0 dBFS"
+            >
+              <Sparkles size={13} />
+              Auto headroom
+            </button>
+          </div>
+
+          <div className={styles.deviceBar}>
+            <div className={styles.deviceInfo} title={currentDeviceName}>
+              <Headphones size={14} />
+              <span className={styles.deviceName}>{currentDeviceName}</span>
+            </div>
+            <button
+              type="button"
+              className={`${styles.iconBtn} ${isLinkedToDevice ? styles.iconBtnActive : ""}`}
+              onClick={toggleLinkToDevice}
+              title="Automatically switch to this EQ profile whenever this output device is active"
+            >
+              <Link2 size={13} />
+              {isLinkedToDevice ? "Linked" : "Link"}
+            </button>
+          </div>
         </div>
 
         {/* Selected Band Precision Controls */}
@@ -906,51 +933,52 @@ export function EqualizerModal() {
           </div>
         ) : null}
 
-        {/* Band chips + Add Band */}
-        <div className={styles.bandChips}>
-          {activeProfile.bands.map((band, i) => (
-            <button
-              key={i}
-              type="button"
-              className={`${styles.bandChip} ${
-                i === selectedBand ? styles.bandChipSelected : ""
-              } ${!band.enabled ? styles.bandChipMuted : ""}`}
-              onClick={() => setSelectedBand(i)}
-            >
-              <span>{i + 1}</span>
-              <span>{formatFreqLabel(band.freq)}</span>
-              <span>
-                {band.gain > 0 ? "+" : ""}
-                {band.gain.toFixed(1)}
-              </span>
-            </button>
-          ))}
-          {activeProfile.bands.length < 24 ? (
-            <button
-              type="button"
-              className={styles.bandChip}
-              onClick={addBand}
-              title="Add parametric band"
-            >
-              <Plus size={12} />
-              Add band
-            </button>
-          ) : null}
-        </div>
+        {/* Band chips + Starter curves */}
+        <div className={styles.footerMeta}>
+          <div className={styles.bandChips}>
+            {activeProfile.bands.map((band, i) => (
+              <button
+                key={i}
+                type="button"
+                className={`${styles.bandChip} ${
+                  i === selectedBand ? styles.bandChipSelected : ""
+                } ${!band.enabled ? styles.bandChipMuted : ""}`}
+                onClick={() => setSelectedBand(i)}
+              >
+                <span>{i + 1}</span>
+                <span>{formatFreqLabel(band.freq)}</span>
+                <span>
+                  {band.gain > 0 ? "+" : ""}
+                  {band.gain.toFixed(1)}
+                </span>
+              </button>
+            ))}
+            {activeProfile.bands.length < 24 ? (
+              <button
+                type="button"
+                className={styles.bandChip}
+                onClick={addBand}
+                title="Add parametric band"
+              >
+                <Plus size={12} />
+                Add
+              </button>
+            ) : null}
+          </div>
 
-        {/* Starter Presets */}
-        <div className={styles.presetRow}>
-          <span className={styles.presetLabel}>Starter curves:</span>
-          {STARTER_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              className={styles.iconBtn}
-              onClick={() => loadStarterPreset(preset)}
-            >
-              {preset.name}
-            </button>
-          ))}
+          <div className={styles.presetRow}>
+            <span className={styles.presetLabel}>Presets:</span>
+            {STARTER_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className={styles.iconBtn}
+                onClick={() => loadStarterPreset(preset)}
+              >
+                {preset.name}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
     </Modal>

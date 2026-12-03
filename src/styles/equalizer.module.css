@@ -1,31 +1,79 @@
 .modal {
-  width: min(860px, calc(100vw - 32px));
+  width: min(920px, calc(100vw - 48px));
+  max-width: min(920px, calc(100vw - 48px));
   max-height: min(88vh, 800px);
+  padding: 20px 22px;
   display: flex;
   flex-direction: column;
+}
+
+.modalHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.modalTitleGroup {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.modalTitle {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+
+.closeBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.closeBtn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text);
 }
 
 .shell {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   overflow-y: auto;
-  padding-right: 2px;
+  overflow-x: hidden;
+  min-height: 0;
 }
 
-/* ---------- Top control strip ---------- */
+.shell > * {
+  flex-shrink: 0;
+}
+
+/* ---------- Top control strip (single clean row) ---------- */
 .toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
 .toolbarLeft {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -41,32 +89,32 @@
   align-items: center;
   gap: 7px;
   height: 32px;
-  padding: 0 12px;
+  padding: 0 13px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--border-strong);
-  background: var(--surface-2);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
   color: var(--text-muted);
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
   transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
 .powerBtn:hover {
-  background: var(--surface-3);
+  background: rgba(255, 255, 255, 0.1);
   color: var(--text);
 }
 
 .powerBtnOn {
-  background: var(--text);
-  color: var(--bg);
-  border-color: var(--text);
+  background: #f2f2f5;
+  color: #101014;
+  border-color: #f2f2f5;
 }
 
 .powerBtnOn:hover {
-  background: var(--text);
-  color: var(--bg);
-  opacity: 0.92;
+  background: #ffffff;
+  color: #101014;
 }
 
 .powerDot {
@@ -74,7 +122,7 @@
   height: 6px;
   border-radius: 50%;
   background: currentColor;
-  opacity: 0.55;
+  opacity: 0.5;
 }
 
 .powerBtnOn .powerDot {
@@ -83,123 +131,90 @@
 
 .profileSelect {
   height: 32px;
-  min-width: 190px;
-  max-width: 260px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--surface-2);
+  min-width: 180px;
+  max-width: 240px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(12, 12, 16, 0.65);
   color: var(--text);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
 }
 
 .iconBtn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--surface-2);
+  height: 30px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.045);
   color: var(--text-muted);
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
 .iconBtn:hover:not(:disabled) {
-  background: var(--surface-3);
+  background: rgba(255, 255, 255, 0.1);
   color: var(--text);
-  border-color: var(--border-strong);
+  border-color: rgba(255, 255, 255, 0.22);
 }
 
 .iconBtn:disabled {
-  opacity: 0.4;
+  opacity: 0.35;
   cursor: default;
 }
 
 .iconBtnActive {
-  border-color: var(--text);
+  border-color: rgba(255, 255, 255, 0.45);
   color: var(--text);
-  background: var(--surface-3);
+  background: rgba(255, 255, 255, 0.12);
 }
 
-/* ---------- Per-device link strip ---------- */
-.deviceBar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  font-size: 12px;
-  flex-wrap: wrap;
-}
-
-.deviceInfo {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-muted);
-  min-width: 0;
-}
-
-.deviceName {
-  color: var(--text);
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.deviceBadge {
-  padding: 2px 7px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-strong);
-  background: var(--surface-3);
-  color: var(--text);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-/* ---------- Interactive Frequency Response Graph ---------- */
+/* ---------- Hero Interactive Frequency Response Graph ---------- */
 .graphCard {
   position: relative;
-  border-radius: var(--radius-md);
-  background: #0d0d0e;
-  border: 1px solid var(--border-strong);
+  height: 284px;
+  min-height: 284px;
+  border-radius: 16px;
+  background: rgba(8, 8, 11, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   overflow: hidden;
   user-select: none;
   touch-action: none;
+  transition: opacity 160ms ease;
 }
 
 .graphCardDisabled {
-  opacity: 0.55;
+  opacity: 0.52;
 }
 
 .graphSvg {
   display: block;
   width: 100%;
-  height: 270px;
+  height: 100%;
 }
 
 .gridLine {
-  stroke: rgba(255, 255, 255, 0.06);
+  stroke: rgba(255, 255, 255, 0.055);
   stroke-width: 1;
 }
 
 .gridZero {
-  stroke: rgba(255, 255, 255, 0.18);
+  stroke: rgba(255, 255, 255, 0.2);
   stroke-width: 1;
 }
 
 .axisLabel {
-  fill: rgba(255, 255, 255, 0.36);
-  font-size: 10px;
+  fill: rgba(255, 255, 255, 0.38);
+  font-size: 10.5px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
@@ -207,21 +222,20 @@
 
 .bandCurve {
   fill: none;
-  stroke: rgba(255, 255, 255, 0.28);
-  stroke-width: 1.25;
+  stroke: rgba(255, 255, 255, 0.32);
+  stroke-width: 1.3;
   stroke-dasharray: 4 3;
   pointer-events: none;
 }
 
 .compositeArea {
-  fill: rgba(235, 235, 238, 0.08);
   pointer-events: none;
 }
 
 .compositeStroke {
   fill: none;
-  stroke: #f0f0f2;
-  stroke-width: 2;
+  stroke: #f4f4f7;
+  stroke-width: 2.25;
   stroke-linejoin: round;
   stroke-linecap: round;
   pointer-events: none;
@@ -236,33 +250,32 @@
 }
 
 .nodeHalo {
-  fill: rgba(240, 240, 242, 0.12);
-  stroke: rgba(240, 240, 242, 0.45);
+  fill: rgba(244, 244, 247, 0.12);
+  stroke: rgba(244, 244, 247, 0.42);
   stroke-width: 1;
 }
 
 .nodeCircle {
-  fill: #171719;
-  stroke: #e8e8ec;
+  fill: #141419;
+  stroke: rgba(244, 244, 247, 0.85);
   stroke-width: 1.75;
-  transition: r 90ms ease;
 }
 
 .nodeCircleSelected {
-  fill: #f0f0f2;
-  stroke: #f0f0f2;
+  fill: #f4f4f7;
+  stroke: #ffffff;
   stroke-width: 2;
 }
 
 .nodeCircleMuted {
-  fill: #141416;
-  stroke: rgba(255, 255, 255, 0.32);
+  fill: #121216;
+  stroke: rgba(255, 255, 255, 0.3);
   stroke-dasharray: 2 2;
 }
 
 .nodeIndex {
-  fill: #e8e8ec;
-  font-size: 9px;
+  fill: #e8e8ee;
+  font-size: 9.5px;
   font-weight: 700;
   text-anchor: middle;
   dominant-baseline: central;
@@ -270,11 +283,11 @@
 }
 
 .nodeIndexSelected {
-  fill: #111113;
+  fill: #101014;
 }
 
 .nodeIndexMuted {
-  fill: rgba(255, 255, 255, 0.42);
+  fill: rgba(255, 255, 255, 0.38);
 }
 
 .graphHud {
@@ -284,14 +297,19 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 4px 10px;
+  padding: 4px 11px;
   border-radius: var(--radius-pill);
-  background: rgba(18, 18, 20, 0.88);
+  background: rgba(16, 16, 22, 0.82);
   border: 1px solid rgba(255, 255, 255, 0.12);
   font-size: 11px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  color: var(--text);
+  color: rgba(255, 255, 255, 0.88);
   pointer-events: none;
+}
+
+.hudSep {
+  color: rgba(255, 255, 255, 0.25);
 }
 
 .graphHint {
@@ -299,48 +317,21 @@
   bottom: 8px;
   right: 12px;
   font-size: 10px;
-  color: rgba(255, 255, 255, 0.32);
+  color: rgba(255, 255, 255, 0.28);
   pointer-events: none;
 }
 
-/* ---------- Preamp & Headroom strip ---------- */
-.preampBar {
-  display: grid;
-  grid-template-columns: auto minmax(140px, 1fr) auto auto;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-}
-
-.preampLabel {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-}
-
-.preampValue {
-  min-width: 62px;
-  text-align: right;
-  font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--text);
-}
-
-/* ---------- Selected Band Inspector ---------- */
+/* ---------- Selected Band Inspector (single crisp glass bar) ---------- */
 .inspector {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 10px 14px;
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  padding: 9px 13px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
 }
 
 .inspectorGroup {
@@ -353,10 +344,10 @@
 .bandTag {
   font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--text-dim);
-  min-width: 52px;
+  min-width: 50px;
 }
 
 .numField {
@@ -368,56 +359,146 @@
 }
 
 .numInput {
-  width: 68px;
+  width: 66px;
   height: 28px;
-  padding: 0 7px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(10, 10, 14, 0.6);
   color: var(--text);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
-/* ---------- Band Chips Strip ---------- */
+.numInput:focus {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.38);
+}
+
+/* ---------- Preamp + Per-Device Strip ---------- */
+.bottomControls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.preampBar {
+  display: grid;
+  grid-template-columns: auto minmax(110px, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 13px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.preampLabel {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.preampValue {
+  min-width: 56px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.deviceBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  font-size: 12px;
+}
+
+.deviceInfo {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-muted);
+  max-width: 185px;
+  min-width: 0;
+}
+
+.deviceName {
+  color: var(--text);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- Band Chips + Starter Curves ---------- */
+.footerMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 .bandChips {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
 }
 
 .bandChip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--surface-2);
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.035);
   color: var(--text-muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
 }
 
 .bandChip:hover {
-  background: var(--surface-3);
+  background: rgba(255, 255, 255, 0.09);
   color: var(--text);
 }
 
 .bandChipSelected {
-  border-color: var(--text);
-  background: var(--surface-3);
+  border-color: rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.13);
   color: var(--text);
   font-weight: 600;
 }
 
 .bandChipMuted {
-  opacity: 0.45;
+  opacity: 0.4;
   text-decoration: line-through;
+}
+
+.presetRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.presetLabel {
+  font-size: 11px;
+  color: var(--text-dim);
 }
 
 /* ---------- AutoEQ Import Panel ---------- */
@@ -426,9 +507,9 @@
   flex-direction: column;
   gap: 10px;
   padding: 12px 14px;
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: rgba(12, 12, 16, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .importHeader {
@@ -449,7 +530,6 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
 }
 
 .importName {
@@ -457,20 +537,20 @@
   min-width: 180px;
   height: 30px;
   padding: 0 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(8, 8, 11, 0.7);
   color: var(--text);
   font-size: 12px;
 }
 
 .importTextarea {
   width: 100%;
-  min-height: 110px;
+  min-height: 96px;
   padding: 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: #0d0d0e;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(6, 6, 9, 0.85);
   color: var(--text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
@@ -488,15 +568,8 @@
   color: var(--text-muted);
 }
 
-.presetRow {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.presetLabel {
-  font-size: 11px;
-  color: var(--text-dim);
-  margin-right: 4px;
+@media (max-width: 780px) {
+  .bottomControls {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
