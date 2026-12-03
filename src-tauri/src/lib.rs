@@ -321,6 +321,7 @@ pub fn run() {
             commands::player_set_transition,
             commands::player_fade_out,
             commands::player_set_replaygain,
+            commands::player_set_replaygain_auto_album,
             commands::get_player_state,
             commands::get_current_track,
             commands::set_playback_modes,

@@ -1231,6 +1231,11 @@ pub fn player_set_replaygain(state: State<'_, AppState>, mode: crate::config::Re
 }
 
 #[tauri::command]
+pub fn player_set_replaygain_auto_album(state: State<'_, AppState>, album: bool) {
+    state.player.send(Command::SetReplayGainAutoAlbum(album));
+}
+
+#[tauri::command]
 pub fn get_player_state(state: State<'_, AppState>) -> PlayerSnapshot {
     state.player.snapshot()
 }

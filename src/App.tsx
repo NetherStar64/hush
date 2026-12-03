@@ -10,6 +10,7 @@ import { TitleBar } from "./components/TitleBar";
 import { Artwork } from "./components/ui/Artwork";
 import { CommandPalette } from "./components/ui/CommandPalette";
 import { JamReactionsOverlay } from "./components/ui/JamReactions";
+import { MetadataInspector } from "./components/ui/MetadataInspector";
 import { SongContextMenu } from "./components/ui/SongContextMenu";
 import { Loading } from "./components/ui/States";
 import { ToastHost } from "./components/ui/ToastHost";
@@ -239,7 +240,8 @@ function useAppBootstrap() {
         usePlayer.getState().applyPosition(event.position, event.duration),
       ended: () => usePlayer.getState().onEnded(),
       error: (message) => usePlayer.getState().onError(message),
-      gain: (event) => usePlayer.getState().setGain(event.applied),
+      gain: (event) =>
+        usePlayer.getState().setGain(event.applied, event.effective ?? event.mode),
       track: (track) => usePlayer.getState().onTrack(track),
       waveform: (event) =>
         usePlayer
@@ -493,6 +495,7 @@ function AppShell() {
       <NowPlaying />
       <QueuePanel />
       <SongContextMenu />
+      <MetadataInspector />
       <CommandPalette />
       <JamReactionsOverlay />
       <ToastHost />
