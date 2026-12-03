@@ -8,7 +8,7 @@ use gstreamer::prelude::*;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::config::{ReplayGainMode, TransitionMode};
+use crate::config::{EqConfig, EqProfile, ReplayGainMode, TransitionMode};
 use crate::discord::{DiscordHandle, PresenceData};
 use crate::mpris::MprisHandle;
 use crate::player::waveform::WaveformHandle;
@@ -177,10 +177,14 @@ struct Engine {
     sink_volume_el: Option<gst::Element>,
     fade_el: Option<gst::Element>,
     rg_el: Option<gst::Element>,
+    eq_preamp_el: Option<gst::Element>,
+    eq_el: Option<gst::Element>,
+    eq_band_count: usize,
     uri: Option<String>,
 
     rg_mode: ReplayGainMode,
     preamp: f64,
+    eq_config: EqConfig,
     user_volume: f64,
     muted: bool,
     playback_rate: f64,
@@ -237,6 +241,7 @@ pub fn run(
     fade_seconds: f64,
     spectrum_boost: f64,
     audio_device: Option<String>,
+    eq: EqConfig,
 ) {
     if gst::init().is_err() {
         emit_error(
@@ -260,9 +265,13 @@ pub fn run(
         sink_volume_el: None,
         fade_el: None,
         rg_el: None,
+        eq_preamp_el: None,
+        eq_el: None,
+        eq_band_count: 0,
         uri: None,
         rg_mode: replaygain,
         preamp,
+        eq_config: eq,
         user_volume: volume.clamp(0.0, 1.0),
         muted,
         playback_rate: 1.0,
@@ -376,6 +385,7 @@ impl Engine {
                     rg.set_property("pre-amp", db);
                 }
             }
+            Command::SetEq(eq) => self.set_eq(eq),
             Command::SetAudioDevice(device) => self.set_audio_device(device),
             Command::Preload { url, track } => self.preload(url, track),
             Command::ClearPreload => self.clear_preload(),
@@ -577,6 +587,47 @@ impl Engine {
             rg_el = Some(rg);
         }
 
+        let mut eq_conv_el = None;
+        let mut eq_preamp_el = None;
+        let mut eq_el = None;
+        let mut eq_band_count = 0usize;
+        if self.eq_config.enabled {
+            if let Some(profile) = self
+                .eq_config
+                .resolve_profile(self.audio_device.as_deref())
+                .cloned()
+            {
+                let count = profile.bands.len().min(64);
+                if count > 0 {
+                    match (
+                        gst::ElementFactory::make("audioconvert").build(),
+                        gst::ElementFactory::make("volume")
+                            .property("volume", eq_preamp_to_gain(profile.preamp))
+                            .build(),
+                        gst::ElementFactory::make("equalizer-nbands")
+                            .property("num-bands", count as u32)
+                            .build(),
+                    ) {
+                        (Ok(conv), Ok(preamp), Ok(eq)) => {
+                            apply_eq_bands(&eq, &profile);
+                            if chain.add(&conv).is_ok()
+                                && chain.add(&preamp).is_ok()
+                                && chain.add(&eq).is_ok()
+                            {
+                                eq_conv_el = Some(conv);
+                                eq_preamp_el = Some(preamp);
+                                eq_el = Some(eq);
+                                eq_band_count = count;
+                            }
+                        }
+                        _ => {
+                            log_line("equalizer-nbands unavailable; continuing without EQ");
+                        }
+                    }
+                }
+            }
+        }
+
         let level = match gst::ElementFactory::make("level")
             .property("interval", 40_000_000u64)
             .build()
@@ -610,6 +661,11 @@ impl Engine {
         }
         if let Some(rg) = &rg_el {
             elements.push(rg.clone());
+        }
+        if let (Some(conv), Some(preamp), Some(eq)) = (&eq_conv_el, &eq_preamp_el, &eq_el) {
+            elements.push(conv.clone());
+            elements.push(preamp.clone());
+            elements.push(eq.clone());
         }
         elements.push(fade.clone());
         elements.push(volume.clone());
@@ -774,6 +830,9 @@ impl Engine {
         self.volume_el = Some(volume);
         self.fade_el = Some(fade);
         self.rg_el = rg_el;
+        self.eq_preamp_el = eq_preamp_el;
+        self.eq_el = eq_el;
+        self.eq_band_count = eq_band_count;
         Ok(())
     }
 
@@ -1071,6 +1130,62 @@ impl Engine {
 
         self.last_gain = None;
         self.emit_state();
+    }
+
+    fn set_eq(&mut self, config: EqConfig) {
+        if config == self.eq_config {
+            return;
+        }
+        self.eq_config = config;
+
+        let active_profile = if self.eq_config.enabled {
+            self.eq_config
+                .resolve_profile(self.audio_device.as_deref())
+                .cloned()
+        } else {
+            None
+        };
+        let target_count = active_profile
+            .as_ref()
+            .map(|p| p.bands.len().min(64))
+            .unwrap_or(0);
+
+        let had_eq = self.eq_el.is_some();
+        let needs_eq = target_count > 0;
+
+        // Live in-place update when EQ is already active with the same band count:
+        // zero audio interruption while dragging nodes on the EQ graph.
+        if had_eq && needs_eq && target_count == self.eq_band_count {
+            if let Some(profile) = active_profile {
+                if let Some(preamp) = self.eq_preamp_el.clone() {
+                    preamp.set_property("volume", eq_preamp_to_gain(profile.preamp));
+                }
+                if let Some(eq) = self.eq_el.clone() {
+                    apply_eq_bands(&eq, &profile);
+                }
+            }
+            return;
+        }
+
+        // Otherwise add/remove/resize the EQ element by rebuilding at the current position.
+        if had_eq != needs_eq || target_count != self.eq_band_count {
+            let snapshot = self.snap();
+            if snapshot.status != PlaybackStatus::Stopped {
+                if let Some(uri) = self.uri.clone() {
+                    self.awaiting_advance = None;
+                    self.awaiting_wrap_hits = 0;
+                    self.fade_ramp = None;
+                    self.teardown();
+                    match self.build(&uri) {
+                        Ok(()) => {
+                            let play = snapshot.status == PlaybackStatus::Playing;
+                            self.start_playback(snapshot.position, play);
+                        }
+                        Err(err) => self.fail(&err),
+                    }
+                }
+            }
+        }
     }
 
     fn set_audio_device(&mut self, device: Option<String>) {
@@ -1716,6 +1831,9 @@ impl Engine {
         self.sink_volume_el = None;
         self.fade_el = None;
         self.rg_el = None;
+        self.eq_preamp_el = None;
+        self.eq_el = None;
+        self.eq_band_count = 0;
         self.last_gain = None;
         self.last_levels = None;
         self.settle_until = None;
@@ -2031,6 +2149,46 @@ fn read_spectrum(
         aggregate_spectrum(&magnitudes, boost_db),
         aggregate_detailed_spectrum(&magnitudes, boost_db),
     )
+}
+
+fn eq_preamp_to_gain(db: f64) -> f64 {
+    let clamped = if db.is_finite() {
+        db.clamp(-24.0, 12.0)
+    } else {
+        0.0
+    };
+    10.0_f64.powf(clamped / 20.0)
+}
+
+fn apply_eq_bands(eq: &gst::Element, profile: &EqProfile) {
+    let Some(proxy) = eq.dynamic_cast_ref::<gst::ChildProxy>() else {
+        return;
+    };
+    for (idx, band) in profile.bands.iter().take(64).enumerate() {
+        let Some(child) = proxy.child_by_index(idx as u32) else {
+            continue;
+        };
+        let freq = if band.freq.is_finite() {
+            band.freq.clamp(20.0, 20_000.0)
+        } else {
+            1000.0
+        };
+        let q = if band.q.is_finite() {
+            band.q.clamp(0.1, 18.0)
+        } else {
+            1.41
+        };
+        let gain = if band.enabled && band.gain.is_finite() {
+            band.gain.clamp(-24.0, 12.0)
+        } else {
+            0.0
+        };
+        let bandwidth = (freq / q).clamp(1.0, 20_000.0);
+        child.set_property("freq", freq);
+        child.set_property("bandwidth", bandwidth);
+        child.set_property("gain", gain);
+        child.set_property_from_str("type", band.filter_type.gst_nick());
+    }
 }
 
 #[cfg(test)]

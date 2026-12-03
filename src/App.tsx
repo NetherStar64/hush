@@ -9,6 +9,7 @@ import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { Artwork } from "./components/ui/Artwork";
 import { CommandPalette } from "./components/ui/CommandPalette";
+import { EqualizerModal } from "./components/ui/EqualizerModal";
 import { JamReactionsOverlay } from "./components/ui/JamReactions";
 import { SongContextMenu } from "./components/ui/SongContextMenu";
 import { Loading } from "./components/ui/States";
@@ -475,6 +476,7 @@ function AppShell() {
       <NowPlaying />
       <QueuePanel />
       <SongContextMenu />
+      <EqualizerModal />
       <CommandPalette />
       <JamReactionsOverlay />
       <ToastHost />

@@ -7,6 +7,30 @@ export type StarKind = "song" | "album";
 export type TransitionMode = "gapless" | "fade";
 export type TimelineStyle = "normal" | "waveform";
 export type ArtistImageMode = "off" | "server" | "auto";
+export type EqFilterType = "peak" | "low-shelf" | "high-shelf";
+
+export interface EqBand {
+  freq: number;
+  gain: number;
+  q: number;
+  filterType: EqFilterType;
+  enabled: boolean;
+}
+
+export interface EqProfile {
+  id: string;
+  name: string;
+  preamp: number;
+  bands: EqBand[];
+}
+
+export interface EqConfig {
+  enabled: boolean;
+  activeProfileId: string;
+  profiles: EqProfile[];
+  /** Map of audio device ID (`""` = System default) -> EqProfile ID. */
+  deviceProfiles: Record<string, string>;
+}
 
 export interface ArtistImageInfo {
   source: string;
@@ -216,6 +240,7 @@ export interface Settings {
   fadeSeconds: number;
   timelineStyle: TimelineStyle;
   audioDevice?: string | null;
+  eq?: EqConfig;
   discordEnabled: boolean;
   discordClientId: string;
   discordDetails: string;

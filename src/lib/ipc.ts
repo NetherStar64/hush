@@ -12,6 +12,7 @@ import type {
   ArtistImageInfo,
   AudioDevice,
   EditorWaveform,
+  EqConfig,
   GainEvent,
   Genre,
   ImportedLyrics,
@@ -173,6 +174,7 @@ export const api = {
     invoke<void>("player_fade_out", { seconds, pauseAfter }),
   playerSetReplayGain: (mode: ReplayGainMode) =>
     invoke<void>("player_set_replaygain", { mode }),
+  playerSetEq: (eq: EqConfig) => invoke<void>("player_set_eq", { eq }),
   listAudioDevices: () => invoke<AudioDevice[]>("list_audio_devices"),
 
   getPlayerState: () => invoke<PlayerSnapshot>("get_player_state"),

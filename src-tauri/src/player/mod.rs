@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 use self::waveform::WaveformHandle;
-use crate::config::{ReplayGainMode, TransitionMode};
+use crate::config::{EqConfig, ReplayGainMode, TransitionMode};
 use crate::discord::DiscordHandle;
 use crate::mpris::MprisHandle;
 
@@ -106,6 +106,7 @@ pub enum Command {
     SetMute(bool),
     SetReplayGain(ReplayGainMode),
     SetPreamp(f64),
+    SetEq(EqConfig),
     SetAudioDevice(Option<String>),
     Preload {
         url: String,
@@ -169,6 +170,7 @@ impl PlayerHandle {
         fade_seconds: f64,
         spectrum_boost: f64,
         audio_device: Option<String>,
+        eq: EqConfig,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let snapshot = Arc::new(Mutex::new(PlayerSnapshot {
@@ -197,6 +199,7 @@ impl PlayerHandle {
                     fade_seconds,
                     spectrum_boost,
                     audio_device,
+                    eq,
                 );
             });
 
