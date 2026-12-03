@@ -32,7 +32,7 @@ use crate::server::types::{LyricLine, LyricSyllable};
 
 const SAMPLE_RATE: usize = 16_000;
 const ALIGN_CACHE_SCHEMA_VERSION: &str = "v1";
-const ALIGN_DISK_CACHE_MAX_FILES: usize = 256;
+const ALIGN_DISK_CACHE_MAX_FILES: usize = 4096;
 
 /// Cap decoded audio at 15 minutes to keep memory bounded on unusually long files.
 const MAX_PCM_SAMPLES: usize = 15 * 60 * SAMPLE_RATE;
