@@ -15,8 +15,26 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    name: Prepare draft release
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Ensure draft release exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "hush $RELEASE_TAG" \
+              --draft \
+              --notes "Draft release for hush $RELEASE_TAG."
+          fi
+
   linux:
     name: Linux bundles
+    needs: [prepare]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -51,6 +69,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
+          cache-on-failure: true
 
       - name: Install system dependencies
         run: |
@@ -109,6 +128,7 @@ jobs:
 
   windows:
     name: Windows bundles
+    needs: [prepare]
     runs-on: windows-latest
     env:
       WINDOWS_GSTREAMER_VERSION: "1.28.9"
@@ -145,33 +165,46 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
+          cache-on-failure: true
+
+      - name: Cache GStreamer installation
+        id: gstreamer-cache
+        uses: actions/cache@v4
+        with:
+          path: C:\gstreamer
+          key: windows-gstreamer-${{ env.WINDOWS_GSTREAMER_VERSION }}
 
       - name: Install GStreamer
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $version = $env:WINDOWS_GSTREAMER_VERSION
-          $url = "https://gstreamer.freedesktop.org/data/pkg/windows/$version/msvc/gstreamer-1.0-msvc-x86_64-$version.exe"
-          $installer = Join-Path $env:RUNNER_TEMP "gstreamer-$version.exe"
           $root = "C:\gstreamer"
+          $core = Join-Path $root "bin\gstreamer-1.0-0.dll"
 
-          Write-Host "Downloading $url"
-          Invoke-WebRequest -Uri $url -OutFile $installer
+          if (-not (Test-Path $core)) {
+            $url = "https://gstreamer.freedesktop.org/data/pkg/windows/$version/msvc/gstreamer-1.0-msvc-x86_64-$version.exe"
+            $installer = Join-Path $env:RUNNER_TEMP "gstreamer-$version.exe"
 
-          Write-Host "Installing GStreamer $version to $root"
-          $process = Start-Process -FilePath $installer -Wait -PassThru -NoNewWindow -ArgumentList @(
-            "/VERYSILENT",
-            "/NORESTART",
-            "/SUPPRESSMSGBOXES",
-            "/TYPE=devel",
-            "/ALLUSERS",
-            "/DIR=$root"
-          )
-          if ($process.ExitCode -ne 0) {
-            throw "GStreamer installer exited with code $($process.ExitCode)"
+            Write-Host "Downloading $url"
+            Invoke-WebRequest -Uri $url -OutFile $installer
+
+            Write-Host "Installing GStreamer $version to $root"
+            $process = Start-Process -FilePath $installer -Wait -PassThru -NoNewWindow -ArgumentList @(
+              "/VERYSILENT",
+              "/NORESTART",
+              "/SUPPRESSMSGBOXES",
+              "/TYPE=devel",
+              "/ALLUSERS",
+              "/DIR=$root"
+            )
+            if ($process.ExitCode -ne 0) {
+              throw "GStreamer installer exited with code $($process.ExitCode)"
+            }
+          } else {
+            Write-Host "Using cached GStreamer $version at $root"
           }
 
-          $core = Join-Path $root "bin\gstreamer-1.0-0.dll"
           if (-not (Test-Path $core)) {
             throw "GStreamer was not installed correctly (missing $core)"
           }
@@ -289,7 +322,7 @@ jobs:
   arch:
     name: Arch Linux package
     runs-on: ubuntu-24.04
-    needs: [linux]
+    needs: [prepare]
     container:
       image: archlinux:base-devel
     steps:
@@ -302,6 +335,17 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      - name: Cache Cargo and npm for Arch build
+        uses: actions/cache@v4
+        with:
+          path: |
+            /home/builder/.cargo/registry
+            /home/builder/.cargo/git
+            /home/builder/.npm
+          key: arch-deps-${{ hashFiles('src-tauri/Cargo.lock', 'package-lock.json') }}
+          restore-keys: |
+            arch-deps-
+
       - name: Set version from tag
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -309,7 +353,7 @@ jobs:
 
       - name: Build package
         run: |
-          chown -R builder "$GITHUB_WORKSPACE"
+          chown -R builder "$GITHUB_WORKSPACE" /home/builder/.cargo /home/builder/.npm 2>/dev/null || chown -R builder "$GITHUB_WORKSPACE"
           # makepkg refuses to run as root; -s installs the PKGBUILD deps.
           sudo -u builder bash scripts/build-pacman.sh
 
@@ -334,7 +378,7 @@ jobs:
   relay:
     name: Relay binary
     runs-on: ubuntu-22.04
-    needs: [linux, windows]
+    needs: [prepare]
     steps:
       - uses: actions/checkout@v4
 
@@ -343,6 +387,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: "hush-sync -> target"
+          cache-on-failure: true
 
       - name: Build hush-sync
         run: cargo build --release --manifest-path hush-sync/Cargo.toml

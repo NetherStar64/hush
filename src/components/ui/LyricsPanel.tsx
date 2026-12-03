@@ -459,18 +459,30 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
       lastFrameAt: now,
     };
     return usePlayer.subscribe((state, prev) => {
-      if (state.position !== prev.position) {
+      const didSeek = state.seekEpoch !== prev.seekEpoch;
+      if (didSeek || state.position !== prev.position) {
         const t = performance.now();
         const rawMs = state.position * 1000;
         const clock = clockRef.current;
         clock.targetMs = rawMs;
         clock.targetAt = t;
-        if (
-          Math.abs(rawMs - clock.smoothMs) > 450 ||
-          state.status !== "playing"
-        ) {
+        if (didSeek) {
           clock.smoothMs = rawMs;
           clock.lastFrameAt = t;
+        } else if (state.status !== "playing") {
+          if (Math.abs(rawMs - clock.smoothMs) > 600) {
+            clock.smoothMs = rawMs;
+            clock.lastFrameAt = t;
+          }
+        } else {
+          const delta = rawMs - clock.smoothMs;
+          // Snap immediately on large forward jumps (e.g. background tab) or
+          // true backward seeks (>1.5s), but let small backward jitter settle
+          // smoothly by holding the clock rather than snapping backwards.
+          if (delta > 600 || delta < -1500) {
+            clock.smoothMs = rawMs;
+            clock.lastFrameAt = t;
+          }
         }
         wakeLoopRef.current?.();
       }
@@ -652,14 +664,16 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
         const estimatedTarget =
           clock.targetMs + Math.min(now - clock.targetAt, 400);
         const diff = estimatedTarget - clock.smoothMs;
-        if (Math.abs(diff) > 450) {
+        if (diff > 600) {
           clock.smoothMs = estimatedTarget;
         } else if (diff >= 0) {
           clock.smoothMs += dtMs + diff * 0.14;
         } else {
-          clock.smoothMs += dtMs * Math.max(0.55, 1 + diff / 250);
+          // Never snap backwards inside the rAF loop: smoothly decelerate to a
+          // halt if position ticks stall or lag behind the interpolated clock.
+          clock.smoothMs += dtMs * Math.max(0, 1 + diff / 250);
         }
-      } else {
+      } else if (Math.abs(clock.targetMs - clock.smoothMs) > 600) {
         clock.smoothMs = clock.targetMs;
       }
 

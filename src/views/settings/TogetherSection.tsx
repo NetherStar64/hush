@@ -1,5 +1,6 @@
 import { Handshake } from "lucide-react";
 
+import { Switch } from "../../components/ui/Switch";
 import type { Settings } from "../../lib/types";
 import ui from "../../styles/ui.module.css";
 import styles from "../../styles/settings.module.css";
@@ -41,6 +42,21 @@ export function TogetherSection({ form, update }: TogetherSectionProps) {
             spellCheck={false}
           />
         </div>
+      </div>
+
+      <div className={styles.rowBetween}>
+        <div>
+          <div className={styles.rowLabel}>Private session</div>
+          <div className={styles.rowHint}>
+            Hide your listening activity so others on your server cannot join
+            without a session code.
+          </div>
+        </div>
+        <Switch
+          checked={Boolean(form.sessionPrivate)}
+          onChange={(value) => update({ sessionPrivate: value })}
+          label="Private session"
+        />
       </div>
 
       <p className={styles.help} style={{ marginTop: 14 }}>

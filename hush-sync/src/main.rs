@@ -8,8 +8,8 @@ use std::task::{Context, Poll};
 
 use futures_util::{SinkExt, StreamExt};
 use hush_session_protocol::{
-    ClientMessage, Member, PublicRoom, ServerMessage, SessionState, CODE_LEN, MAX_MEMBERS,
-    PROTOCOL_VERSION,
+    ClientMessage, Member, PublicListener, PublicRoom, ServerMessage, SessionState, SessionTrack,
+    CODE_LEN, MAX_MEMBERS, PROTOCOL_VERSION,
 };
 use rand::Rng;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -17,8 +17,24 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 
-type Registry = Arc<Mutex<HashMap<String, Room>>>;
+type RelayState = Arc<Mutex<RelayInner>>;
 type CoverStore = Arc<Mutex<HashMap<String, StoredCover>>>;
+
+#[derive(Default)]
+struct RelayInner {
+    rooms: HashMap<String, Room>,
+    clients: HashMap<String, ClientEntry>,
+}
+
+struct ClientEntry {
+    name: String,
+    server_id: Option<String>,
+    is_private: bool,
+    track: Option<SessionTrack>,
+    playing: bool,
+    room_code: Option<String>,
+    tx: mpsc::UnboundedSender<ServerMessage>,
+}
 
 /// A cover uploaded by a hush client. The bytes are kept in memory only so
 /// Discord can fetch an unauthenticated image URL without ever seeing the
@@ -87,6 +103,7 @@ struct Room {
     guest_queue_enabled: bool,
     reactions_enabled: bool,
     is_private: bool,
+    server_id: Option<String>,
 }
 
 impl Room {
@@ -117,6 +134,122 @@ impl Room {
             let _ = member.tx.send(message.clone());
         }
     }
+}
+
+impl RelayInner {
+    fn leave_room(&mut self, id: &str) {
+        let code = self.clients.get_mut(id).and_then(|c| c.room_code.take());
+        let Some(code) = code else {
+            return;
+        };
+
+        let mut remove_room = false;
+        if let Some(room) = self.rooms.get_mut(&code) {
+            room.members.remove(id);
+            room.order.retain(|member| member != id);
+
+            if room.members.is_empty() {
+                remove_room = true;
+            } else {
+                room.broadcast(None, &ServerMessage::MemberLeft { id: id.to_string() });
+                if room.host_id == id {
+                    if let Some(next) = room.order.first().cloned() {
+                        room.host_id = next.clone();
+                        room.last_state = None;
+                        room.broadcast(
+                            None,
+                            &ServerMessage::HostChanged {
+                                host_id: next.clone(),
+                            },
+                        );
+                        eprintln!("[hush-sync] room {code}: host migrated to {next}");
+                    }
+                }
+            }
+        }
+
+        if remove_room {
+            self.rooms.remove(&code);
+            eprintln!("[hush-sync] room {code} closed");
+        }
+    }
+
+    fn public_listeners(&self, server_id: Option<&str>) -> Vec<PublicListener> {
+        let mut out: Vec<PublicListener> = Vec::new();
+
+        // 1. Public multi-person (or explicitly created) rooms on this server.
+        for (code, room) in &self.rooms {
+            if room.members.is_empty() || room.is_private {
+                continue;
+            }
+            if let Some(filter) = server_id {
+                if room.server_id.as_deref() != Some(filter) {
+                    continue;
+                }
+            }
+            let host_name = room
+                .members
+                .get(&room.host_id)
+                .map(|m| m.name.clone())
+                .unwrap_or_else(|| "Listener".to_string());
+            let (track, playing) = match &room.last_state {
+                Some(state) => (state.track.clone(), state.playing),
+                None => self
+                    .clients
+                    .get(&room.host_id)
+                    .map(|c| (c.track.clone(), c.playing))
+                    .unwrap_or((None, false)),
+            };
+            out.push(PublicListener {
+                id: room.host_id.clone(),
+                name: host_name,
+                track,
+                playing,
+                room_code: Some(code.clone()),
+                member_count: room.members.len(),
+            });
+        }
+
+        // 2. Solo connected listeners who are not in a room and not in a private session.
+        for (id, client) in &self.clients {
+            if client.room_code.is_some() || client.is_private {
+                continue;
+            }
+            if let Some(filter) = server_id {
+                if client.server_id.as_deref() != Some(filter) {
+                    continue;
+                }
+            }
+            out.push(PublicListener {
+                id: id.clone(),
+                name: client.name.clone(),
+                track: client.track.clone(),
+                playing: client.playing,
+                room_code: None,
+                member_count: 1,
+            });
+        }
+
+        out.sort_by(|a, b| {
+            b.playing
+                .cmp(&a.playing)
+                .then(b.member_count.cmp(&a.member_count))
+                .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        out
+    }
+}
+
+fn query_param<'a>(path: &'a str, key: &str) -> Option<&'a str> {
+    let query = path.split_once('?')?.1;
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        if k == key && !v.is_empty() {
+            Some(v)
+        } else {
+            None
+        }
+    })
 }
 
 fn generate_code(rooms: &HashMap<String, Room>) -> String {
@@ -174,7 +307,7 @@ async fn main() {
         "[hush-sync] v{} listening on {bind}",
         env!("CARGO_PKG_VERSION")
     );
-    let registry: Registry = Arc::new(Mutex::new(HashMap::new()));
+    let state: RelayState = Arc::new(Mutex::new(RelayInner::default()));
     let covers: CoverStore = Arc::new(Mutex::new(HashMap::new()));
     let (restart_tx, mut restart_rx) = watch::channel(false);
 
@@ -184,7 +317,7 @@ async fn main() {
             update_cfg.repo,
             update_cfg.interval.as_secs()
         );
-        let update_registry = registry.clone();
+        let update_state = state.clone();
         let update_restart = restart_tx.clone();
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(update_cfg.interval);
@@ -198,7 +331,7 @@ async fn main() {
                             "[hush-sync] installed update {tag}; waiting for active sessions to finish before restarting"
                         );
                         loop {
-                            let active_rooms = update_registry.lock().await.len();
+                            let active_rooms = update_state.lock().await.rooms.len();
                             if active_rooms == 0 {
                                 eprintln!("[hush-sync] restarting into {tag}");
                                 let _ = update_restart.send(true);
@@ -222,10 +355,10 @@ async fn main() {
             accepted = listener.accept() => {
                 match accepted {
                     Ok((stream, _)) => {
-                        let registry = registry.clone();
+                        let state = state.clone();
                         let covers = covers.clone();
                         tokio::spawn(async move {
-                            handle_connection(stream, registry, covers).await;
+                            handle_connection(stream, state, covers).await;
                         });
                     }
                     Err(err) => {
@@ -342,7 +475,7 @@ async fn write_http_response(
     .await;
 }
 
-async fn handle_rooms_http(mut stream: TcpStream, registry: Registry, method: &str) {
+async fn handle_rooms_http(mut stream: TcpStream, state: RelayState, method: &str, path: &str) {
     if method != "GET" && method != "HEAD" {
         write_http_response_with_cache(
             &mut stream,
@@ -356,11 +489,19 @@ async fn handle_rooms_http(mut stream: TcpStream, registry: Registry, method: &s
         return;
     }
 
+    let server_filter = query_param(path, "server_id");
     let list: Vec<PublicRoom> = {
-        let rooms = registry.lock().await;
-        let mut out: Vec<PublicRoom> = rooms
+        let guard = state.lock().await;
+        let mut out: Vec<PublicRoom> = guard
+            .rooms
             .iter()
-            .filter(|(_, room)| !room.members.is_empty() && !room.is_private)
+            .filter(|(_, room)| {
+                !room.members.is_empty()
+                    && !room.is_private
+                    && server_filter
+                        .map(|f| room.server_id.as_deref() == Some(f))
+                        .unwrap_or(true)
+            })
             .map(|(code, room)| {
                 let host_name = room
                     .members
@@ -386,6 +527,38 @@ async fn handle_rooms_http(mut stream: TcpStream, registry: Registry, method: &s
                 .then(a.host_name.cmp(&b.host_name))
         });
         out
+    };
+
+    let body = serde_json::to_vec(&list).unwrap_or_else(|_| b"[]".to_vec());
+    write_http_response_with_cache(
+        &mut stream,
+        "200 OK",
+        "application/json",
+        "no-store",
+        &body,
+        method == "GET",
+    )
+    .await;
+}
+
+async fn handle_listeners_http(mut stream: TcpStream, state: RelayState, method: &str, path: &str) {
+    if method != "GET" && method != "HEAD" {
+        write_http_response_with_cache(
+            &mut stream,
+            "405 Method Not Allowed",
+            "text/plain",
+            "no-store",
+            b"method not allowed",
+            true,
+        )
+        .await;
+        return;
+    }
+
+    let server_filter = query_param(path, "server_id");
+    let list = {
+        let guard = state.lock().await;
+        guard.public_listeners(server_filter)
     };
 
     let body = serde_json::to_vec(&list).unwrap_or_else(|_| b"[]".to_vec());
@@ -518,7 +691,7 @@ async fn handle_cover_http(
     }
 }
 
-async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverStore) {
+async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverStore) {
     let (head, head_len, buffered, stream) = match read_request_head(stream).await {
         Ok(parts) => parts,
         Err(err) => {
@@ -542,14 +715,22 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
 
     let clean_path = path.split('?').next().unwrap_or(path);
     if clean_path == "/rooms" || clean_path.ends_with("/rooms") {
-        handle_rooms_http(stream, registry, method).await;
+        handle_rooms_http(stream, state, method, path).await;
+        return;
+    }
+
+    if clean_path == "/listeners" || clean_path.ends_with("/listeners") {
+        handle_listeners_http(stream, state, method, path).await;
         return;
     }
 
     if clean_path == "/health" || clean_path.ends_with("/health") {
-        let rooms = registry.lock().await.len();
+        let (rooms, listeners) = {
+            let guard = state.lock().await;
+            (guard.rooms.len(), guard.clients.len())
+        };
         let body = format!(
-            "{{\"version\":\"{}\",\"rooms\":{rooms}}}",
+            "{{\"version\":\"{}\",\"rooms\":{rooms},\"listeners\":{listeners}}}",
             env!("CARGO_PKG_VERSION")
         );
         let mut stream = stream;
@@ -594,7 +775,21 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
     let _ = tx.send(ServerMessage::Welcome { id: id.clone() });
 
     let mut name = "Listener".to_string();
-    let mut joined: Option<String> = None;
+    {
+        let mut guard = state.lock().await;
+        guard.clients.insert(
+            id.clone(),
+            ClientEntry {
+                name: name.clone(),
+                server_id: None,
+                is_private: true,
+                track: None,
+                playing: false,
+                room_code: None,
+                tx: tx.clone(),
+            },
+        );
+    }
 
     while let Some(frame) = source.next().await {
         let frame = match frame {
@@ -625,6 +820,8 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
             ClientMessage::Hello {
                 name: requested,
                 protocol,
+                server_id,
+                is_private,
             } => {
                 if protocol != PROTOCOL_VERSION {
                     let _ = tx.send(ServerMessage::Error {
@@ -638,17 +835,44 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 if !trimmed.is_empty() {
                     name = trimmed;
                 }
+                let clean_server = server_id
+                    .map(|s| s.trim().chars().take(64).collect::<String>())
+                    .filter(|s| !s.is_empty());
+                let mut guard = state.lock().await;
+                if let Some(client) = guard.clients.get_mut(&id) {
+                    client.name = name.clone();
+                    client.server_id = clean_server;
+                    client.is_private = is_private;
+                }
+            }
+            ClientMessage::Presence {
+                is_private,
+                track,
+                playing,
+            } => {
+                let mut guard = state.lock().await;
+                if let Some(client) = guard.clients.get_mut(&id) {
+                    client.is_private = is_private;
+                    client.track = track;
+                    client.playing = playing;
+                }
             }
             ClientMessage::Create { is_private } => {
-                if joined.is_some() {
+                let mut guard = state.lock().await;
+                if guard
+                    .clients
+                    .get(&id)
+                    .and_then(|c| c.room_code.as_ref())
+                    .is_some()
+                {
                     let _ = tx.send(ServerMessage::Error {
                         message: "already in a session".into(),
                     });
                     continue;
                 }
 
-                let mut rooms = registry.lock().await;
-                let code = generate_code(&rooms);
+                let server_id = guard.clients.get(&id).and_then(|c| c.server_id.clone());
+                let code = generate_code(&guard.rooms);
                 let mut room = Room {
                     host_id: id.clone(),
                     order: vec![id.clone()],
@@ -657,6 +881,7 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                     guest_queue_enabled: true,
                     reactions_enabled: true,
                     is_private,
+                    server_id,
                 };
                 room.members.insert(
                     id.clone(),
@@ -668,10 +893,12 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 let members = room.member_list();
                 let guest_queue_enabled = room.guest_queue_enabled;
                 let reactions_enabled = room.reactions_enabled;
-                rooms.insert(code.clone(), room);
-                drop(rooms);
+                guard.rooms.insert(code.clone(), room);
+                if let Some(client) = guard.clients.get_mut(&id) {
+                    client.room_code = Some(code.clone());
+                }
+                drop(guard);
 
-                joined = Some(code.clone());
                 let _ = tx.send(ServerMessage::Created { code: code.clone() });
                 let _ = tx.send(ServerMessage::Joined {
                     code: code.clone(),
@@ -684,15 +911,20 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 eprintln!("[hush-sync] room {code} created by {name} (private={is_private})");
             }
             ClientMessage::Join { code } => {
-                if joined.is_some() {
+                let mut guard = state.lock().await;
+                if guard
+                    .clients
+                    .get(&id)
+                    .and_then(|c| c.room_code.as_ref())
+                    .is_some()
+                {
                     let _ = tx.send(ServerMessage::Error {
                         message: "already in a session".into(),
                     });
                     continue;
                 }
 
-                let mut rooms = registry.lock().await;
-                let Some(room) = rooms.get_mut(&code) else {
+                let Some(room) = guard.rooms.get_mut(&code) else {
                     let _ = tx.send(ServerMessage::Error {
                         message: "session not found".into(),
                     });
@@ -729,9 +961,11 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                         },
                     },
                 );
-                drop(rooms);
+                if let Some(client) = guard.clients.get_mut(&id) {
+                    client.room_code = Some(code.clone());
+                }
+                drop(guard);
 
-                joined = Some(code.clone());
                 let _ = tx.send(ServerMessage::Joined {
                     code: code.clone(),
                     host_id,
@@ -745,12 +979,186 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 }
                 eprintln!("[hush-sync] {name} joined room {code}");
             }
-            ClientMessage::State { state } => {
-                let mut rooms = registry.lock().await;
-                let Some(code) = joined.as_ref() else {
+            ClientMessage::JoinUser { target_id } => {
+                let mut guard = state.lock().await;
+                if target_id == id {
+                    let _ = tx.send(ServerMessage::Error {
+                        message: "cannot join your own session".into(),
+                    });
+                    continue;
+                }
+                if guard
+                    .clients
+                    .get(&id)
+                    .and_then(|c| c.room_code.as_ref())
+                    .is_some()
+                {
+                    let _ = tx.send(ServerMessage::Error {
+                        message: "already in a session".into(),
+                    });
+                    continue;
+                }
+
+                let my_server = guard.clients.get(&id).and_then(|c| c.server_id.clone());
+                let Some((target_name, target_server, target_private, target_room, target_tx)) =
+                    guard.clients.get(&target_id).map(|c| {
+                        (
+                            c.name.clone(),
+                            c.server_id.clone(),
+                            c.is_private,
+                            c.room_code.clone(),
+                            c.tx.clone(),
+                        )
+                    })
+                else {
+                    let _ = tx.send(ServerMessage::Error {
+                        message: "listener is no longer online".into(),
+                    });
                     continue;
                 };
-                let Some(room) = rooms.get_mut(code) else {
+
+                if my_server.is_some() && target_server.is_some() && my_server != target_server {
+                    let _ = tx.send(ServerMessage::Error {
+                        message: "listener is on a different server".into(),
+                    });
+                    continue;
+                }
+
+                if let Some(existing_code) = target_room {
+                    let Some(room) = guard.rooms.get_mut(&existing_code) else {
+                        let _ = tx.send(ServerMessage::Error {
+                            message: "session not found".into(),
+                        });
+                        continue;
+                    };
+                    if room.is_private {
+                        let _ = tx.send(ServerMessage::Error {
+                            message: "that session is private".into(),
+                        });
+                        continue;
+                    }
+                    if room.members.len() >= MAX_MEMBERS {
+                        let _ = tx.send(ServerMessage::Error {
+                            message: "session is full".into(),
+                        });
+                        continue;
+                    }
+                    room.order.push(id.clone());
+                    room.members.insert(
+                        id.clone(),
+                        MemberEntry {
+                            name: name.clone(),
+                            tx: tx.clone(),
+                        },
+                    );
+                    let members = room.member_list();
+                    let host_id = room.host_id.clone();
+                    let last_state = room.last_state.clone();
+                    let guest_queue_enabled = room.guest_queue_enabled;
+                    let reactions_enabled = room.reactions_enabled;
+                    let is_private = room.is_private;
+                    room.broadcast(
+                        Some(&id),
+                        &ServerMessage::MemberJoined {
+                            member: Member {
+                                id: id.clone(),
+                                name: name.clone(),
+                                is_host: false,
+                            },
+                        },
+                    );
+                    if let Some(client) = guard.clients.get_mut(&id) {
+                        client.room_code = Some(existing_code.clone());
+                    }
+                    drop(guard);
+
+                    let _ = tx.send(ServerMessage::Joined {
+                        code: existing_code.clone(),
+                        host_id,
+                        members,
+                        guest_queue_enabled,
+                        reactions_enabled,
+                        is_private,
+                    });
+                    if let Some(state) = last_state {
+                        let _ = tx.send(ServerMessage::State { state });
+                    }
+                    eprintln!("[hush-sync] {name} joined {target_name}'s room {existing_code}");
+                } else {
+                    if target_private {
+                        let _ = tx.send(ServerMessage::Error {
+                            message: "that listener is in a private session".into(),
+                        });
+                        continue;
+                    }
+                    let code = generate_code(&guard.rooms);
+                    let mut room = Room {
+                        host_id: target_id.clone(),
+                        order: vec![target_id.clone(), id.clone()],
+                        members: HashMap::new(),
+                        last_state: None,
+                        guest_queue_enabled: true,
+                        reactions_enabled: true,
+                        is_private: false,
+                        server_id: target_server.or(my_server),
+                    };
+                    room.members.insert(
+                        target_id.clone(),
+                        MemberEntry {
+                            name: target_name.clone(),
+                            tx: target_tx.clone(),
+                        },
+                    );
+                    room.members.insert(
+                        id.clone(),
+                        MemberEntry {
+                            name: name.clone(),
+                            tx: tx.clone(),
+                        },
+                    );
+                    let members = room.member_list();
+                    let guest_queue_enabled = room.guest_queue_enabled;
+                    let reactions_enabled = room.reactions_enabled;
+                    guard.rooms.insert(code.clone(), room);
+                    if let Some(client) = guard.clients.get_mut(&target_id) {
+                        client.room_code = Some(code.clone());
+                    }
+                    if let Some(client) = guard.clients.get_mut(&id) {
+                        client.room_code = Some(code.clone());
+                    }
+                    drop(guard);
+
+                    let _ = target_tx.send(ServerMessage::Joined {
+                        code: code.clone(),
+                        host_id: target_id.clone(),
+                        members: members.clone(),
+                        guest_queue_enabled,
+                        reactions_enabled,
+                        is_private: false,
+                    });
+                    let _ = tx.send(ServerMessage::Joined {
+                        code: code.clone(),
+                        host_id: target_id,
+                        members,
+                        guest_queue_enabled,
+                        reactions_enabled,
+                        is_private: false,
+                    });
+                    eprintln!("[hush-sync] {name} joined {target_name} (auto-created room {code})");
+                }
+            }
+            ClientMessage::State {
+                state: playback_state,
+            } => {
+                let mut guard = state.lock().await;
+                let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.clone()) else {
+                    continue;
+                };
+                if let Some(client) = guard.clients.get_mut(&id) {
+                    client.track = playback_state.track.clone();
+                    client.playing = playback_state.playing;
+                }
+                let Some(room) = guard.rooms.get_mut(&code) else {
                     continue;
                 };
                 if room.host_id != id {
@@ -759,15 +1167,20 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                     });
                     continue;
                 }
-                room.last_state = Some(state.clone());
-                room.broadcast(Some(&id), &ServerMessage::State { state });
+                room.last_state = Some(playback_state.clone());
+                room.broadcast(
+                    Some(&id),
+                    &ServerMessage::State {
+                        state: playback_state,
+                    },
+                );
             }
             ClientMessage::SyncReq { nonce, t0 } => {
-                let rooms = registry.lock().await;
-                let Some(code) = joined.as_ref() else {
+                let guard = state.lock().await;
+                let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.as_ref()) else {
                     continue;
                 };
-                let Some(room) = rooms.get(code) else {
+                let Some(room) = guard.rooms.get(code) else {
                     continue;
                 };
                 if room.host_id == id {
@@ -784,11 +1197,11 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 );
             }
             ClientMessage::SyncResp { to, nonce, t1, t2 } => {
-                let rooms = registry.lock().await;
-                let Some(code) = joined.as_ref() else {
+                let guard = state.lock().await;
+                let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.as_ref()) else {
                     continue;
                 };
-                let Some(room) = rooms.get(code) else {
+                let Some(room) = guard.rooms.get(code) else {
                     continue;
                 };
                 if room.host_id != id {
@@ -797,11 +1210,11 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 room.send_to(&to, &ServerMessage::SyncResp { nonce, t1, t2 });
             }
             ClientMessage::QueueAdd { track, play_next } => {
-                let rooms = registry.lock().await;
-                let Some(code) = joined.as_ref() else {
+                let guard = state.lock().await;
+                let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.as_ref()) else {
                     continue;
                 };
-                let Some(room) = rooms.get(code) else {
+                let Some(room) = guard.rooms.get(code) else {
                     continue;
                 };
                 if !room.guest_queue_enabled && room.host_id != id {
@@ -821,11 +1234,11 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 );
             }
             ClientMessage::SetGuestQueue { enabled } => {
-                let mut rooms = registry.lock().await;
-                let Some(code) = joined.as_ref() else {
+                let mut guard = state.lock().await;
+                let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.clone()) else {
                     continue;
                 };
-                let Some(room) = rooms.get_mut(code) else {
+                let Some(room) = guard.rooms.get_mut(&code) else {
                     continue;
                 };
                 if room.host_id != id {
@@ -838,11 +1251,11 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 room.broadcast(None, &ServerMessage::GuestQueueChanged { enabled });
             }
             ClientMessage::SetReactionsEnabled { enabled } => {
-                let mut rooms = registry.lock().await;
-                let Some(code) = joined.as_ref() else {
+                let mut guard = state.lock().await;
+                let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.clone()) else {
                     continue;
                 };
-                let Some(room) = rooms.get_mut(code) else {
+                let Some(room) = guard.rooms.get_mut(&code) else {
                     continue;
                 };
                 if room.host_id != id {
@@ -855,11 +1268,11 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 room.broadcast(None, &ServerMessage::ReactionsEnabledChanged { enabled });
             }
             ClientMessage::SetPrivate { is_private } => {
-                let mut rooms = registry.lock().await;
-                let Some(code) = joined.as_ref() else {
+                let mut guard = state.lock().await;
+                let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.clone()) else {
                     continue;
                 };
-                let Some(room) = rooms.get_mut(code) else {
+                let Some(room) = guard.rooms.get_mut(&code) else {
                     continue;
                 };
                 if room.host_id != id {
@@ -872,36 +1285,47 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 room.broadcast(None, &ServerMessage::PrivateChanged { is_private });
             }
             ClientMessage::Kick { id: target_id } => {
-                let mut rooms = registry.lock().await;
-                let Some(code) = joined.as_ref() else {
+                let mut guard = state.lock().await;
+                let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.clone()) else {
                     continue;
                 };
-                let Some(room) = rooms.get_mut(code) else {
-                    continue;
-                };
-                if room.host_id != id {
-                    let _ = tx.send(ServerMessage::Error {
-                        message: "only the host can remove listeners".into(),
-                    });
-                    continue;
+                let mut kicked = false;
+                if let Some(room) = guard.rooms.get_mut(&code) {
+                    if room.host_id != id {
+                        let _ = tx.send(ServerMessage::Error {
+                            message: "only the host can remove listeners".into(),
+                        });
+                        continue;
+                    }
+                    if target_id == id {
+                        continue;
+                    }
+                    if let Some(removed) = room.members.remove(&target_id) {
+                        room.order.retain(|m| m != &target_id);
+                        let _ = removed.tx.send(ServerMessage::Kicked {
+                            reason: "Removed by the host".into(),
+                        });
+                        room.broadcast(
+                            None,
+                            &ServerMessage::MemberLeft {
+                                id: target_id.clone(),
+                            },
+                        );
+                        kicked = true;
+                    }
                 }
-                if target_id == id {
-                    continue;
-                }
-                if let Some(removed) = room.members.remove(&target_id) {
-                    room.order.retain(|m| m != &target_id);
-                    let _ = removed.tx.send(ServerMessage::Kicked {
-                        reason: "Removed by the host".into(),
-                    });
-                    room.broadcast(None, &ServerMessage::MemberLeft { id: target_id });
+                if kicked {
+                    if let Some(client) = guard.clients.get_mut(&target_id) {
+                        client.room_code = None;
+                    }
                 }
             }
             ClientMessage::TransferHost { to } => {
-                let mut rooms = registry.lock().await;
-                let Some(code) = joined.as_ref() else {
+                let mut guard = state.lock().await;
+                let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.clone()) else {
                     continue;
                 };
-                let Some(room) = rooms.get_mut(code) else {
+                let Some(room) = guard.rooms.get_mut(&code) else {
                     continue;
                 };
                 if room.host_id != id {
@@ -928,11 +1352,11 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                 if trimmed.is_empty() || trimmed.chars().count() > 16 || trimmed.len() > 64 {
                     continue;
                 }
-                let rooms = registry.lock().await;
-                let Some(code) = joined.as_ref() else {
+                let guard = state.lock().await;
+                let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.as_ref()) else {
                     continue;
                 };
-                let Some(room) = rooms.get(code) else {
+                let Some(room) = guard.rooms.get(code) else {
                     continue;
                 };
                 let is_host = room.host_id == id;
@@ -948,43 +1372,18 @@ async fn handle_connection(stream: TcpStream, registry: Registry, covers: CoverS
                     },
                 );
             }
-            ClientMessage::Leave => break,
+            ClientMessage::Leave => {
+                let mut guard = state.lock().await;
+                guard.leave_room(&id);
+            }
             ClientMessage::Heartbeat => {}
         }
     }
 
-    if let Some(code) = joined {
-        let mut rooms = registry.lock().await;
-        let mut remove_room = false;
-
-        if let Some(room) = rooms.get_mut(&code) {
-            room.members.remove(&id);
-            room.order.retain(|member| member != &id);
-
-            if room.members.is_empty() {
-                remove_room = true;
-            } else {
-                room.broadcast(None, &ServerMessage::MemberLeft { id: id.clone() });
-                if room.host_id == id {
-                    if let Some(next) = room.order.first().cloned() {
-                        room.host_id = next.clone();
-                        room.last_state = None;
-                        room.broadcast(
-                            None,
-                            &ServerMessage::HostChanged {
-                                host_id: next.clone(),
-                            },
-                        );
-                        eprintln!("[hush-sync] room {code}: host migrated to {next}");
-                    }
-                }
-            }
-        }
-
-        if remove_room {
-            rooms.remove(&code);
-            eprintln!("[hush-sync] room {code} closed");
-        }
+    {
+        let mut guard = state.lock().await;
+        guard.leave_room(&id);
+        guard.clients.remove(&id);
     }
 
     drop(tx);
@@ -1026,5 +1425,69 @@ mod tests {
         assert_eq!(header_value(head, "content-type"), Some("image/png"));
         assert_eq!(header_value(head, "Content-Length"), Some("4"));
         assert_eq!(header_value(head, "missing"), None);
+    }
+
+    #[test]
+    fn public_listeners_scopes_by_server_and_excludes_private() {
+        let mut inner = RelayInner::default();
+        let (tx1, _rx1) = mpsc::unbounded_channel();
+        let (tx2, _rx2) = mpsc::unbounded_channel();
+        let (tx3, _rx3) = mpsc::unbounded_channel();
+
+        inner.clients.insert(
+            "a".into(),
+            ClientEntry {
+                name: "Alice".into(),
+                server_id: Some("srv1".into()),
+                is_private: false,
+                track: None,
+                playing: true,
+                room_code: None,
+                tx: tx1,
+            },
+        );
+        inner.clients.insert(
+            "b".into(),
+            ClientEntry {
+                name: "Bob".into(),
+                server_id: Some("srv1".into()),
+                is_private: true,
+                track: None,
+                playing: true,
+                room_code: None,
+                tx: tx2,
+            },
+        );
+        inner.clients.insert(
+            "c".into(),
+            ClientEntry {
+                name: "Carol".into(),
+                server_id: Some("srv2".into()),
+                is_private: false,
+                track: None,
+                playing: true,
+                room_code: None,
+                tx: tx3,
+            },
+        );
+
+        let srv1 = inner.public_listeners(Some("srv1"));
+        assert_eq!(srv1.len(), 1);
+        assert_eq!(srv1[0].id, "a");
+        assert_eq!(srv1[0].room_code, None);
+        assert_eq!(srv1[0].member_count, 1);
+
+        let srv2 = inner.public_listeners(Some("srv2"));
+        assert_eq!(srv2.len(), 1);
+        assert_eq!(srv2[0].id, "c");
+    }
+
+    #[test]
+    fn query_param_extracts_server_id() {
+        assert_eq!(
+            query_param("/listeners?server_id=abc123&foo=bar", "server_id"),
+            Some("abc123")
+        );
+        assert_eq!(query_param("/listeners", "server_id"), None);
     }
 }

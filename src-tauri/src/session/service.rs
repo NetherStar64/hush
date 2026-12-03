@@ -12,7 +12,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{SessionCommand, SessionRole, SessionSnapshot, SyncStatus};
+use super::{server_id_for_url, SessionCommand, SessionRole, SessionSnapshot, SyncStatus};
 use crate::config::{ConfigStore, Settings};
 use crate::player::{Command, PlaybackStatus, PlayerHandle, PlayerSnapshot};
 
@@ -101,6 +101,13 @@ struct Controller {
     last_seek_at: Instant,
     settle_until: Instant,
     loading_track: Option<(String, Instant)>,
+
+    // Always-on server presence state.
+    active_relay_url: Option<String>,
+    active_server_id: Option<String>,
+    reconnect_at: Option<Instant>,
+    reconnect_backoff_secs: u64,
+    last_presence: Option<(bool, Option<String>, bool)>,
 }
 
 pub async fn run(
@@ -139,7 +146,7 @@ pub async fn run(
         connected: false,
         guest_queue_enabled: true,
         reactions_enabled: true,
-        is_private: false,
+        is_private: settings.session_private,
         local_paused: false,
         sync: SyncStatus::Idle,
         drift_ms: None,
@@ -152,7 +159,13 @@ pub async fn run(
         last_seek_at: Instant::now() - Duration::from_secs(1),
         settle_until: Instant::now() - Duration::from_secs(1),
         loading_track: None,
+        active_relay_url: None,
+        active_server_id: None,
+        reconnect_at: None,
+        reconnect_backoff_secs: 3,
+        last_presence: None,
     };
+    controller.ensure_presence_connection();
     controller.publish();
 
     let mut host_tick = tokio::time::interval(Duration::from_millis(300));
@@ -168,7 +181,9 @@ pub async fn run(
                 match command {
                     Some(SessionCommand::Create { is_private }) => controller.create(is_private),
                     Some(SessionCommand::Join { code }) => controller.join(code),
+                    Some(SessionCommand::JoinUser { target_id }) => controller.join_user(target_id),
                     Some(SessionCommand::Leave) => controller.leave(),
+                    Some(SessionCommand::RefreshConfig) => controller.refresh_config(),
                     Some(SessionCommand::QueueAdd { track, play_next }) => {
                         controller.queue_add(track, play_next);
                     }
@@ -212,6 +227,130 @@ pub async fn run(
 }
 
 impl Controller {
+    fn hello_message(&self, settings: &Settings, is_private: bool) -> ClientMessage {
+        ClientMessage::Hello {
+            name: self.name.clone(),
+            protocol: PROTOCOL_VERSION,
+            server_id: server_id_for_url(&settings.server_url),
+            is_private,
+        }
+    }
+
+    fn current_presence_message(&self, is_private: bool) -> ClientMessage {
+        let local = self
+            .local
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        ClientMessage::Presence {
+            is_private,
+            track: local.track,
+            playing: local.playing,
+        }
+    }
+
+    fn ensure_presence_connection(&mut self) {
+        let settings = self.config.get();
+        let server_id = server_id_for_url(&settings.server_url);
+        if server_id.is_none() {
+            // Not configured for a music server yet: close any idle presence socket.
+            if self.role == SessionRole::None && self.pending_role.is_none() {
+                self.connection = None;
+                self.connected = false;
+                self.my_id = None;
+                self.active_relay_url = None;
+                self.active_server_id = None;
+                self.reconnect_at = None;
+            }
+            return;
+        }
+        let url = relay_url(&settings);
+        let name = display_name(&settings);
+        let config_changed = self.active_relay_url.as_deref() != Some(url.as_str())
+            || self.active_server_id != server_id
+            || self.name != name;
+
+        self.name = name;
+        if self.role == SessionRole::None {
+            self.is_private = settings.session_private;
+        }
+
+        if self.connection.is_some() && !config_changed {
+            if self.connected && self.role == SessionRole::None {
+                self.send_presence(true);
+            }
+            return;
+        }
+
+        // Only recycle an existing socket if we're not actively in a session.
+        if self.role != SessionRole::None || self.pending_role.is_some() {
+            return;
+        }
+
+        self.active_relay_url = Some(url.clone());
+        self.active_server_id = server_id;
+        self.reconnect_at = None;
+        self.last_presence = None;
+        let hello = self.hello_message(&settings, self.is_private);
+        let presence = self.current_presence_message(self.is_private);
+        self.start_connection(url, vec![hello, presence]);
+    }
+
+    fn refresh_config(&mut self) {
+        let settings = self.config.get();
+        let new_name = display_name(&settings);
+        let new_url = relay_url(&settings);
+        let new_server = server_id_for_url(&settings.server_url);
+
+        if self.role == SessionRole::None {
+            self.is_private = settings.session_private;
+        }
+
+        let endpoint_changed = self.active_relay_url.as_deref() != Some(new_url.as_str())
+            || self.active_server_id != new_server
+            || self.name != new_name;
+
+        self.name = new_name;
+        if endpoint_changed && self.role == SessionRole::None && self.pending_role.is_none() {
+            self.connection = None;
+            self.connected = false;
+            self.my_id = None;
+            self.reconnect_backoff_secs = 3;
+            self.ensure_presence_connection();
+        } else if self.role == SessionRole::None && self.connected {
+            self.send_presence(true);
+        } else if self.connection.is_none() {
+            self.reconnect_backoff_secs = 3;
+            self.ensure_presence_connection();
+        }
+        self.publish();
+    }
+
+    fn send_presence(&mut self, force: bool) {
+        if !self.connected || self.role != SessionRole::None {
+            return;
+        }
+        let local = self
+            .local
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        let key = (
+            self.is_private,
+            local.track.as_ref().map(|t| t.id.clone()),
+            local.playing,
+        );
+        if !force && self.last_presence.as_ref() == Some(&key) {
+            return;
+        }
+        self.last_presence = Some(key);
+        self.send(ClientMessage::Presence {
+            is_private: self.is_private,
+            track: local.track,
+            playing: local.playing,
+        });
+    }
+
     fn create(&mut self, is_private: bool) {
         if self.role != SessionRole::None {
             return;
@@ -220,20 +359,19 @@ impl Controller {
         let settings = self.config.get();
         self.name = display_name(&settings);
         self.error = None;
-        self.connected = false;
         self.is_private = is_private;
         self.pending_role = Some(SessionRole::Host);
 
-        self.start_connection(
-            relay_url(&settings),
-            vec![
-                ClientMessage::Hello {
-                    name: self.name.clone(),
-                    protocol: PROTOCOL_VERSION,
-                },
-                ClientMessage::Create { is_private },
-            ],
-        );
+        if self.connected && self.connection.is_some() {
+            self.send(ClientMessage::Create { is_private });
+        } else {
+            self.connected = false;
+            let url = relay_url(&settings);
+            self.active_relay_url = Some(url.clone());
+            self.active_server_id = server_id_for_url(&settings.server_url);
+            let hello = self.hello_message(&settings, settings.session_private);
+            self.start_connection(url, vec![hello, ClientMessage::Create { is_private }]);
+        }
         self.publish();
     }
 
@@ -252,37 +390,58 @@ impl Controller {
         let settings = self.config.get();
         self.name = display_name(&settings);
         self.error = None;
-        self.connected = false;
         self.pending_role = Some(SessionRole::Guest);
 
-        self.start_connection(
-            relay_url(&settings),
-            vec![
-                ClientMessage::Hello {
-                    name: self.name.clone(),
-                    protocol: PROTOCOL_VERSION,
-                },
-                ClientMessage::Join { code },
-            ],
-        );
+        if self.connected && self.connection.is_some() {
+            self.send(ClientMessage::Join { code });
+        } else {
+            self.connected = false;
+            let url = relay_url(&settings);
+            self.active_relay_url = Some(url.clone());
+            self.active_server_id = server_id_for_url(&settings.server_url);
+            let hello = self.hello_message(&settings, settings.session_private);
+            self.start_connection(url, vec![hello, ClientMessage::Join { code }]);
+        }
         self.publish();
     }
 
-    fn leave(&mut self) {
-        if let Some(tx) = self.connection.take() {
-            let _ = tx.send(ClientMessage::Leave);
+    fn join_user(&mut self, target_id: String) {
+        if self.role != SessionRole::None {
+            return;
         }
-        self.generation = self.generation.wrapping_add(1);
+        let target_id = target_id.trim().to_string();
+        if target_id.is_empty() {
+            return;
+        }
+
+        let settings = self.config.get();
+        self.name = display_name(&settings);
+        self.error = None;
+        self.pending_role = Some(SessionRole::Guest);
+
+        if self.connected && self.connection.is_some() {
+            self.send(ClientMessage::JoinUser { target_id });
+        } else {
+            self.connected = false;
+            let url = relay_url(&settings);
+            self.active_relay_url = Some(url.clone());
+            self.active_server_id = server_id_for_url(&settings.server_url);
+            let hello = self.hello_message(&settings, settings.session_private);
+            self.start_connection(url, vec![hello, ClientMessage::JoinUser { target_id }]);
+        }
+        self.publish();
+    }
+
+    fn reset_room_state(&mut self) {
+        let settings = self.config.get();
         self.pending_role = None;
-        self.my_id = None;
         self.role = SessionRole::None;
         self.code = None;
         self.host_id = None;
         self.members.clear();
-        self.connected = false;
         self.guest_queue_enabled = true;
         self.reactions_enabled = true;
-        self.is_private = false;
+        self.is_private = settings.session_private;
         self.local_paused = false;
         self.sync = SyncStatus::Idle;
         self.drift_ms = None;
@@ -291,6 +450,21 @@ impl Controller {
         self.pending_sync.clear();
         self.last_host_state = None;
         self.loading_track = None;
+    }
+
+    fn leave(&mut self) {
+        if self.connected && self.connection.is_some() {
+            self.send(ClientMessage::Leave);
+            self.reset_room_state();
+            self.send_presence(true);
+            self.publish();
+            return;
+        }
+        self.connection = None;
+        self.generation = self.generation.wrapping_add(1);
+        self.my_id = None;
+        self.connected = false;
+        self.reset_room_state();
         self.publish();
     }
 
@@ -316,10 +490,17 @@ impl Controller {
     }
 
     fn set_private(&mut self, is_private: bool) {
-        if self.role != SessionRole::Host || !self.connected {
+        if self.role == SessionRole::Host {
+            if self.connected {
+                self.send(ClientMessage::SetPrivate { is_private });
+            }
             return;
         }
-        self.send(ClientMessage::SetPrivate { is_private });
+        if self.role == SessionRole::None {
+            self.is_private = is_private;
+            self.send_presence(true);
+            self.publish();
+        }
     }
 
     fn kick(&mut self, id: String) {
@@ -379,6 +560,8 @@ impl Controller {
                     return;
                 }
                 self.connected = true;
+                self.reconnect_at = None;
+                self.reconnect_backoff_secs = 3;
                 self.publish();
             }
             ConnectionEvent::Message(generation, message) => {
@@ -391,19 +574,19 @@ impl Controller {
                 if generation != self.generation {
                     return;
                 }
+                let was_active = self.role != SessionRole::None || self.pending_role.is_some();
                 self.connection = None;
-                self.pending_role = None;
-                self.role = SessionRole::None;
-                self.code = None;
-                self.host_id = None;
-                self.members.clear();
+                self.my_id = None;
                 self.connected = false;
-                self.sync = SyncStatus::Disconnected;
-                self.last_host_state = None;
-                self.offset = None;
-                self.pending_sync.clear();
-                self.loading_track = None;
-                self.error = Some(reason);
+                self.reset_room_state();
+                if was_active {
+                    self.sync = SyncStatus::Disconnected;
+                    self.error = Some(reason);
+                }
+                // Schedule quiet background reconnect for server presence.
+                let delay = self.reconnect_backoff_secs;
+                self.reconnect_backoff_secs = (self.reconnect_backoff_secs * 2).min(30);
+                self.reconnect_at = Some(Instant::now() + Duration::from_secs(delay));
                 self.publish();
             }
         }
@@ -413,6 +596,7 @@ impl Controller {
         match message {
             ServerMessage::Welcome { id } => {
                 self.my_id = Some(id);
+                self.publish();
             }
             ServerMessage::Created { code } => {
                 if self.pending_role != Some(SessionRole::Host) {
@@ -435,6 +619,8 @@ impl Controller {
                 reactions_enabled,
                 is_private,
             } => {
+                let am_host = self.pending_role == Some(SessionRole::Host)
+                    || self.my_id.as_deref() == Some(host_id.as_str());
                 self.code = Some(code);
                 self.host_id = Some(host_id);
                 self.members = members;
@@ -443,7 +629,7 @@ impl Controller {
                 self.is_private = is_private;
                 self.local_paused = false;
                 self.connected = true;
-                if self.pending_role == Some(SessionRole::Host) {
+                if am_host {
                     self.role = SessionRole::Host;
                     self.sync = SyncStatus::Synced;
                 } else {
@@ -456,6 +642,7 @@ impl Controller {
                 if self.role == SessionRole::Guest {
                     self.send_sync_req();
                 } else {
+                    self.maybe_send_state(true);
                     self.local_notify.notify_one();
                 }
             }
@@ -576,8 +763,9 @@ impl Controller {
                 self.publish();
             }
             ServerMessage::Kicked { reason } => {
-                self.leave();
+                self.reset_room_state();
                 self.error = Some(reason);
+                self.send_presence(true);
                 self.publish();
             }
             ServerMessage::Reaction {
@@ -594,10 +782,7 @@ impl Controller {
             }
             ServerMessage::Error { message } => {
                 if self.role == SessionRole::None && self.pending_role.is_some() {
-                    self.connection = None;
-                    self.generation = self.generation.wrapping_add(1);
                     self.pending_role = None;
-                    self.connected = false;
                 }
                 self.error = Some(message);
                 self.publish();
@@ -785,6 +970,8 @@ impl Controller {
         if self.role == SessionRole::Host {
             self.maybe_send_state(true);
             self.publish();
+        } else if self.role == SessionRole::None && self.connected {
+            self.send_presence(false);
         }
     }
 
@@ -795,6 +982,12 @@ impl Controller {
     }
 
     fn on_drift_tick(&mut self) {
+        if let Some(when) = self.reconnect_at {
+            if Instant::now() >= when && self.connection.is_none() {
+                self.reconnect_at = None;
+                self.ensure_presence_connection();
+            }
+        }
         if self.role != SessionRole::Guest
             || !self.connected
             || self.local_paused
@@ -915,6 +1108,7 @@ impl Controller {
 
         SessionSnapshot {
             role: self.role,
+            self_id: self.my_id.clone(),
             code: self.code.clone(),
             name: self.name.clone(),
             relay_url: relay_url(&settings),

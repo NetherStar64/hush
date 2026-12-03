@@ -24,10 +24,39 @@ pub enum SyncStatus {
     Disconnected,
 }
 
+/// Deterministic, privacy-preserving identifier for a music server URL so the
+/// relay groups listeners on the same server without ever seeing raw URLs.
+pub fn server_id_for_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = match url::Url::parse(trimmed) {
+        Ok(u) => {
+            let scheme = u.scheme().to_ascii_lowercase();
+            let host = u.host_str().unwrap_or_default().to_ascii_lowercase();
+            let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+            let path = u.path().trim_end_matches('/');
+            format!("{scheme}://{host}{port}{path}")
+        }
+        Err(_) => trimmed.trim_end_matches('/').to_ascii_lowercase(),
+    };
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+    for &b in normalized.as_bytes() {
+        h1 ^= u64::from(b);
+        h1 = h1.wrapping_mul(0x0100_0000_01b3);
+        h2 ^= u64::from(b).wrapping_add(0x9e);
+        h2 = h2.wrapping_mul(0x0100_0000_01b3);
+    }
+    Some(format!("{h1:016x}{h2:016x}"))
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSnapshot {
     pub role: SessionRole,
+    pub self_id: Option<String>,
     pub code: Option<String>,
     pub name: String,
     pub relay_url: String,
@@ -52,7 +81,11 @@ pub enum SessionCommand {
     Join {
         code: String,
     },
+    JoinUser {
+        target_id: String,
+    },
     Leave,
+    RefreshConfig,
     QueueAdd {
         track: hush_session_protocol::SessionTrack,
         play_next: bool,
@@ -131,8 +164,16 @@ impl SessionHandle {
         let _ = self.commands.send(SessionCommand::Join { code });
     }
 
+    pub fn join_user(&self, target_id: String) {
+        let _ = self.commands.send(SessionCommand::JoinUser { target_id });
+    }
+
     pub fn leave(&self) {
         let _ = self.commands.send(SessionCommand::Leave);
+    }
+
+    pub fn refresh_config(&self) {
+        let _ = self.commands.send(SessionCommand::RefreshConfig);
     }
 
     pub fn queue_add(&self, track: hush_session_protocol::SessionTrack, play_next: bool) {

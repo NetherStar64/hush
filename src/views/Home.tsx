@@ -1,8 +1,9 @@
-import { ArrowRight, Play, Server } from "lucide-react";
+import { ArrowRight, Play, Server, Sparkles } from "lucide-react";
 import { Link } from "react-router-dom";
 
-import type { Album, SearchResults } from "../lib/types";
+import type { Album, RewindStats, SearchResults } from "../lib/types";
 import { formatTime } from "../lib/format";
+import { formatListenTimeLong } from "../lib/rewind";
 import { useConfigured } from "../lib/hooks";
 import { api } from "../lib/ipc";
 import { useAsync, type AsyncState } from "../lib/useAsync";
@@ -14,6 +15,7 @@ import { AsyncContent } from "../components/ui/AsyncContent";
 import { ErrorState } from "../components/ui/ErrorState";
 import { CardSkeletonGrid } from "../components/ui/States";
 import styles from "../styles/library.module.css";
+import rewindStyles from "../styles/rewind.module.css";
 import ui from "../styles/ui.module.css";
 
 function greeting(): string {
@@ -101,6 +103,40 @@ function ResumeCard() {
   );
 }
 
+function RewindCard() {
+  const state = useAsync<RewindStats | null>(
+    () => api.getRewind(null).catch(() => null),
+    [],
+  );
+  const stats = state.data;
+  if (!stats || stats.totalMs <= 0) return null;
+
+  const topArtist = stats.topArtists[0]?.name;
+
+  return (
+    <Link to="/rewind" className={rewindStyles.rewindCard}>
+      <span className={rewindStyles.rewindMark} aria-hidden="true">
+        <Sparkles size={20} />
+      </span>
+      <span className={rewindStyles.rewindText}>
+        <span className={rewindStyles.rewindKicker}>
+          hush Rewind {stats.year}
+        </span>
+        <span className={rewindStyles.rewindTitle}>
+          {formatListenTimeLong(stats.totalMs)} of music
+        </span>
+        <span className={rewindStyles.rewindMeta}>
+          {stats.uniqueArtists.toLocaleString()} artists
+          {topArtist ? ` · top: ${topArtist}` : ""}
+        </span>
+      </span>
+      <span className={rewindStyles.rewindCta}>
+        View <ArrowRight size={15} />
+      </span>
+    </Link>
+  );
+}
+
 function ConnectPrompt() {
   return (
     <div className={styles.connectWrap}>
@@ -159,6 +195,7 @@ export function Home() {
       </div>
 
       <ResumeCard />
+      <RewindCard />
 
       <AlbumShelf title="Recently added" state={newest} allLink="/albums" />
       <AlbumShelf title="Recently played" state={recent} allLink="/albums" />

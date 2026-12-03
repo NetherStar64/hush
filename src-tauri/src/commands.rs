@@ -107,6 +107,7 @@ pub async fn update_settings(
         .player
         .send(Command::SetAudioDevice(saved.audio_device.clone()));
     state.discord.configure(DiscordConfig::from(&saved));
+    state.session.refresh_config();
     Ok(PublicSettings::from_settings(&saved))
 }
 
@@ -912,6 +913,48 @@ pub async fn scrobble(state: State<'_, AppState>, id: String, submission: bool) 
     build_server(&state)?.scrobble(&id, submission).await
 }
 
+// ---------------------------------------------------------------------------
+// hush Rewind (local listening history)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn record_listen(
+    state: State<'_, AppState>,
+    event: crate::rewind::PlayEvent,
+) -> Result<()> {
+    let rewind = state.rewind.clone();
+    tauri::async_runtime::spawn_blocking(move || rewind.record(event))
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn get_rewind(
+    state: State<'_, AppState>,
+    year: Option<i32>,
+) -> Result<crate::rewind::Rewind> {
+    let rewind = state.rewind.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<crate::rewind::Rewind> {
+        let events = rewind.snapshot()?;
+        let available = crate::rewind::available_years(&events);
+        let selected = year
+            .filter(|candidate| available.contains(candidate))
+            .or_else(|| available.first().copied())
+            .unwrap_or_else(crate::rewind::current_year);
+        Ok(crate::rewind::aggregate(&events, selected))
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn clear_listening_history(state: State<'_, AppState>) -> Result<()> {
+    let rewind = state.rewind.clone();
+    tauri::async_runtime::spawn_blocking(move || rewind.clear())
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))?
+}
+
 #[tauri::command]
 pub async fn set_star(
     state: State<'_, AppState>,
@@ -1266,6 +1309,11 @@ pub fn session_join(state: State<'_, AppState>, code: String) {
 }
 
 #[tauri::command]
+pub fn session_join_user(state: State<'_, AppState>, target_id: String) {
+    state.session.join_user(target_id);
+}
+
+#[tauri::command]
 pub fn session_leave(state: State<'_, AppState>) {
     state.session.leave();
 }
@@ -1309,6 +1357,44 @@ pub async fn session_list_rooms(
     state: State<'_, AppState>,
 ) -> Result<Vec<hush_session_protocol::PublicRoom>> {
     let settings = state.config.get();
+    let base = relay_http_base(&settings);
+    let url = match crate::session::server_id_for_url(&settings.server_url) {
+        Some(server_id) => format!("{base}/rooms?server_id={server_id}"),
+        None => format!("{base}/rooms"),
+    };
+    let response = state.http.get(&url).send().await?;
+    if !response.status().is_success() {
+        return Ok(Vec::new());
+    }
+    let rooms = response
+        .json::<Vec<hush_session_protocol::PublicRoom>>()
+        .await
+        .unwrap_or_default();
+    Ok(rooms)
+}
+
+#[tauri::command]
+pub async fn session_list_listeners(
+    state: State<'_, AppState>,
+) -> Result<Vec<hush_session_protocol::PublicListener>> {
+    let settings = state.config.get();
+    let Some(server_id) = crate::session::server_id_for_url(&settings.server_url) else {
+        return Ok(Vec::new());
+    };
+    let base = relay_http_base(&settings);
+    let url = format!("{base}/listeners?server_id={server_id}");
+    let response = state.http.get(&url).send().await?;
+    if !response.status().is_success() {
+        return Ok(Vec::new());
+    }
+    let listeners = response
+        .json::<Vec<hush_session_protocol::PublicListener>>()
+        .await
+        .unwrap_or_default();
+    Ok(listeners)
+}
+
+fn relay_http_base(settings: &Settings) -> String {
     let raw = settings.session_relay_url.trim();
     let base = if raw.is_empty() {
         "http://127.0.0.1:8787".to_string()
@@ -1319,16 +1405,7 @@ pub async fn session_list_rooms(
     } else {
         raw.to_string()
     };
-    let url = format!("{}/rooms", base.trim_end_matches('/'));
-    let response = state.http.get(&url).send().await?;
-    if !response.status().is_success() {
-        return Ok(Vec::new());
-    }
-    let rooms = response
-        .json::<Vec<hush_session_protocol::PublicRoom>>()
-        .await
-        .unwrap_or_default();
-    Ok(rooms)
+    base.trim_end_matches('/').to_string()
 }
 
 #[tauri::command]
@@ -1381,7 +1458,7 @@ pub fn show_main(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn toggle_mini_player(app: AppHandle) -> Result<()> {
+pub async fn toggle_mini_player(app: AppHandle) -> Result<()> {
     if let Some(window) = app.get_webview_window("mini") {
         let visible = window.is_visible().unwrap_or(false);
         if visible {
@@ -1405,6 +1482,9 @@ pub fn toggle_mini_player(app: AppHandle) -> Result<()> {
         .resizable(false)
         .decorations(false)
         .transparent(true)
+        .shadow(false)
+        .theme(Some(tauri::Theme::Dark))
+        .background_color(tauri::window::Color(0, 0, 0, 0))
         .always_on_top(true)
         .skip_taskbar(true)
         .visible(true)

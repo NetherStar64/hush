@@ -5,6 +5,7 @@ import { findQueueIndex, hydrateQueue, withQueueId } from "../lib/queue";
 import { ScrobbleClock } from "../lib/scrobble";
 import { songToTrack } from "../lib/track";
 import type {
+  ListeningEvent,
   PersistedPlayerState,
   PlaybackStatus,
   PlayerSnapshot,
@@ -24,6 +25,25 @@ const SESSION_SAVE_HEARTBEAT_MS = 30_000;
 // counts toward the submission threshold, not paused wall-clock time.
 const scrobbleClock = new ScrobbleClock();
 
+// The clock only tracks an id, while the Rewind history also needs display
+// metadata. Kept module-scoped so track changes can flush the previous listen.
+type ListenMeta = {
+  id: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  albumId?: string;
+  artistId?: string;
+  coverArt?: string;
+  genre?: string;
+};
+
+let currentListen: ListenMeta | null = null;
+let currentListenStartedAt: number | null = null;
+
+// Very short skips would only add noise to the listening-time totals.
+const REWIND_MIN_LISTEN_MS = 10_000;
+
 // Persistent-session bookkeeping (not reactive).
 let sessionSaveTimer: number | null = null;
 let sessionLastSavedAt = 0;
@@ -31,6 +51,10 @@ let sessionRestored = false;
 
 // Gapless/fade boundary bookkeeping (not reactive).
 let lastAdvancedAt = 0;
+
+// Suppress stale pre-seek position ticks that arrive while a seek IPC is in flight.
+let seekGuard: { target: number; until: number } | null = null;
+const SEEK_GUARD_MS = 500;
 
 // Waveform on-demand requests already issued in this session (not reactive).
 const requestedWaveforms = new Set<string>();
@@ -54,16 +78,47 @@ function resumeScrobbleClock(): void {
 
 function maybeSubmitScrobble(): void {
   const finished = scrobbleClock.stop(Date.now());
-  if (finished && finished.elapsedMs >= SCROBBLE_THRESHOLD_MS) {
+  const meta = currentListen;
+  // Attribute the listen to when it started, not when it was flushed. This
+  // keeps a late-night listen in the year it actually began in.
+  const startedAt = new Date(currentListenStartedAt ?? Date.now());
+  currentListen = null;
+  currentListenStartedAt = null;
+  if (!finished) return;
+
+  if (finished.elapsedMs >= REWIND_MIN_LISTEN_MS && meta) {
+    const event: ListeningEvent = {
+      songId: finished.id,
+      title: meta.title ?? "",
+      artist: meta.artist ?? "",
+      album: meta.album ?? "",
+      albumId: meta.albumId ?? "",
+      artistId: meta.artistId ?? "",
+      coverArt: meta.coverArt ?? "",
+      genre: meta.genre ?? "",
+      playedMs: Math.round(finished.elapsedMs),
+      at: startedAt.getTime(),
+      year: startedAt.getFullYear(),
+      month: startedAt.getMonth() + 1,
+      day: startedAt.getDate(),
+      hour: startedAt.getHours(),
+      weekday: startedAt.getDay(),
+    };
+    void api.recordListen(event).catch(() => {});
+  }
+
+  if (finished.elapsedMs >= SCROBBLE_THRESHOLD_MS) {
     void api.scrobble(finished.id, true).catch(() => {});
   }
 }
 
-function beginScrobble(id: string | null): void {
+function beginScrobble(track: ListenMeta | null): void {
   maybeSubmitScrobble();
-  if (!id) return;
-  scrobbleClock.begin(id, Date.now());
-  void api.scrobble(id, false).catch(() => {});
+  if (!track) return;
+  currentListen = track;
+  currentListenStartedAt = Date.now();
+  scrobbleClock.begin(track.id, Date.now());
+  void api.scrobble(track.id, false).catch(() => {});
 }
 
 function persistSession(get: () => PlayerStore): void {
@@ -129,6 +184,7 @@ function heartbeatSessionSave(get: () => PlayerStore): void {
 interface PlayerStore {
   status: PlaybackStatus;
   position: number;
+  seekEpoch: number;
   duration: number;
   volume: number;
   muted: boolean;
@@ -191,6 +247,8 @@ interface PlayerStore {
   setNowPlayingOpen: (open: boolean) => void;
   setQueueOpen: (open: boolean) => void;
   clearError: () => void;
+  /** Best-effort flush of the in-flight listen (used when the window closes). */
+  flushListen: () => void;
   init: () => Promise<void>;
 }
 
@@ -204,7 +262,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
     const token = ++loadToken;
 
-    beginScrobble(song.id);
+    beginScrobble(song);
 
     const track = toTrack(song);
     set({
@@ -245,6 +303,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
   return {
     status: "stopped",
     position: 0,
+    seekEpoch: 0,
     duration: 0,
     volume: 0.8,
     muted: false,
@@ -317,12 +376,14 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     },
 
     resumeRestored: () => {
-      const { track, restoredPosition } = get();
+      const { track, restoredPosition, queue, currentIndex } = get();
       if (!track) return;
       const token = ++loadToken;
       const position = restoredPosition ?? 0;
 
-      beginScrobble(track.id);
+      // Prefer the queue entry: it carries genre and album ids that the
+      // engine's enriched TrackInfo does not.
+      beginScrobble(queue[currentIndex] ?? track);
 
       set({
         restoredPosition: null,
@@ -374,7 +435,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
     onAdvanced: (trackId) => {
       const state = get();
-      beginScrobble(trackId || null);
 
       // Prefer the next occurrence after the current index so duplicate ids
       // in a queue resolve to the entry the engine actually advanced to.
@@ -397,6 +457,19 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
       const nextIndex = index >= 0 ? index : state.currentIndex;
       const song = state.queue[nextIndex];
+      // Flush the previous listen and start tracking the track the engine
+      // actually advanced to. When the id is not in the local queue, start
+      // with an id-only stub; the engine's `track` event fills in the display
+      // metadata shortly after (see `onTrack`). Falling back to `state.track`
+      // here would attribute the new listen to the previous song.
+      const advancedMeta = trackId
+        ? index >= 0 && song
+          ? song
+          : state.track?.id === trackId
+            ? state.track
+            : { id: trackId, title: "" }
+        : null;
+      beginScrobble(advancedMeta);
       lastAdvancedAt = Date.now();
 
       set({
@@ -445,11 +518,21 @@ export const usePlayer = create<PlayerStore>((set, get) => {
             buffering: snapshot.buffering,
           };
         }
+        let nextPosition = Number.isFinite(snapshot.position)
+          ? snapshot.position
+          : state.position;
+        if (snapshot.track?.id !== state.track?.id) {
+          seekGuard = null;
+        } else if (seekGuard && performance.now() < seekGuard.until) {
+          if (Math.abs(nextPosition - seekGuard.target) <= 1.0) {
+            seekGuard = null;
+          } else {
+            nextPosition = state.position;
+          }
+        }
         return {
           status: snapshot.status,
-          position: Number.isFinite(snapshot.position)
-            ? snapshot.position
-            : state.position,
+          position: nextPosition,
           duration:
             snapshot.duration > 0
               ? snapshot.duration
@@ -470,15 +553,41 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     applyPosition: (position, duration) => {
       set((state) => {
         if (state.restoredPosition != null) return state;
+        let nextPosition = Number.isFinite(position) ? position : state.position;
+        if (seekGuard) {
+          if (performance.now() >= seekGuard.until) {
+            seekGuard = null;
+          } else if (Math.abs(nextPosition - seekGuard.target) <= 1.0) {
+            seekGuard = null;
+          } else {
+            nextPosition = state.position;
+          }
+        }
         return {
-          position: Number.isFinite(position) ? position : state.position,
+          position: nextPosition,
           duration: duration > 0 ? duration : state.duration,
         };
       });
       if (get().status === "playing") heartbeatSessionSave(get);
     },
 
-    onTrack: (track) => set((state) => ({ track: track ?? state.track })),
+    onTrack: (track) => {
+      set((state) => ({ track: track ?? state.track }));
+      // The engine's enriched track event can arrive after `onAdvanced` when
+      // the new id was not found in the queue. Fill in the metadata for the
+      // listen that is already being timed.
+      if (track && currentListen && currentListen.id === track.id) {
+        currentListen = {
+          ...currentListen,
+          title: track.title || currentListen.title,
+          artist: track.artist ?? currentListen.artist,
+          album: track.album ?? currentListen.album,
+          albumId: track.albumId ?? currentListen.albumId,
+          artistId: track.artistId ?? currentListen.artistId,
+          coverArt: track.coverArt ?? currentListen.coverArt,
+        };
+      }
+    },
 
     onEnded: () => {
       // An engine-side advance already moved the queue; a late EOS message
@@ -488,7 +597,9 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     },
 
     onError: (message) => {
-      pauseScrobbleClock();
+      // Playback errors are terminal for the current load. Flush the partial
+      // listen so it is not lost; the next load starts a fresh clock.
+      maybeSubmitScrobble();
       set({ error: message, status: "stopped", buffering: false });
     },
 
@@ -637,12 +748,17 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         0,
         duration > 0 ? Math.min(position, duration) : position,
       );
+      seekGuard = { target, until: performance.now() + SEEK_GUARD_MS };
       void api.playerSeek(target);
       const restored = get().restoredPosition;
-      set(
+      set((state) =>
         restored != null
-          ? { position: target, restoredPosition: target }
-          : { position: target },
+          ? {
+              position: target,
+              restoredPosition: target,
+              seekEpoch: state.seekEpoch + 1,
+            }
+          : { position: target, seekEpoch: state.seekEpoch + 1 },
       );
       scheduleSessionSave(get);
     },
@@ -906,6 +1022,8 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     setQueueOpen: (open) => set({ queueOpen: open }),
 
     clearError: () => set({ error: null }),
+
+    flushListen: () => maybeSubmitScrobble(),
 
     init: async () => {
       try {

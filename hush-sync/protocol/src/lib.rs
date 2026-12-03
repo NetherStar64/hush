@@ -38,6 +38,19 @@ pub struct PublicRoom {
     pub playing: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicListener {
+    pub id: String,
+    pub name: String,
+    pub track: Option<SessionTrack>,
+    pub playing: bool,
+    #[serde(default)]
+    pub room_code: Option<String>,
+    #[serde(default)]
+    pub member_count: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionState {
@@ -63,6 +76,18 @@ pub enum ClientMessage {
     Hello {
         name: String,
         protocol: u32,
+        #[serde(default)]
+        server_id: Option<String>,
+        #[serde(default)]
+        is_private: bool,
+    },
+    Presence {
+        #[serde(default)]
+        is_private: bool,
+        #[serde(default)]
+        track: Option<SessionTrack>,
+        #[serde(default)]
+        playing: bool,
     },
     Create {
         #[serde(default)]
@@ -70,6 +95,9 @@ pub enum ClientMessage {
     },
     Join {
         code: String,
+    },
+    JoinUser {
+        target_id: String,
     },
     Leave,
     State {

@@ -12,6 +12,7 @@ pub mod mpris;
 pub mod offline;
 pub mod playback;
 pub mod player;
+pub mod rewind;
 pub mod secrets;
 pub mod server;
 pub mod session;
@@ -44,6 +45,7 @@ pub struct AppState {
     pub session: SessionHandle,
     pub session_store: Arc<SessionStore>,
     pub offline: offline::OfflineStore,
+    pub rewind: Arc<rewind::RewindStore>,
     pub lyrics: Arc<lyrics::LyricsStore>,
     pub lrclib: lrclib::Lrclib,
     pub lyricsplus: lyricsplus::LyricsPlus,
@@ -177,6 +179,7 @@ pub fn run() {
             let app_data_dir = app.path().app_data_dir()?;
             let lyrics = Arc::new(lyrics::LyricsStore::load(app_data_dir.clone()));
             let offline = offline::OfflineStore::new(app_data_dir.join("offline"));
+            let rewind = Arc::new(rewind::RewindStore::load(app_data_dir.clone()));
             let lrclib = lrclib::Lrclib::new(http.clone());
             let lyricsplus = lyricsplus::LyricsPlus::new(http.clone());
             let align = align::AlignEngine::new(app_data_dir.clone(), http.clone());
@@ -226,6 +229,7 @@ pub fn run() {
                 session,
                 session_store,
                 offline,
+                rewind,
                 lyrics,
                 lrclib,
                 lyricsplus,
@@ -299,6 +303,9 @@ pub fn run() {
             commands::ensure_waveform,
             commands::get_editor_waveform,
             commands::scrobble,
+            commands::record_listen,
+            commands::get_rewind,
+            commands::clear_listening_history,
             commands::set_star,
             commands::player_load,
             commands::player_play,
@@ -325,6 +332,7 @@ pub fn run() {
             commands::emit_ui_command,
             commands::session_create,
             commands::session_join,
+            commands::session_join_user,
             commands::session_leave,
             commands::session_get_state,
             commands::session_queue_add,
@@ -333,6 +341,7 @@ pub fn run() {
             commands::session_set_private,
             commands::session_kick,
             commands::session_list_rooms,
+            commands::session_list_listeners,
             commands::session_transfer_host,
             commands::session_react,
             commands::get_player_session,

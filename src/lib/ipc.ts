@@ -20,6 +20,7 @@ import type {
   GainEvent,
   Genre,
   ImportedLyrics,
+  ListeningEvent,
   LocalLyrics,
   LocalLyricsSummary,
   OfflineInfo,
@@ -37,9 +38,11 @@ import type {
   Playlist,
   PlaylistDetail,
   PositionEvent,
+  PublicListener,
   PublicRoom,
   RepeatMode,
   ReplayGainMode,
+  RewindStats,
   SearchResults,
   ServerInfo,
   Settings,
@@ -205,6 +208,11 @@ export const api = {
     invoke<EditorWaveform>("get_editor_waveform", { id }),
   scrobble: (id: string, submission: boolean) =>
     invoke<void>("scrobble", { id, submission }),
+  recordListen: (event: ListeningEvent) =>
+    invoke<void>("record_listen", { event }),
+  getRewind: (year?: number | null) =>
+    invoke<RewindStats>("get_rewind", { year: year ?? null }),
+  clearListeningHistory: () => invoke<void>("clear_listening_history"),
   setStar: (kind: StarKind, id: string, starred: boolean) =>
     invoke<void>("set_star", { kind, id, starred }),
 
@@ -258,6 +266,8 @@ export const api = {
   sessionCreate: (isPrivate = false) =>
     invoke<void>("session_create", { isPrivate }),
   sessionJoin: (code: string) => invoke<void>("session_join", { code }),
+  sessionJoinUser: (targetId: string) =>
+    invoke<void>("session_join_user", { targetId }),
   sessionLeave: () => invoke<void>("session_leave"),
   getSessionState: () => invoke<SessionSnapshot>("session_get_state"),
   sessionQueueAdd: (track: SessionTrack, playNext = false) =>
@@ -270,6 +280,8 @@ export const api = {
     invoke<void>("session_set_private", { isPrivate }),
   sessionKick: (id: string) => invoke<void>("session_kick", { id }),
   sessionListRooms: () => invoke<PublicRoom[]>("session_list_rooms"),
+  sessionListListeners: () =>
+    invoke<PublicListener[]>("session_list_listeners"),
   sessionTransferHost: (to: string) =>
     invoke<void>("session_transfer_host", { to }),
   sessionReact: (emoji: string) => invoke<void>("session_react", { emoji }),

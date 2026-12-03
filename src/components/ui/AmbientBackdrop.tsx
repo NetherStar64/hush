@@ -147,24 +147,26 @@ function hslToRgb(h: number, s: number, l: number): RGB {
   return [hue2rgb(h + 1 / 3), hue2rgb(h), hue2rgb(h - 1 / 3)];
 }
 
-/** Extract 4 vibrant, hue-diverse colors from an album cover image. */
-function extractPalette(img: HTMLImageElement): Palette {
-  const size = 32;
-  const off = document.createElement("canvas");
-  off.width = size;
-  off.height = size;
-  const ctx = off.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return DEFAULT_PALETTE;
+function monochromePalette(avgLuma: number): Palette {
+  const base = Math.min(0.36, Math.max(0.16, avgLuma * 0.34 + 0.14));
+  const shade = (v: number): RGB => {
+    const c = Math.min(0.62, Math.max(0.08, v));
+    return [c, c, c];
+  };
+  return [
+    shade(base + 0.16),
+    shade(base + 0.05),
+    shade(base - 0.03),
+    shade(base * 0.55),
+  ];
+}
 
-  ctx.drawImage(img, 0, 0, size, size);
-  let data: Uint8ClampedArray;
-  try {
-    data = ctx.getImageData(0, 0, size, size).data;
-  } catch {
-    return DEFAULT_PALETTE;
-  }
+/** Extract 4 palette colors from raw RGBA pixel data (supports monochrome covers). */
+export function extractPaletteFromPixels(data: Uint8ClampedArray): Palette {
+  const totalPixels = Math.floor(data.length / 4);
+  if (totalPixels === 0) return DEFAULT_PALETTE;
 
-  // Bucket pixels into 16 hue bins + 1 neutral bin
+  // Bucket chromatic pixels into 16 hue bins; track neutral luminance separately.
   interface Bucket {
     r: number;
     g: number;
@@ -172,7 +174,7 @@ function extractPalette(img: HTMLImageElement): Palette {
     weight: number;
     count: number;
   }
-  const buckets: Bucket[] = Array.from({ length: 17 }, () => ({
+  const hueBuckets: Bucket[] = Array.from({ length: 16 }, () => ({
     r: 0,
     g: 0,
     b: 0,
@@ -180,16 +182,23 @@ function extractPalette(img: HTMLImageElement): Palette {
     count: 0,
   }));
 
+  let colorfulCount = 0;
+  let lumaSum = 0;
+
   for (let i = 0; i < data.length; i += 4) {
     const r = data[i] / 255;
     const g = data[i + 1] / 255;
     const b = data[i + 2] / 255;
     const [h, s, l] = rgbToHsl(r, g, b);
-    // Ignore near-black and near-white pixels when picking vibrant hues
-    if (l < 0.06 || l > 0.94) continue;
-    const idx = s < 0.14 ? 16 : Math.min(15, Math.floor(h * 16));
+    lumaSum += l;
+
+    // Ignore near-black and near-white pixels when picking chromatic hues
+    if (l < 0.08 || l > 0.92 || s < 0.16) continue;
+
+    colorfulCount += 1;
+    const idx = Math.min(15, Math.floor(h * 16));
     const chromaWeight = (0.25 + s * 2.4) * (1 - Math.abs(l - 0.52) * 1.1);
-    const bucket = buckets[idx];
+    const bucket = hueBuckets[idx];
     bucket.r += r * chromaWeight;
     bucket.g += g * chromaWeight;
     bucket.b += b * chromaWeight;
@@ -197,9 +206,24 @@ function extractPalette(img: HTMLImageElement): Palette {
     bucket.count += 1;
   }
 
-  const ranked = buckets
-    .filter((b) => b.weight > 0.25 && b.count >= 2)
+  const avgLuma = lumaSum / totalPixels;
+  const colorfulRatio = colorfulCount / totalPixels;
+
+  // Pure or near-monochrome cover (< 4% chromatic pixels): use a true greyscale palette.
+  if (colorfulRatio < 0.04) {
+    return monochromePalette(avgLuma);
+  }
+
+  // Require a hue bin to represent a meaningful share of the cover (~1.2%) so
+  // tiny specks or compression artifacts don't become full-screen colored blobs.
+  const minBinCount = Math.max(8, Math.round(totalPixels * 0.012));
+  const ranked = hueBuckets
+    .filter((b) => b.weight > 0.25 && b.count >= minBinCount)
     .sort((a, b) => b.weight - a.weight);
+
+  if (ranked.length === 0) {
+    return monochromePalette(avgLuma);
+  }
 
   const picked: RGB[] = [];
   const pickedHues: number[] = [];
@@ -224,18 +248,51 @@ function extractPalette(img: HTMLImageElement): Palette {
     pickedHues.push(h);
   }
 
-  // Fill remaining slots with darker/shifted variations of picked colors
+  // Fill remaining slots: if the cover is mostly monochrome with 1-2 accents,
+  // pair those accents with neutral charcoal/silver shades instead of inventing
+  // unrelated hue-shifted colors.
+  const mostlyMonochrome = colorfulRatio < 0.25;
+  const mono = monochromePalette(avgLuma);
+
   while (picked.length < 4) {
-    const base =
-      picked[picked.length % Math.max(1, picked.length)] ??
-      DEFAULT_PALETTE[picked.length];
-    const [h, s, l] = rgbToHsl(base[0], base[1], base[2]);
-    picked.push(
-      hslToRgb((h + 0.08 * picked.length) % 1, s, Math.max(0.1, l * 0.65)),
-    );
+    if (mostlyMonochrome) {
+      picked.push(mono[picked.length]);
+    } else {
+      const base =
+        picked[picked.length % Math.max(1, picked.length)] ??
+        DEFAULT_PALETTE[picked.length];
+      const [h, s, l] = rgbToHsl(base[0], base[1], base[2]);
+      picked.push(
+        hslToRgb(
+          (h + 0.03 * picked.length) % 1,
+          s * 0.9,
+          Math.max(0.12, l * 0.68),
+        ),
+      );
+    }
   }
 
   return [picked[0], picked[1], picked[2], picked[3]];
+}
+
+/** Extract 4 vibrant, hue-diverse (or monochrome) colors from an album cover image. */
+function extractPalette(img: HTMLImageElement): Palette {
+  const size = 32;
+  const off = document.createElement("canvas");
+  off.width = size;
+  off.height = size;
+  const ctx = off.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return DEFAULT_PALETTE;
+
+  ctx.drawImage(img, 0, 0, size, size);
+  let data: Uint8ClampedArray;
+  try {
+    data = ctx.getImageData(0, 0, size, size).data;
+  } catch {
+    return DEFAULT_PALETTE;
+  }
+
+  return extractPaletteFromPixels(data);
 }
 
 interface AmbientBackdropProps {
