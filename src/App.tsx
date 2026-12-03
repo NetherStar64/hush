@@ -297,6 +297,29 @@ function useAppBootstrap() {
     return () => window.removeEventListener("pagehide", flush);
   }, []);
 
+  // Suppress the default WebView browser context menu outside editable fields
+  // and text selections so right-clicking feels native on Windows/Linux.
+  useEffect(() => {
+    const onContextMenu = (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName ?? "";
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        Boolean(target?.isContentEditable)
+      ) {
+        return;
+      }
+      if (window.getSelection()?.toString().trim()) {
+        return;
+      }
+      event.preventDefault();
+    };
+    window.addEventListener("contextmenu", onContextMenu);
+    return () => window.removeEventListener("contextmenu", onContextMenu);
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
