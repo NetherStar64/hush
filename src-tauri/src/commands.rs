@@ -749,6 +749,48 @@ pub async fn scrobble(state: State<'_, AppState>, id: String, submission: bool) 
     build_server(&state)?.scrobble(&id, submission).await
 }
 
+// ---------------------------------------------------------------------------
+// hush Rewind (local listening history)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn record_listen(
+    state: State<'_, AppState>,
+    event: crate::rewind::PlayEvent,
+) -> Result<()> {
+    let rewind = state.rewind.clone();
+    tauri::async_runtime::spawn_blocking(move || rewind.record(event))
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn get_rewind(
+    state: State<'_, AppState>,
+    year: Option<i32>,
+) -> Result<crate::rewind::Rewind> {
+    let rewind = state.rewind.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<crate::rewind::Rewind> {
+        let events = rewind.snapshot()?;
+        let available = crate::rewind::available_years(&events);
+        let selected = year
+            .filter(|candidate| available.contains(candidate))
+            .or_else(|| available.first().copied())
+            .unwrap_or_else(crate::rewind::current_year);
+        Ok(crate::rewind::aggregate(&events, selected))
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn clear_listening_history(state: State<'_, AppState>) -> Result<()> {
+    let rewind = state.rewind.clone();
+    tauri::async_runtime::spawn_blocking(move || rewind.clear())
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))?
+}
+
 #[tauri::command]
 pub async fn set_star(
     state: State<'_, AppState>,
@@ -1027,6 +1069,11 @@ pub fn player_set_replaygain(state: State<'_, AppState>, mode: crate::config::Re
 #[tauri::command]
 pub fn player_set_eq(state: State<'_, AppState>, eq: crate::config::EqConfig) {
     state.player.send(Command::SetEq(eq));
+}
+
+#[tauri::command]
+pub fn player_set_replaygain_auto_album(state: State<'_, AppState>, album: bool) {
+    state.player.send(Command::SetReplayGainAutoAlbum(album));
 }
 
 #[tauri::command]

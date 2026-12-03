@@ -13,6 +13,7 @@ use crate::secrets::{KeyringSecretStore, SecretStore, PASSWORD_KEY, TOKEN_KEY};
 pub enum ReplayGainMode {
     #[default]
     Off,
+    Auto,
     Track,
     Album,
 }

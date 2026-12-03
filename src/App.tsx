@@ -11,6 +11,7 @@ import { Artwork } from "./components/ui/Artwork";
 import { CommandPalette } from "./components/ui/CommandPalette";
 import { EqualizerModal } from "./components/ui/EqualizerModal";
 import { JamReactionsOverlay } from "./components/ui/JamReactions";
+import { MetadataInspector } from "./components/ui/MetadataInspector";
 import { SongContextMenu } from "./components/ui/SongContextMenu";
 import { Loading } from "./components/ui/States";
 import { ToastHost } from "./components/ui/ToastHost";
@@ -38,6 +39,11 @@ const SongsView = lazy(() =>
 const TogetherView = lazy(() =>
   import("./views/TogetherView").then((module) => ({
     default: module.TogetherView,
+  })),
+);
+const RewindView = lazy(() =>
+  import("./views/RewindView").then((module) => ({
+    default: module.RewindView,
   })),
 );
 const ArtistsView = lazy(() =>
@@ -235,7 +241,8 @@ function useAppBootstrap() {
         usePlayer.getState().applyPosition(event.position, event.duration),
       ended: () => usePlayer.getState().onEnded(),
       error: (message) => usePlayer.getState().onError(message),
-      gain: (event) => usePlayer.getState().setGain(event.applied),
+      gain: (event) =>
+        usePlayer.getState().setGain(event.applied, event.effective ?? event.mode),
       track: (track) => usePlayer.getState().onTrack(track),
       waveform: (event) =>
         usePlayer
@@ -279,6 +286,18 @@ function useAppBootstrap() {
 
   useEffect(() => {
     document.title = "hush";
+  }, []);
+
+  // Best-effort flush of the currently playing listen when the window is
+  // closing. IPC may not finish during teardown, but when it does the last
+  // partial track still reaches the Rewind history.
+  useEffect(() => {
+    const flush = (event: PageTransitionEvent) => {
+      if (event.persisted) return;
+      usePlayer.getState().flushListen();
+    };
+    window.addEventListener("pagehide", flush);
+    return () => window.removeEventListener("pagehide", flush);
   }, []);
 
   useEffect(() => {
@@ -450,6 +469,7 @@ function AppShell() {
                 <Route path="/" element={<Home />} />
                 <Route path="/songs" element={<SongsView />} />
                 <Route path="/together" element={<TogetherView />} />
+                <Route path="/rewind" element={<RewindView />} />
                 <Route path="/artists" element={<ArtistsView />} />
                 <Route path="/artists/:id" element={<ArtistView />} />
                 <Route path="/albums" element={<AlbumsView />} />
@@ -477,6 +497,7 @@ function AppShell() {
       <QueuePanel />
       <SongContextMenu />
       <EqualizerModal />
+      <MetadataInspector />
       <CommandPalette />
       <JamReactionsOverlay />
       <ToastHost />

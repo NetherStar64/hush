@@ -16,6 +16,7 @@ import type {
   GainEvent,
   Genre,
   ImportedLyrics,
+  ListeningEvent,
   LocalLyrics,
   LocalLyricsSummary,
   OfflineInfo,
@@ -37,6 +38,7 @@ import type {
   PublicRoom,
   RepeatMode,
   ReplayGainMode,
+  RewindStats,
   SearchResults,
   ServerInfo,
   Settings,
@@ -152,6 +154,11 @@ export const api = {
     invoke<EditorWaveform>("get_editor_waveform", { id }),
   scrobble: (id: string, submission: boolean) =>
     invoke<void>("scrobble", { id, submission }),
+  recordListen: (event: ListeningEvent) =>
+    invoke<void>("record_listen", { event }),
+  getRewind: (year?: number | null) =>
+    invoke<RewindStats>("get_rewind", { year: year ?? null }),
+  clearListeningHistory: () => invoke<void>("clear_listening_history"),
   setStar: (kind: StarKind, id: string, starred: boolean) =>
     invoke<void>("set_star", { kind, id, starred }),
 
@@ -175,6 +182,8 @@ export const api = {
   playerSetReplayGain: (mode: ReplayGainMode) =>
     invoke<void>("player_set_replaygain", { mode }),
   playerSetEq: (eq: EqConfig) => invoke<void>("player_set_eq", { eq }),
+  playerSetReplayGainAutoAlbum: (album: boolean) =>
+    invoke<void>("player_set_replaygain_auto_album", { album }),
   listAudioDevices: () => invoke<AudioDevice[]>("list_audio_devices"),
 
   getPlayerState: () => invoke<PlayerSnapshot>("get_player_state"),

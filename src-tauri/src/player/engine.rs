@@ -59,6 +59,7 @@ struct ErrorEvent {
 struct GainEvent {
     applied: Option<f64>,
     mode: ReplayGainMode,
+    effective: ReplayGainMode,
 }
 
 #[derive(Clone, Serialize)]
@@ -185,6 +186,8 @@ struct Engine {
     uri: Option<String>,
 
     rg_mode: ReplayGainMode,
+    /// Effective album-mode selection used when `rg_mode == ReplayGainMode::Auto`.
+    rg_auto_album: bool,
     preamp: f64,
     eq_config: EqConfig,
     user_volume: f64,
@@ -273,6 +276,7 @@ pub fn run(
         eq_applied: None,
         uri: None,
         rg_mode: replaygain,
+        rg_auto_album: false,
         preamp,
         eq_config: eq,
         user_volume: volume.clamp(0.0, 1.0),
@@ -383,6 +387,7 @@ impl Engine {
             Command::SetVolume(volume) => self.set_volume(volume),
             Command::SetMute(muted) => self.set_mute(muted),
             Command::SetReplayGain(mode) => self.set_replaygain(mode),
+            Command::SetReplayGainAutoAlbum(album) => self.set_replaygain_auto_album(album),
             Command::SetPreamp(db) => {
                 self.preamp = db;
                 if let Some(rg) = self.rg_el.clone() {
@@ -583,7 +588,7 @@ impl Engine {
         let mut rg_el = None;
         if self.rg_mode != ReplayGainMode::Off {
             let rg = gst::ElementFactory::make("rgvolume")
-                .property("album-mode", self.rg_mode == ReplayGainMode::Album)
+                .property("album-mode", self.effective_rg_album_mode())
                 .property("pre-amp", self.preamp)
                 .build()
                 .map_err(|err| element_error("rgvolume", err))?;
@@ -1095,6 +1100,27 @@ impl Engine {
         self.emit_state();
     }
 
+    fn effective_rg_mode(&self) -> ReplayGainMode {
+        effective_replaygain_mode(self.rg_mode, self.rg_auto_album)
+    }
+
+    fn effective_rg_album_mode(&self) -> bool {
+        self.effective_rg_mode() == ReplayGainMode::Album
+    }
+
+    fn set_replaygain_auto_album(&mut self, album: bool) {
+        if album == self.rg_auto_album {
+            return;
+        }
+        self.rg_auto_album = album;
+        if self.rg_mode == ReplayGainMode::Auto {
+            if let Some(element) = self.rg_el.clone() {
+                element.set_property("album-mode", album);
+            }
+            self.last_gain = None;
+        }
+    }
+
     fn set_replaygain(&mut self, mode: ReplayGainMode) {
         if mode == self.rg_mode {
             return;
@@ -1125,7 +1151,7 @@ impl Engine {
                 }
             }
         } else if let Some(element) = self.rg_el.clone() {
-            element.set_property("album-mode", mode == ReplayGainMode::Album);
+            element.set_property("album-mode", self.effective_rg_album_mode());
         }
 
         self.last_gain = None;
@@ -1609,6 +1635,7 @@ impl Engine {
                     GainEvent {
                         applied: Some(gain),
                         mode: self.rg_mode,
+                        effective: self.effective_rg_mode(),
                     },
                 );
             }
@@ -2289,6 +2316,21 @@ fn apply_eq_config(
     }
 }
 
+fn effective_replaygain_mode(mode: ReplayGainMode, auto_album: bool) -> ReplayGainMode {
+    match mode {
+        ReplayGainMode::Off => ReplayGainMode::Off,
+        ReplayGainMode::Track => ReplayGainMode::Track,
+        ReplayGainMode::Album => ReplayGainMode::Album,
+        ReplayGainMode::Auto => {
+            if auto_album {
+                ReplayGainMode::Album
+            } else {
+                ReplayGainMode::Track
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2519,6 +2561,30 @@ mod tests {
             out[0] < 0.05,
             "10 kHz should not move the bass bar: {}",
             out[0]
+        );
+    }
+
+    #[test]
+    fn effective_replaygain_resolves_auto_mode() {
+        assert_eq!(
+            effective_replaygain_mode(ReplayGainMode::Off, true),
+            ReplayGainMode::Off
+        );
+        assert_eq!(
+            effective_replaygain_mode(ReplayGainMode::Track, true),
+            ReplayGainMode::Track
+        );
+        assert_eq!(
+            effective_replaygain_mode(ReplayGainMode::Album, false),
+            ReplayGainMode::Album
+        );
+        assert_eq!(
+            effective_replaygain_mode(ReplayGainMode::Auto, true),
+            ReplayGainMode::Album
+        );
+        assert_eq!(
+            effective_replaygain_mode(ReplayGainMode::Auto, false),
+            ReplayGainMode::Track
         );
     }
 }

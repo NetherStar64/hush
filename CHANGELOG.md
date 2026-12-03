@@ -30,6 +30,10 @@ versioning once releases are published.
 
 ### Added
 
+- **hush Rewind** — a local year-in-music recap with total listening time,
+  top artists, tracks and albums, genre and listening-rhythm charts, streaks,
+  a copyable summary, and a year picker. Listening history is stored on-device
+  and can be reset from the Rewind page.
 - **Offline downloads** — download individual tracks from the song context
   menu or a whole album from the album page, see downloaded tracks marked in
   every list, play them without a network, and manage storage from

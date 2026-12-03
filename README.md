@@ -37,6 +37,7 @@ The visual language is a flat, dark gothic-greyscale theme with off-white text, 
 - Resume session: the queue, track, position, shuffle and repeat state are restored on launch (optionally auto-resuming playback).
 - Library metadata is cached locally, so the last known artists/albums/songs appear immediately after relaunch while the server refreshes in the background.
 - Home shelves for recently added/played, most played, starred albums and a Continue listening card.
+- **hush Rewind** — a private, local year-in-music recap (in the spirit of Spotify Wrapped / Apple Music Replay): total listening time, top artists, tracks and albums, genre and listening-rhythm charts, streaks, a copyable summary, and a year picker. History is stored on-device and can be reset from the Rewind page.
 - Discord Rich Presence (Listening), hidden on pause/stop, with customizable templates, an optional album-art cover (proxied without credentials via `hush-sync`), and a progress timeline.
 - **Listen together** — browse live sessions on your relay or share a 6-character code, keep playback in sync with friends on the same Navidrome server via the self-hosted `hush-sync` relay, with private sessions, optional collaborative guest queueing, live emoji reactions, host handoff ("Make DJ"), kick moderation, and guest local pause.
 - MPRIS desktop integration (media keys + desktop media controls) on Linux; System Media Transport Controls (media overlay + hardware keys) on Windows.
@@ -67,6 +68,7 @@ The visual language is a flat, dark gothic-greyscale theme with off-white text, 
 │  ├─ lyricsplus.rs    LyricsPlus word/syllable lyrics provider + cache        │
 │  ├─ lrclib.rs        LRCLIB lyrics provider + session cache                  │
 │  ├─ session_state.rs resumable queue/position snapshot (atomic JSON)         │
+│  ├─ rewind.rs        local listening history + annual Rewind aggregation     │
 │  ├─ server/          MusicServer trait + SubsonicClient (reqwest + rustls)   │
 │  ├─ player/engine.rs playbin (audio-filter: tee → rg → fade → volume;        │
 │  │                   waveform probe tap; gapless preload, fades, levels)     │
@@ -166,6 +168,7 @@ hush/
         ├── lyricsplus.rs  (LyricsPlus word/syllable lyrics provider with session cache)
         ├── lrclib.rs  (LRCLIB lyrics provider with session cache)
         ├── session_state.rs  (resumable queue/position snapshot)
+        ├── rewind.rs  (local listening history + annual Rewind aggregation)
         ├── offline.rs  (offline download index and local playback paths)
         ├── server/  mod.rs (trait) · subsonic.rs · types.rs
         ├── player/  mod.rs · engine.rs · waveform.rs

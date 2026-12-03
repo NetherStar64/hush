@@ -105,6 +105,7 @@ pub enum Command {
     SetVolume(f64),
     SetMute(bool),
     SetReplayGain(ReplayGainMode),
+    SetReplayGainAutoAlbum(bool),
     SetPreamp(f64),
     SetEq(EqConfig),
     SetAudioDevice(Option<String>),
