@@ -39,6 +39,11 @@ const TogetherView = lazy(() =>
     default: module.TogetherView,
   })),
 );
+const RewindView = lazy(() =>
+  import("./views/RewindView").then((module) => ({
+    default: module.RewindView,
+  })),
+);
 const ArtistsView = lazy(() =>
   import("./views/ArtistsView").then((module) => ({
     default: module.ArtistsView,
@@ -280,6 +285,18 @@ function useAppBootstrap() {
     document.title = "hush";
   }, []);
 
+  // Best-effort flush of the currently playing listen when the window is
+  // closing. IPC may not finish during teardown, but when it does the last
+  // partial track still reaches the Rewind history.
+  useEffect(() => {
+    const flush = (event: PageTransitionEvent) => {
+      if (event.persisted) return;
+      usePlayer.getState().flushListen();
+    };
+    window.addEventListener("pagehide", flush);
+    return () => window.removeEventListener("pagehide", flush);
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -449,6 +466,7 @@ function AppShell() {
                 <Route path="/" element={<Home />} />
                 <Route path="/songs" element={<SongsView />} />
                 <Route path="/together" element={<TogetherView />} />
+                <Route path="/rewind" element={<RewindView />} />
                 <Route path="/artists" element={<ArtistsView />} />
                 <Route path="/artists/:id" element={<ArtistView />} />
                 <Route path="/albums" element={<AlbumsView />} />

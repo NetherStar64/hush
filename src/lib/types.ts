@@ -47,6 +47,91 @@ export interface Song {
   queueId?: string;
 }
 
+export interface ListeningEvent {
+  songId: string;
+  title: string;
+  artist: string;
+  album: string;
+  albumId: string;
+  artistId: string;
+  coverArt: string;
+  genre: string;
+  playedMs: number;
+  at: number;
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  weekday: number;
+}
+
+export interface RewindTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  albumId: string;
+  artistId: string;
+  coverArt: string;
+  genre: string;
+  plays: number;
+  ms: number;
+}
+
+export interface RewindArtist {
+  name: string;
+  id: string;
+  coverArt: string;
+  plays: number;
+  ms: number;
+}
+
+export interface RewindAlbum {
+  id: string;
+  name: string;
+  artist: string;
+  coverArt: string;
+  plays: number;
+  ms: number;
+}
+
+export interface RewindGenre {
+  name: string;
+  plays: number;
+  ms: number;
+}
+
+export interface RewindDay {
+  date: string;
+  ms: number;
+  plays: number;
+}
+
+export interface RewindStats {
+  year: number;
+  availableYears: number[];
+  totalMs: number;
+  totalPlays: number;
+  uniqueTracks: number;
+  uniqueArtists: number;
+  uniqueAlbums: number;
+  newArtists: number;
+  hasPriorHistory: boolean;
+  topTracks: RewindTrack[];
+  topArtists: RewindArtist[];
+  topAlbums: RewindAlbum[];
+  topGenres: RewindGenre[];
+  genreTotalMs: number;
+  months: number[];
+  hours: number[];
+  weekdays: number[];
+  busiestDay: RewindDay | null;
+  longestStreak: number;
+  daysListened: number;
+  firstPlayAt: number | null;
+  lastPlayAt: number | null;
+}
+
 export interface Album {
   id: string;
   name: string;

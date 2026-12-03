@@ -13,6 +13,7 @@ import {
   Search,
   Settings,
   Shuffle,
+  Sparkles,
   SkipBack,
   SkipForward,
   Users,
@@ -262,6 +263,14 @@ export function CommandPalette() {
         title: "Home",
         icon: <Home size={15} />,
         run: go("/"),
+      },
+      {
+        id: "nav:rewind",
+        section: "Navigate",
+        title: "Rewind",
+        keywords: "wrapped replay year stats top artists tracks",
+        icon: <Sparkles size={15} />,
+        run: go("/rewind"),
       },
       {
         id: "nav:songs",

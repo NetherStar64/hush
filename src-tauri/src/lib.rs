@@ -11,6 +11,7 @@ pub mod mpris;
 pub mod offline;
 pub mod playback;
 pub mod player;
+pub mod rewind;
 pub mod secrets;
 pub mod server;
 pub mod session;
@@ -41,6 +42,7 @@ pub struct AppState {
     pub session: SessionHandle,
     pub session_store: Arc<SessionStore>,
     pub offline: offline::OfflineStore,
+    pub rewind: Arc<rewind::RewindStore>,
     pub lyrics: Arc<lyrics::LyricsStore>,
     pub lrclib: lrclib::Lrclib,
     pub lyricsplus: lyricsplus::LyricsPlus,
@@ -173,6 +175,7 @@ pub fn run() {
             let app_data_dir = app.path().app_data_dir()?;
             let lyrics = Arc::new(lyrics::LyricsStore::load(app_data_dir.clone()));
             let offline = offline::OfflineStore::new(app_data_dir.join("offline"));
+            let rewind = Arc::new(rewind::RewindStore::load(app_data_dir.clone()));
             let lrclib = lrclib::Lrclib::new(http.clone());
             let lyricsplus = lyricsplus::LyricsPlus::new(http.clone());
             let artist_images = ArtistImageStore::new(
@@ -221,6 +224,7 @@ pub fn run() {
                 session,
                 session_store,
                 offline,
+                rewind,
                 lyrics,
                 lrclib,
                 lyricsplus,
@@ -288,6 +292,9 @@ pub fn run() {
             commands::ensure_waveform,
             commands::get_editor_waveform,
             commands::scrobble,
+            commands::record_listen,
+            commands::get_rewind,
+            commands::clear_listening_history,
             commands::set_star,
             commands::player_load,
             commands::player_play,
