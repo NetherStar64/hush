@@ -18,6 +18,41 @@ export interface ArtistImageCacheInfo {
   count: number;
 }
 
+export interface ReplayGainTags {
+  trackGain?: number;
+  albumGain?: number;
+  trackPeak?: number;
+  albumPeak?: number;
+  baseGain?: number;
+  fallbackGain?: number;
+}
+
+export interface ContributorArtist {
+  id?: string;
+  name: string;
+}
+
+export interface Contributor {
+  role: string;
+  subRole?: string;
+  artist: ContributorArtist;
+}
+
+export interface RecordLabel {
+  name: string;
+}
+
+export interface ItemDate {
+  year?: number;
+  month?: number;
+  day?: number;
+}
+
+export interface DiscTitle {
+  disc: number;
+  title: string;
+}
+
 export interface Song {
   id: string;
   title: string;
@@ -43,6 +78,15 @@ export interface Song {
   playCount?: number;
   /** OpenSubsonic/Navidrome explicit content status: "explicit" | "clean" | "". */
   explicitStatus?: string;
+  replayGain?: ReplayGainTags;
+  contributors?: Contributor[];
+  displayComposer?: string;
+  bpm?: number;
+  comment?: string;
+  musicBrainzId?: string;
+  isrc?: string[];
+  path?: string;
+  mediaType?: string;
   /** Stable identity for one occurrence in the play queue. */
   queueId?: string;
 }
@@ -60,6 +104,16 @@ export interface Album {
   created?: string;
   starred?: string;
   explicitStatus?: string;
+  version?: string;
+  releaseTypes?: string[];
+  recordLabels?: RecordLabel[];
+  catalogNumber?: string;
+  musicBrainzId?: string;
+  releaseDate?: ItemDate;
+  originalReleaseDate?: ItemDate;
+  isCompilation?: boolean;
+  discTitles?: DiscTitle[];
+  moods?: string[];
 }
 
 export interface Genre {

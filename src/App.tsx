@@ -10,6 +10,7 @@ import { TitleBar } from "./components/TitleBar";
 import { Artwork } from "./components/ui/Artwork";
 import { CommandPalette } from "./components/ui/CommandPalette";
 import { JamReactionsOverlay } from "./components/ui/JamReactions";
+import { MetadataInspector } from "./components/ui/MetadataInspector";
 import { SongContextMenu } from "./components/ui/SongContextMenu";
 import { Loading } from "./components/ui/States";
 import { ToastHost } from "./components/ui/ToastHost";
@@ -475,6 +476,7 @@ function AppShell() {
       <NowPlaying />
       <QueuePanel />
       <SongContextMenu />
+      <MetadataInspector />
       <CommandPalette />
       <JamReactionsOverlay />
       <ToastHost />
