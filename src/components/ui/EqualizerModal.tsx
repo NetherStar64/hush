@@ -146,18 +146,34 @@ export function EqualizerModal() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const lastLivePushRef = useRef(0);
+  const livePushTimerRef = useRef<number | null>(null);
 
   const currentDeviceId = settings?.audioDevice ?? "";
 
+  // Only sync draft & query audio devices when the modal opens — never re-run
+  // `listAudioDevices()` on `settings.eq` edits, because GStreamer's WASAPI2
+  // device monitor can stutter/invalidate active Windows playback.
   useEffect(() => {
     if (!open) return;
-    setDraft(settings?.eq ? structuredClone(settings.eq) : defaultEqConfig());
+    const latestEq = useSettings.getState().settings?.eq;
+    setDraft(latestEq ? structuredClone(latestEq) : defaultEqConfig());
     setImportOpen(false);
-    void api
-      .listAudioDevices()
-      .then(setDevices)
-      .catch(() => {});
-  }, [open, settings?.eq]);
+    if (useSettings.getState().settings?.audioDevice) {
+      void api
+        .listAudioDevices()
+        .then(setDevices)
+        .catch(() => {});
+    }
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (livePushTimerRef.current != null) {
+        window.clearTimeout(livePushTimerRef.current);
+      }
+    };
+  }, []);
 
   // Live silky-smooth 32-band monochrome FFT spectrum behind the EQ curve.
   useEffect(() => {
@@ -290,9 +306,30 @@ export function EqualizerModal() {
     (next: EqConfig, persist: boolean) => {
       setDraft(next);
       draftRef.current = next;
-      void api.playerSetEq(next).catch(() => {});
       if (persist) {
+        if (livePushTimerRef.current != null) {
+          window.clearTimeout(livePushTimerRef.current);
+          livePushTimerRef.current = null;
+        }
+        lastLivePushRef.current = performance.now();
+        void api.playerSetEq(next).catch(() => {});
         void patchSettings({ eq: next }).catch(() => {});
+        return;
+      }
+
+      // Throttle live drag IPC pushes to ~30 Hz so GStreamer's IIR equalizer
+      // isn't locked on every 120 Hz mousemove event.
+      const now = performance.now();
+      const elapsed = now - lastLivePushRef.current;
+      if (elapsed >= 33) {
+        lastLivePushRef.current = now;
+        void api.playerSetEq(next).catch(() => {});
+      } else if (livePushTimerRef.current == null) {
+        livePushTimerRef.current = window.setTimeout(() => {
+          livePushTimerRef.current = null;
+          lastLivePushRef.current = performance.now();
+          void api.playerSetEq(draftRef.current).catch(() => {});
+        }, 33 - elapsed);
       }
     },
     [patchSettings],
@@ -391,7 +428,7 @@ export function EqualizerModal() {
   const onSvgPointerUp = () => {
     if (draggingBand == null) return;
     setDraggingBand(null);
-    void patchSettings({ eq: draftRef.current }).catch(() => {});
+    commit(draftRef.current, true);
   };
 
   const onSvgDoubleClick = (event: ReactMouseEvent<SVGSVGElement>) => {

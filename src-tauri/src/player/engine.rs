@@ -8,7 +8,7 @@ use gstreamer::prelude::*;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::config::{EqConfig, ReplayGainMode, TransitionMode};
+use crate::config::{EqConfig, EqFilterType, ReplayGainMode, TransitionMode};
 use crate::discord::{DiscordHandle, PresenceData};
 use crate::mpris::MprisHandle;
 use crate::player::waveform::WaveformHandle;
@@ -179,6 +179,7 @@ struct Engine {
     rg_el: Option<gst::Element>,
     eq_preamp_el: Option<gst::Element>,
     eq_el: Option<gst::Element>,
+    eq_applied: Option<AppliedEqState>,
     uri: Option<String>,
 
     rg_mode: ReplayGainMode,
@@ -266,6 +267,7 @@ pub fn run(
         rg_el: None,
         eq_preamp_el: None,
         eq_el: None,
+        eq_applied: None,
         uri: None,
         rg_mode: replaygain,
         preamp,
@@ -592,6 +594,7 @@ impl Engine {
         let mut eq_conv_el = None;
         let mut eq_preamp_el = None;
         let mut eq_el = None;
+        let mut eq_applied = None;
         match (
             gst::ElementFactory::make("audioconvert").build(),
             gst::ElementFactory::make("volume")
@@ -602,7 +605,13 @@ impl Engine {
                 .build(),
         ) {
             (Ok(conv), Ok(preamp), Ok(eq)) => {
-                apply_eq_config(&preamp, &eq, &self.eq_config, self.audio_device.as_deref());
+                eq_applied = Some(apply_eq_config(
+                    &preamp,
+                    &eq,
+                    &self.eq_config,
+                    self.audio_device.as_deref(),
+                    None,
+                ));
                 if chain.add(&conv).is_ok() && chain.add(&preamp).is_ok() && chain.add(&eq).is_ok()
                 {
                     eq_conv_el = Some(conv);
@@ -819,6 +828,7 @@ impl Engine {
         self.rg_el = rg_el;
         self.eq_preamp_el = eq_preamp_el;
         self.eq_el = eq_el;
+        self.eq_applied = eq_applied;
         Ok(())
     }
 
@@ -1124,7 +1134,14 @@ impl Engine {
         }
         self.eq_config = config;
         if let (Some(preamp), Some(eq)) = (self.eq_preamp_el.clone(), self.eq_el.clone()) {
-            apply_eq_config(&preamp, &eq, &self.eq_config, self.audio_device.as_deref());
+            let next_applied = apply_eq_config(
+                &preamp,
+                &eq,
+                &self.eq_config,
+                self.audio_device.as_deref(),
+                self.eq_applied.as_ref(),
+            );
+            self.eq_applied = Some(next_applied);
         }
     }
 
@@ -1775,6 +1792,7 @@ impl Engine {
         self.rg_el = None;
         self.eq_preamp_el = None;
         self.eq_el = None;
+        self.eq_applied = None;
         self.last_gain = None;
         self.last_levels = None;
         self.settle_until = None;
@@ -2094,6 +2112,31 @@ fn read_spectrum(
 
 const EQ_MAX_BANDS: usize = 24;
 
+#[derive(Clone, Copy, PartialEq)]
+struct AppliedEqBand {
+    freq: f64,
+    bandwidth: f64,
+    gain: f64,
+    filter_type: EqFilterType,
+}
+
+impl Default for AppliedEqBand {
+    fn default() -> Self {
+        Self {
+            freq: 1000.0,
+            bandwidth: 700.0,
+            gain: 0.0,
+            filter_type: EqFilterType::Peak,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AppliedEqState {
+    preamp_gain: f64,
+    bands: [AppliedEqBand; EQ_MAX_BANDS],
+}
+
 fn eq_preamp_to_gain(db: f64) -> f64 {
     let clamped = if db.is_finite() {
         db.clamp(-24.0, 12.0)
@@ -2108,11 +2151,8 @@ fn apply_eq_config(
     eq: &gst::Element,
     config: &EqConfig,
     audio_device: Option<&str>,
-) {
-    let Some(proxy) = eq.dynamic_cast_ref::<gst::ChildProxy>() else {
-        return;
-    };
-
+    previous: Option<&AppliedEqState>,
+) -> AppliedEqState {
     let active_profile = if config.enabled {
         config.resolve_profile(audio_device)
     } else {
@@ -2122,14 +2162,16 @@ fn apply_eq_config(
     let preamp_gain = active_profile
         .map(|profile| eq_preamp_to_gain(profile.preamp))
         .unwrap_or(1.0);
-    preamp_el.set_property("volume", preamp_gain);
+    if previous.is_none_or(|prev| (prev.preamp_gain - preamp_gain).abs() > 1e-6) {
+        preamp_el.set_property("volume", preamp_gain);
+    }
 
+    let mut next_bands = [AppliedEqBand::default(); EQ_MAX_BANDS];
     let active_bands = active_profile.map(|p| p.bands.as_slice()).unwrap_or(&[]);
-    for idx in 0..EQ_MAX_BANDS {
-        let Some(child) = proxy.child_by_index(idx as u32) else {
-            continue;
-        };
-        if let Some(band) = active_bands.get(idx) {
+
+    let proxy = eq.dynamic_cast_ref::<gst::ChildProxy>();
+    for (idx, next_slot) in next_bands.iter_mut().enumerate() {
+        let target = if let Some(band) = active_bands.get(idx) {
             let freq = if band.freq.is_finite() {
                 band.freq.clamp(20.0, 20_000.0)
             } else {
@@ -2146,14 +2188,50 @@ fn apply_eq_config(
                 0.0
             };
             let bandwidth = (freq / q).clamp(1.0, 20_000.0);
-            child.set_property("freq", freq);
-            child.set_property("bandwidth", bandwidth);
-            child.set_property("gain", gain);
-            child.set_property_from_str("type", band.filter_type.gst_nick());
+            AppliedEqBand {
+                freq,
+                bandwidth,
+                gain,
+                filter_type: band.filter_type,
+            }
+        } else if let Some(prev) = previous {
+            AppliedEqBand {
+                gain: 0.0,
+                ..prev.bands[idx]
+            }
         } else {
-            // Unused or bypassed slot: flat 0 dB pass-through.
-            child.set_property("gain", 0.0f64);
+            AppliedEqBand::default()
+        };
+
+        *next_slot = target;
+
+        let Some(proxy) = proxy else {
+            continue;
+        };
+        let prev_band = previous.map(|p| p.bands[idx]);
+        if prev_band == Some(target) {
+            continue;
         }
+        let Some(child) = proxy.child_by_index(idx as u32) else {
+            continue;
+        };
+        if prev_band.is_none_or(|p| (p.freq - target.freq).abs() > 1e-3) {
+            child.set_property("freq", target.freq);
+        }
+        if prev_band.is_none_or(|p| (p.bandwidth - target.bandwidth).abs() > 1e-3) {
+            child.set_property("bandwidth", target.bandwidth);
+        }
+        if prev_band.is_none_or(|p| (p.gain - target.gain).abs() > 1e-3) {
+            child.set_property("gain", target.gain);
+        }
+        if prev_band.is_none_or(|p| p.filter_type != target.filter_type) {
+            child.set_property_from_str("type", target.filter_type.gst_nick());
+        }
+    }
+
+    AppliedEqState {
+        preamp_gain,
+        bands: next_bands,
     }
 }
 
