@@ -916,8 +916,7 @@ mod tests {
                 enabled: true,
             }],
         });
-        eq.device_profiles
-            .insert("usb-dac".into(), "hd600".into());
+        eq.device_profiles.insert("usb-dac".into(), "hd600".into());
 
         assert_eq!(
             eq.resolve_profile(Some("usb-dac")).map(|p| p.id.as_str()),
