@@ -1122,12 +1122,18 @@ fn whisper_align_words_core(
         if cancel.load(Ordering::Relaxed) {
             return Err(HushError::Other("Alignment cancelled.".into()));
         }
-        let detail = format!(
-            "Stage 1/3 · Encoding audio chunk {}/{}",
-            c_idx + 1,
-            num_chunks
-        );
-        on_progress((c_idx * 40) / num_chunks.max(1), 100, &detail);
+        let is_last_chunk = c_idx + 1 == num_chunks;
+        let detail = if nw_refine {
+            format!(
+                "Stage 1/3 · Encoding audio chunk {}/{}",
+                c_idx + 1,
+                num_chunks
+            )
+        } else {
+            format!("Aligning audio chunk {}/{}", c_idx + 1, num_chunks)
+        };
+        let pct_scale = if nw_refine { 40 } else { 95 };
+        on_progress((c_idx * pct_scale) / num_chunks.max(1), 100, &detail);
         let end_sample = (start_sample + CHUNK_SAMPLES).min(pcm_16k.len());
         let slice = &pcm_16k[start_sample..end_sample];
         let valid_frames =
@@ -1139,6 +1145,7 @@ fn whisper_align_words_core(
         if preview_line_cursor < lines.len() {
             let chunk_origin_ms =
                 ((start_sample as f64) / (SAMPLE_RATE as f64) * 1000.0).round() as u64;
+            let max_preview_tokens = if is_last_chunk { 380 } else { 140 };
             type PreviewWordSpan = (String, usize, usize);
             let mut p_toks: Vec<i64> = Vec::new();
             let mut p_spans: Vec<(usize, Vec<PreviewWordSpan>)> = Vec::new();
@@ -1163,7 +1170,7 @@ fn whisper_align_words_core(
                     let te = base_t + l_toks.len();
                     w_spans.push((word.clone(), ts, te));
                 }
-                if !p_toks.is_empty() && p_toks.len() + l_toks.len() > 65 {
+                if !p_toks.is_empty() && p_toks.len() + l_toks.len() > max_preview_tokens {
                     break;
                 }
                 p_toks.extend_from_slice(&l_toks);
@@ -1181,9 +1188,20 @@ fn whisper_align_words_core(
                     valid_frames,
                 ) {
                     let dtw = dtw_align_matrix(&w);
-                    let cutoff = ((valid_frames as f64) * 0.80).round() as usize;
-                    let mut any_preview = false;
-                    for (line_idx, word_spans) in &p_spans {
+                    let cutoff = if is_last_chunk {
+                        valid_frames
+                    } else {
+                        ((valid_frames as f64) * 0.80).round() as usize
+                    };
+
+                    // Evaluate the whole chunk window before deciding whether this
+                    // chunk is an instrumental break, so a single quiet/low-confidence
+                    // leading line can never wedge `preview_line_cursor` for the rest
+                    // of the song.
+                    let mut chunk_best_p = 0.0f32;
+                    let mut chunk_sum_p = 0.0f32;
+                    let mut chunk_cnt = 0usize;
+                    for (_, word_spans) in &p_spans {
                         let ts0 = word_spans
                             .iter()
                             .filter(|(_, ts, te)| ts < te)
@@ -1197,50 +1215,80 @@ fn whisper_align_words_core(
                         let (Some(ts0), Some(te0)) = (ts0, te0) else {
                             continue;
                         };
-                        if dtw[te0 - 1].1 >= cutoff && any_preview {
+                        if !is_last_chunk && dtw[te0 - 1].1 >= cutoff && chunk_cnt > 0 {
                             break;
                         }
                         let mean_p =
                             (ts0..te0).map(|k| p[k]).sum::<f32>() / ((te0 - ts0).max(1) as f32);
-                        if !any_preview && mean_p < 0.20 {
-                            break;
+                        if mean_p > chunk_best_p {
+                            chunk_best_p = mean_p;
                         }
-                        let (aligned_words, lf0, lf1) = build_aligned_words_for_line(
-                            word_spans,
-                            &w,
-                            &p,
-                            &dtw,
-                            chunk_origin_ms,
-                            dtw[ts0].0,
-                            dtw[te0 - 1].1,
-                        );
-                        let s_ms = aligned_words
-                            .first()
-                            .map(|x| x.start_ms)
-                            .unwrap_or(chunk_origin_ms + ((lf0 as f64) * FRAME_MS).round() as u64);
-                        let e_ms = aligned_words.last().map(|x| x.end_ms).unwrap_or(
-                            chunk_origin_ms + (((lf1 + 1) as f64) * FRAME_MS).round() as u64,
-                        );
-                        let (win_start_ms, win_end_ms, act) = extract_line_attention_curve(
-                            &w,
-                            ts0,
-                            te0,
-                            lf0,
-                            lf1,
-                            valid_frames,
-                            chunk_origin_ms,
-                        );
-                        preview_results[*line_idx] = Some(WhisperAlignedLine {
-                            start_ms: s_ms,
-                            end_ms: e_ms.max(s_ms + 150),
-                            window_start_ms: win_start_ms,
-                            window_end_ms: win_end_ms.max(win_start_ms + 150),
-                            words: aligned_words,
-                            vocal_activity: act,
-                        });
-                        preview_chunk_counts[c_idx] += 1;
-                        preview_line_cursor = line_idx + 1;
-                        any_preview = true;
+                        chunk_sum_p += mean_p;
+                        chunk_cnt += 1;
+                    }
+                    let chunk_mean_p = if chunk_cnt > 0 {
+                        chunk_sum_p / (chunk_cnt as f32)
+                    } else {
+                        0.0
+                    };
+                    let chunk_has_vocals =
+                        is_last_chunk || chunk_best_p >= 0.22 || chunk_mean_p >= 0.15;
+
+                    let mut any_preview = false;
+                    if chunk_has_vocals {
+                        for (line_idx, word_spans) in &p_spans {
+                            let ts0 = word_spans
+                                .iter()
+                                .filter(|(_, ts, te)| ts < te)
+                                .map(|(_, ts, _)| *ts)
+                                .min();
+                            let te0 = word_spans
+                                .iter()
+                                .filter(|(_, ts, te)| ts < te)
+                                .map(|(_, _, te)| *te)
+                                .max();
+                            let (Some(ts0), Some(te0)) = (ts0, te0) else {
+                                continue;
+                            };
+                            if !is_last_chunk && dtw[te0 - 1].1 >= cutoff && any_preview {
+                                break;
+                            }
+                            let (aligned_words, lf0, lf1) = build_aligned_words_for_line(
+                                word_spans,
+                                &w,
+                                &p,
+                                &dtw,
+                                chunk_origin_ms,
+                                dtw[ts0].0,
+                                dtw[te0 - 1].1,
+                            );
+                            let s_ms = aligned_words.first().map(|x| x.start_ms).unwrap_or(
+                                chunk_origin_ms + ((lf0 as f64) * FRAME_MS).round() as u64,
+                            );
+                            let e_ms = aligned_words.last().map(|x| x.end_ms).unwrap_or(
+                                chunk_origin_ms + (((lf1 + 1) as f64) * FRAME_MS).round() as u64,
+                            );
+                            let (win_start_ms, win_end_ms, act) = extract_line_attention_curve(
+                                &w,
+                                ts0,
+                                te0,
+                                lf0,
+                                lf1,
+                                valid_frames,
+                                chunk_origin_ms,
+                            );
+                            preview_results[*line_idx] = Some(WhisperAlignedLine {
+                                start_ms: s_ms,
+                                end_ms: e_ms.max(s_ms + 150),
+                                window_start_ms: win_start_ms,
+                                window_end_ms: win_end_ms.max(win_start_ms + 150),
+                                words: aligned_words,
+                                vocal_activity: act,
+                            });
+                            preview_chunk_counts[c_idx] += 1;
+                            preview_line_cursor = line_idx + 1;
+                            any_preview = true;
+                        }
                     }
                     if any_preview {
                         let partial = build_partial_lyric_lines(
@@ -1255,12 +1303,14 @@ fn whisper_align_words_core(
             }
         }
 
-        encoded_chunks.push(EncodedChunk {
-            start_sample,
-            valid_frames,
-            shape,
-            hidden,
-        });
+        if nw_refine {
+            encoded_chunks.push(EncodedChunk {
+                start_sample,
+                valid_frames,
+                shape,
+                hidden,
+            });
+        }
     }
     let encode_ms = t_encode_start.elapsed().as_millis() as u64;
 
