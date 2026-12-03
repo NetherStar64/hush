@@ -189,6 +189,8 @@ export function LyricsEditorView() {
 
   const currentTrack = usePlayer((state) => state.track);
   const lyricsProvider = useLyricsProvider((state) => state.provider);
+  const mlLyricsEnabled = useLyricsProvider((state) => state.mlLyricsEnabled);
+  const mlDebugTools = useLyricsProvider((state) => state.mlDebugTools);
   const alignModelId = useLyricsProvider((state) => state.alignModelId);
   const alignNwRefine = useLyricsProvider((state) => state.alignNwRefine);
   const setResolvedLyrics = useLyricsProvider((state) => state.setResolved);
@@ -999,16 +1001,18 @@ export function LyricsEditorView() {
             ? `${wordLines.length} lines · saves as .ttml`
             : `${lines.length} lines · saves as .lrc`}
         </span>
-        <button
-          type="button"
-          className={styles.toolButton}
-          onClick={() => setSyllableDebugOpen(true)}
-          disabled={!timedLines.length && !wordLines.length}
-          title="Align syllables/words with Whisper Cross-Attention DTW and inspect alignment diagnostics"
-        >
-          <Sparkles size={12} />
-          ML Syllable Sync &amp; Debug
-        </button>
+        {mlLyricsEnabled && mlDebugTools ? (
+          <button
+            type="button"
+            className={styles.toolButton}
+            onClick={() => setSyllableDebugOpen(true)}
+            disabled={!timedLines.length && !wordLines.length}
+            title="Align syllables/words with Whisper Cross-Attention DTW and inspect alignment diagnostics"
+          >
+            <Sparkles size={12} />
+            ML Syllable Sync &amp; Debug
+          </button>
+        ) : null}
       </div>
 
       {editorMode === "lines" ? (
@@ -1059,16 +1063,18 @@ export function LyricsEditorView() {
           </button>
         </div>
         <div className={styles.toolGroup}>
-          <button
-            type="button"
-            className={styles.toolButton}
-            onClick={() => void handleAutoAlignLines()}
-            disabled={Boolean(alignStatus) || !lines.length}
-            title="Auto-sync all lines to the audio using local Whisper ONNX model"
-          >
-            <Sparkles size={12} />
-            {alignStatus ?? "Auto-sync lines (ML)"}
-          </button>
+          {mlLyricsEnabled ? (
+            <button
+              type="button"
+              className={styles.toolButton}
+              onClick={() => void handleAutoAlignLines()}
+              disabled={Boolean(alignStatus) || !lines.length}
+              title="Auto-sync all lines to the audio using local Whisper ONNX model"
+            >
+              <Sparkles size={12} />
+              {alignStatus ?? "Auto-sync lines (ML)"}
+            </button>
+          ) : null}
           <button
             type="button"
             className={styles.toolButton}
@@ -1292,8 +1298,9 @@ export function LyricsEditorView() {
         </>
       )}
 
-      <SyllableAlignDebugModal
-        open={syllableDebugOpen}
+      {mlLyricsEnabled && mlDebugTools ? (
+        <SyllableAlignDebugModal
+          open={syllableDebugOpen}
         trackId={trackId}
         lines={
           editorMode === "words" && wordLines.length > 0
@@ -1356,7 +1363,8 @@ export function LyricsEditorView() {
               : `Applied ML line timings to ${alignedLines.length} lines.`,
           );
         }}
-      />
+        />
+      ) : null}
       <ConfirmDialog
         open={deleteOpen}
         title="Delete local lyrics?"

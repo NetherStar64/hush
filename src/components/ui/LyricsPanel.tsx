@@ -93,9 +93,10 @@ interface LyricsPanelProps {
 }
 
 function AlignStatusBanner({ trackId }: { trackId: string }) {
+  const mlLyricsEnabled = useLyricsProvider((state) => state.mlLyricsEnabled);
   const aligningTrackId = useLyricsProvider((state) => state.aligningTrackId);
   const alignStatusText = useLyricsProvider((state) => state.alignStatusText);
-  if (aligningTrackId !== trackId || !alignStatusText) return null;
+  if (!mlLyricsEnabled || aligningTrackId !== trackId || !alignStatusText) return null;
   return <div className={styles.lyricsCredits}>{alignStatusText}</div>;
 }
 
@@ -110,6 +111,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   const seek = usePlayer((state) => state.seek);
   const provider = useLyricsProvider((state) => state.provider);
   const setResolved = useLyricsProvider((state) => state.setResolved);
+  const mlLyricsEnabled = useLyricsProvider((state) => state.mlLyricsEnabled);
   const autoAlignUnsynced = useLyricsProvider((state) => state.autoAlignUnsynced);
   const alignModelId = useLyricsProvider((state) => state.alignModelId);
   const alignNwRefine = useLyricsProvider((state) => state.alignNwRefine);
@@ -225,7 +227,9 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
 
   const sourceLyrics = useMemo(() => {
     if (!lyrics) return null;
-    if (!stripLyricsTiming || !lyrics.synced?.length) return lyrics;
+    if (!mlLyricsEnabled || !stripLyricsTiming || !lyrics.synced?.length) {
+      return lyrics;
+    }
     const plain =
       lyrics.plain?.trim() ||
       lyrics.synced
@@ -233,15 +237,20 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
         .filter(Boolean)
         .join("\n");
     return { ...lyrics, synced: null, plain };
-  }, [lyrics, stripLyricsTiming]);
+  }, [lyrics, mlLyricsEnabled, stripLyricsTiming]);
 
   const effectiveLyrics = useMemo(() => {
     if (!sourceLyrics) return null;
-    if (autoAlignUnsynced && !sourceLyrics.synced?.length && mlAlignedLines?.length) {
+    if (
+      mlLyricsEnabled &&
+      autoAlignUnsynced &&
+      !sourceLyrics.synced?.length &&
+      mlAlignedLines?.length
+    ) {
       return { ...sourceLyrics, synced: mlAlignedLines, mlSynced: true };
     }
     return sourceLyrics;
-  }, [sourceLyrics, autoAlignUnsynced, mlAlignedLines]);
+  }, [sourceLyrics, mlLyricsEnabled, autoAlignUnsynced, mlAlignedLines]);
 
   const lines = useMemo(
     () => normalizeLines(effectiveLyrics, duration),
@@ -262,7 +271,13 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   // Live ML auto-sync when enabled and only plain unsynced lyrics are available
   useEffect(() => {
     setMlAlignedLines(null);
-    if (!autoAlignUnsynced || loading || !sourceLyrics?.plain || sourceLyrics.synced?.length) {
+    if (
+      !mlLyricsEnabled ||
+      !autoAlignUnsynced ||
+      loading ||
+      !sourceLyrics?.plain ||
+      sourceLyrics.synced?.length
+    ) {
       return;
     }
     const plainLines = sourceLyrics.plain
@@ -381,6 +396,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
       setAligning(null, null, null);
     };
   }, [
+    mlLyricsEnabled,
     autoAlignUnsynced,
     alignModelId,
     alignNwRefine,

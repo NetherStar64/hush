@@ -9,6 +9,8 @@ import type {
 } from "../lib/types";
 
 const PROVIDER_KEY = "hush.lyrics.provider";
+const ML_BETA_ENABLED_KEY = "hush.lyrics.mlBetaEnabled";
+const ML_DEBUG_TOOLS_KEY = "hush.lyrics.mlDebugTools";
 const AUTO_ALIGN_KEY = "hush.lyrics.autoAlign";
 const ALIGN_MODEL_KEY = "hush.lyrics.alignModel";
 
@@ -88,6 +90,22 @@ function initialProvider(): LyricsProvider {
   }
 }
 
+function initialMlBetaEnabled(): boolean {
+  try {
+    return localStorage.getItem(ML_BETA_ENABLED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function initialMlDebugTools(): boolean {
+  try {
+    return localStorage.getItem(ML_DEBUG_TOOLS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 function initialAutoAlign(): boolean {
   try {
     return localStorage.getItem(AUTO_ALIGN_KEY) === "1";
@@ -147,6 +165,8 @@ function initialStripTiming(): boolean {
 interface LyricsProviderStore {
   provider: LyricsProvider;
   resolved: ResolvedLyricsInfo | null;
+  mlLyricsEnabled: boolean;
+  mlDebugTools: boolean;
   autoAlignUnsynced: boolean;
   alignModelId: AlignModelId;
   alignNwRefine: boolean;
@@ -157,6 +177,8 @@ interface LyricsProviderStore {
   alignProgressPct: number | null;
   setProvider: (provider: LyricsProvider) => void;
   setResolved: (info: ResolvedLyricsInfo | null) => void;
+  setMlLyricsEnabled: (enabled: boolean) => void;
+  setMlDebugTools: (enabled: boolean) => void;
   setAutoAlignUnsynced: (enabled: boolean) => void;
   setAlignModelId: (modelId: AlignModelId) => void;
   setAlignNwRefine: (enabled: boolean) => void;
@@ -173,6 +195,8 @@ interface LyricsProviderStore {
 export const useLyricsProvider = create<LyricsProviderStore>((set, get) => ({
   provider: initialProvider(),
   resolved: null,
+  mlLyricsEnabled: initialMlBetaEnabled(),
+  mlDebugTools: initialMlDebugTools(),
   autoAlignUnsynced: initialAutoAlign(),
   alignModelId: initialAlignModel(),
   alignNwRefine: initialAlignNwRefine(),
@@ -192,6 +216,24 @@ export const useLyricsProvider = create<LyricsProviderStore>((set, get) => ({
   },
 
   setResolved: (info) => set({ resolved: info }),
+
+  setMlLyricsEnabled: (mlLyricsEnabled) => {
+    try {
+      localStorage.setItem(ML_BETA_ENABLED_KEY, mlLyricsEnabled ? "1" : "0");
+    } catch {
+      // Storage can be unavailable in private/locked-down contexts.
+    }
+    set({ mlLyricsEnabled });
+  },
+
+  setMlDebugTools: (mlDebugTools) => {
+    try {
+      localStorage.setItem(ML_DEBUG_TOOLS_KEY, mlDebugTools ? "1" : "0");
+    } catch {
+      // Storage can be unavailable in private/locked-down contexts.
+    }
+    set({ mlDebugTools });
+  },
 
   setAutoAlignUnsynced: (enabled) => {
     try {

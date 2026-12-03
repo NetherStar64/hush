@@ -33,6 +33,7 @@ export function LyricsSourceMenu({
   const provider = useLyricsProvider((s) => s.provider);
   const setProvider = useLyricsProvider((s) => s.setProvider);
   const resolved = useLyricsProvider((s) => s.resolved);
+  const mlLyricsEnabled = useLyricsProvider((s) => s.mlLyricsEnabled);
   const autoAlignUnsynced = useLyricsProvider((s) => s.autoAlignUnsynced);
   const setAutoAlignUnsynced = useLyricsProvider((s) => s.setAutoAlignUnsynced);
   const alignModelId = useLyricsProvider((s) => s.alignModelId);
@@ -44,7 +45,9 @@ export function LyricsSourceMenu({
   const aligningTrackId = useLyricsProvider((s) => s.aligningTrackId);
   const alignStatusText = useLyricsProvider((s) => s.alignStatusText);
   const alignProgressPct = useLyricsProvider((s) => s.alignProgressPct);
-  const isAligningThisTrack = Boolean(trackId && aligningTrackId === trackId);
+  const isAligningThisTrack = Boolean(
+    mlLyricsEnabled && trackId && aligningTrackId === trackId,
+  );
 
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -135,7 +138,7 @@ export function LyricsSourceMenu({
               <span className={styles.sourceSpinner} />
             )}
           </span>
-        ) : activeInfo?.mlSynced ? (
+        ) : mlLyricsEnabled && activeInfo?.mlSynced ? (
           <span
             className={styles.sourceMlBadge}
             title="Synced locally using ML forced alignment"
@@ -225,8 +228,9 @@ export function LyricsSourceMenu({
             })}
           </div>
 
-          <div className={styles.sourceSection}>
-            <div className={styles.sourceSectionLabel}>Auto-Sync (ML)</div>
+          {mlLyricsEnabled ? (
+            <div className={styles.sourceSection}>
+              <div className={styles.sourceSectionLabel}>Auto-Sync (ML)</div>
             <button
               type="button"
               role="menuitemcheckbox"
@@ -346,7 +350,8 @@ export function LyricsSourceMenu({
                 </div>
               </>
             ) : null}
-          </div>
+            </div>
+          ) : null}
 
           {extraSections ? (
             <div className={styles.sourceSection}>{extraSections}</div>
