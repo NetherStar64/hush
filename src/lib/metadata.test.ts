@@ -28,6 +28,19 @@ describe("metadata formatting helpers", () => {
     expect(groups[2].entries).toEqual([{ name: "Pink Floyd", artistId: "p1" }]);
   });
 
+  it("splits and deduplicates combined multi-person credit strings", () => {
+    const groups = groupCredits([
+      { role: "composer", artist: { id: "c1", name: "Alice & Bob" } },
+      { role: "composer", artist: { id: "c2", name: "Alice, Charlie & Bob" } },
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].entries.map((e) => e.name)).toEqual([
+      "Alice",
+      "Bob",
+      "Charlie",
+    ]);
+  });
+
   it("formats channels, ReplayGain values, peaks, dates, and sizes", () => {
     expect(formatChannels(2)).toBe("2 ch (Stereo)");
     expect(formatChannels(1)).toBe("1 ch (Mono)");

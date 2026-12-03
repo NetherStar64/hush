@@ -91,9 +91,22 @@ export function groupCredits(
   };
 
   for (const c of contributors ?? []) {
-    if (!c.artist?.name?.trim()) continue;
+    const rawName = c.artist?.name?.trim();
+    if (!rawName) continue;
     const { label, priority } = formatRoleLabel(c.role, c.subRole);
-    add(label, priority, c.artist.name, c.artist.id);
+    // Navidrome often stores combined multi-person credits (e.g. "A, B & C")
+    // as a single contributor string. Split those into clean deduplicated names.
+    const parts = rawName
+      .split(/\s*(?:,|;|\s+&\s+)\s*/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (parts.length > 1) {
+      for (const part of parts) {
+        add(label, priority, part);
+      }
+    } else {
+      add(label, priority, rawName, c.artist.id);
+    }
   }
 
   if (displayComposer?.trim() && !map.has("Composer")) {

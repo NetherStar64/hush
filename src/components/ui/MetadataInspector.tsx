@@ -1,4 +1,4 @@
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -112,24 +112,24 @@ function CreditsSection({
         {groups.map((group) => (
           <div key={group.roleLabel} className={styles.creditRow}>
             <span className={styles.creditRole}>{group.roleLabel}</span>
-            <span className={styles.creditNames}>
-              {group.entries.map((entry, idx) => (
-                <span key={`${entry.name}-${idx}`}>
-                  {entry.artistId ? (
-                    <button
-                      type="button"
-                      className={styles.creditLink}
-                      onClick={() => onNavigateArtist(entry.artistId!)}
-                    >
-                      {entry.name}
-                    </button>
-                  ) : (
-                    entry.name
-                  )}
-                  {idx < group.entries.length - 1 ? "," : ""}
-                </span>
-              ))}
-            </span>
+            <div className={styles.creditChips}>
+              {group.entries.map((entry, idx) =>
+                entry.artistId ? (
+                  <button
+                    key={`${entry.name}-${idx}`}
+                    type="button"
+                    className={`${styles.creditChip} ${styles.creditChipLink}`}
+                    onClick={() => onNavigateArtist(entry.artistId!)}
+                  >
+                    {entry.name}
+                  </button>
+                ) : (
+                  <span key={`${entry.name}-${idx}`} className={styles.creditChip}>
+                    {entry.name}
+                  </span>
+                ),
+              )}
+            </div>
           </div>
         ))}
       </div>
@@ -224,10 +224,12 @@ function TrackInspectorBody({
   songId,
   initialSong,
   onNavigateArtist,
+  onClose,
 }: {
   songId: string;
   initialSong?: Song;
   onNavigateArtist: (artistId: string) => void;
+  onClose: () => void;
 }) {
   const [song, setSong] = useState<Song | null>(initialSong ?? null);
   const [album, setAlbum] = useState<Album | null>(null);
@@ -334,57 +336,105 @@ function TrackInspectorBody({
     [song],
   );
 
+  const summaryPills = useMemo(() => {
+    if (!song) return [];
+    const pills: string[] = [];
+    const fmt = formatFormat(song.suffix);
+    if (fmt) pills.push(fmt);
+    const res = [
+      song.bitDepth ? `${song.bitDepth}-bit` : null,
+      formatSampleRate(song.samplingRate),
+    ]
+      .filter(Boolean)
+      .join(" / ");
+    if (res) pills.push(res);
+    const ch = formatChannels(song.channelCount);
+    if (ch) pills.push(ch);
+    const br = formatBitrate(song.bitRate);
+    if (br) pills.push(br);
+    const sz = formatBytes(song.size);
+    if (sz) pills.push(sz);
+    return pills;
+  }, [song]);
+
   return (
-    <div className={styles.scroll}>
-      {song ? (
-        <div className={styles.header}>
-          <div className={styles.art}>
-            <Artwork coverId={song.coverArt} size={120} alt={song.album ?? ""} />
-          </div>
+    <>
+      <div className={styles.header}>
+        <div className={styles.headerLeft}>
+          {song ? (
+            <div className={styles.art}>
+              <Artwork coverId={song.coverArt} size={120} alt={song.album ?? ""} />
+            </div>
+          ) : null}
           <div className={styles.headerText}>
+            <span className={styles.eyebrow}>Track &amp; Mastering Info</span>
             <div className={styles.titleRow}>
-              <span className={styles.title}>{song.title}</span>
+              <span className={styles.title}>{song?.title ?? "Loading…"}</span>
               {album?.version?.trim() ? (
                 <span className={styles.editionPill}>
                   {album.version.trim()}
                 </span>
               ) : null}
             </div>
-            <span className={styles.subtitle}>
-              {[song.artist, song.album].filter(Boolean).join(" — ")}
-            </span>
+            {song ? (
+              <span className={styles.subtitle}>
+                {[song.artist, song.album].filter(Boolean).join(" — ")}
+              </span>
+            ) : null}
           </div>
         </div>
-      ) : null}
+        <button
+          type="button"
+          className={styles.closeBtn}
+          onClick={onClose}
+          aria-label="Close inspector"
+        >
+          <X size={16} />
+        </button>
+      </div>
 
-      {loading && !song ? (
-        <div className={styles.loading}>Loading track metadata…</div>
-      ) : null}
-
-      <FieldGrid title="Audio & Codec" items={audioFields} />
-      <FieldGrid title="ReplayGain & Peaks" items={rgFields} />
-      <FieldGrid title="Release & Mastering" items={releaseFields} />
-      <CreditsSection groups={credits} onNavigateArtist={onNavigateArtist} />
-
-      {!loading &&
-      !audioFields.length &&
-      !rgFields.length &&
-      !releaseFields.length &&
-      !credits.length ? (
-        <div className={styles.emptyNote}>
-          No extended metadata was reported by the server for this track.
+      {summaryPills.length ? (
+        <div className={styles.pills}>
+          {summaryPills.map((pill) => (
+            <span key={pill} className={styles.summaryPill}>
+              {pill}
+            </span>
+          ))}
         </div>
       ) : null}
-    </div>
+
+      <div className={styles.scroll}>
+        {loading && !song ? (
+          <div className={styles.loading}>Loading track metadata…</div>
+        ) : null}
+
+        <FieldGrid title="Audio & Codec" items={audioFields} />
+        <FieldGrid title="ReplayGain & Peaks" items={rgFields} />
+        <FieldGrid title="Release & Mastering" items={releaseFields} />
+        <CreditsSection groups={credits} onNavigateArtist={onNavigateArtist} />
+
+        {!loading &&
+        !audioFields.length &&
+        !rgFields.length &&
+        !releaseFields.length &&
+        !credits.length ? (
+          <div className={styles.emptyNote}>
+            No extended metadata was reported by the server for this track.
+          </div>
+        ) : null}
+      </div>
+    </>
   );
 }
 
 function AlbumInspectorBody({
   detail,
   onNavigateArtist,
+  onClose,
 }: {
   detail: AlbumDetail;
   onNavigateArtist: (artistId: string) => void;
+  onClose: () => void;
 }) {
   const { album, songs } = detail;
 
@@ -447,30 +497,61 @@ function AlbumInspectorBody({
   const releaseFields = useMemo(() => buildReleaseFields(album, null), [album]);
   const credits = useMemo(() => aggregateAlbumCredits(songs), [songs]);
 
+  const summaryPills = useMemo(() => {
+    const pills: string[] = [];
+    for (const item of audioFields.slice(0, 4)) {
+      pills.push(item.value);
+    }
+    return pills;
+  }, [audioFields]);
+
   return (
-    <div className={styles.scroll}>
+    <>
       <div className={styles.header}>
-        <div className={styles.art}>
-          <Artwork coverId={album.coverArt} size={120} alt={album.name} />
-        </div>
-        <div className={styles.headerText}>
-          <div className={styles.titleRow}>
-            <span className={styles.title}>{album.name}</span>
-            {album.version?.trim() ? (
-              <span className={styles.editionPill}>{album.version.trim()}</span>
-            ) : null}
+        <div className={styles.headerLeft}>
+          <div className={styles.art}>
+            <Artwork coverId={album.coverArt} size={120} alt={album.name} />
           </div>
-          <span className={styles.subtitle}>
-            {[album.artist, album.genre].filter(Boolean).join(" · ")}
-          </span>
+          <div className={styles.headerText}>
+            <span className={styles.eyebrow}>Release &amp; Mastering Info</span>
+            <div className={styles.titleRow}>
+              <span className={styles.title}>{album.name}</span>
+              {album.version?.trim() ? (
+                <span className={styles.editionPill}>{album.version.trim()}</span>
+              ) : null}
+            </div>
+            <span className={styles.subtitle}>
+              {[album.artist, album.genre].filter(Boolean).join(" · ")}
+            </span>
+          </div>
         </div>
+        <button
+          type="button"
+          className={styles.closeBtn}
+          onClick={onClose}
+          aria-label="Close inspector"
+        >
+          <X size={16} />
+        </button>
       </div>
 
-      <FieldGrid title="Audio Summary" items={audioFields} />
-      <FieldGrid title="Album ReplayGain" items={rgFields} />
-      <FieldGrid title="Release & Mastering" items={releaseFields} />
-      <CreditsSection groups={credits} onNavigateArtist={onNavigateArtist} />
-    </div>
+      {summaryPills.length ? (
+        <div className={styles.pills}>
+          {summaryPills.map((pill) => (
+            <span key={pill} className={styles.summaryPill}>
+              {pill}
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      <div className={styles.scroll}>
+        <FieldGrid title="Audio Summary" items={audioFields} />
+        <FieldGrid title="Album ReplayGain" items={rgFields} />
+        <FieldGrid title="Release & Mastering" items={releaseFields} />
+        <CreditsSection groups={credits} onNavigateArtist={onNavigateArtist} />
+      </div>
+    </>
   );
 }
 
@@ -501,11 +582,13 @@ export function MetadataInspector() {
           songId={target.songId}
           initialSong={target.initialSong}
           onNavigateArtist={onNavigateArtist}
+          onClose={close}
         />
       ) : target?.kind === "album" ? (
         <AlbumInspectorBody
           detail={target.detail}
           onNavigateArtist={onNavigateArtist}
+          onClose={close}
         />
       ) : null}
     </Modal>
