@@ -6,6 +6,7 @@ export type PlaybackStatus = "stopped" | "playing" | "paused";
 export type StarKind = "song" | "album";
 export type TransitionMode = "gapless" | "fade";
 export type TimelineStyle = "normal" | "waveform";
+export type VolumeReadout = "percent" | "db";
 export type ArtistImageMode = "off" | "server" | "auto";
 
 export interface ArtistImageInfo {
@@ -211,6 +212,7 @@ export interface Settings {
   replaygainPreamp: number;
   volume: number;
   muted: boolean;
+  volumeReadout: VolumeReadout;
   resumePlayback: boolean;
   transitionMode: TransitionMode;
   fadeSeconds: number;

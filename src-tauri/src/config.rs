@@ -45,6 +45,14 @@ pub enum TimelineStyle {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum VolumeReadout {
+    #[default]
+    Percent,
+    Db,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ArtistImageMode {
     Off,
     /// Only use images provided by the music server (`artistImageUrl`).
@@ -77,6 +85,8 @@ pub struct Settings {
     pub replaygain_preamp: f64,
     pub volume: f64,
     pub muted: bool,
+    /// Volume readout format: percentage or decibels.
+    pub volume_readout: VolumeReadout,
     /// Restore the saved queue and start playing automatically on launch.
     pub resume_playback: bool,
     /// Track boundary behaviour: hard gapless switch or a short fade.
@@ -143,6 +153,7 @@ impl Default for Settings {
             replaygain_preamp: 0.0,
             volume: 0.8,
             muted: false,
+            volume_readout: VolumeReadout::Percent,
             resume_playback: false,
             transition_mode: TransitionMode::Gapless,
             fade_seconds: 3,
@@ -192,6 +203,7 @@ pub struct PublicSettings {
     pub replaygain_preamp: f64,
     pub volume: f64,
     pub muted: bool,
+    pub volume_readout: VolumeReadout,
     pub resume_playback: bool,
     pub transition_mode: TransitionMode,
     pub fade_seconds: u32,
@@ -244,6 +256,7 @@ impl PublicSettings {
             replaygain_preamp: settings.replaygain_preamp,
             volume: settings.volume,
             muted: settings.muted,
+            volume_readout: settings.volume_readout,
             resume_playback: settings.resume_playback,
             transition_mode: settings.transition_mode,
             fade_seconds: settings.fade_seconds,
@@ -286,6 +299,7 @@ impl PublicSettings {
         settings.replaygain_preamp = self.replaygain_preamp;
         settings.volume = self.volume;
         settings.muted = self.muted;
+        settings.volume_readout = self.volume_readout;
         settings.resume_playback = self.resume_playback;
         settings.transition_mode = self.transition_mode;
         settings.fade_seconds = self.fade_seconds;
