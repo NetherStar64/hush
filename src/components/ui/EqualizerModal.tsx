@@ -16,6 +16,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from "react";
@@ -36,7 +37,7 @@ import {
   freqToNormX,
   normXToFreq,
 } from "../../lib/eqMath";
-import { api } from "../../lib/ipc";
+import { api, subscribePlayerEvents } from "../../lib/ipc";
 import type {
   AudioDevice,
   EqBand,
@@ -52,16 +53,26 @@ import ui from "../../styles/ui.module.css";
 import { Modal } from "./Modal";
 import { Slider } from "./Slider";
 
-const SVG_W = 860;
-const SVG_H = 284;
+const SVG_W = 900;
+const SVG_H = 320;
 const PAD_L = 42;
 const PAD_R = 18;
-const PAD_T = 20;
+const PAD_T = 26;
 const PAD_B = 28;
 const PLOT_W = SVG_W - PAD_L - PAD_R;
 const PLOT_H = SVG_H - PAD_T - PAD_B;
 const FREQ_TICKS = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
-const DB_RANGE = 15; // +/- 15 dB visible range (auto-expands if needed)
+const DB_RANGE = 15;
+
+const FREQ_REGIONS: { label: string; freq: number }[] = [
+  { label: "SUB", freq: 34 },
+  { label: "BASS", freq: 110 },
+  { label: "LOW MID", freq: 340 },
+  { label: "MID", freq: 1000 },
+  { label: "HIGH MID", freq: 3000 },
+  { label: "PRESENCE", freq: 7200 },
+  { label: "AIR", freq: 15000 },
+];
 
 const FILTER_LABELS: Record<EqFilterType, string> = {
   peak: "Peak",
@@ -131,6 +142,7 @@ export function EqualizerModal() {
   const [copiedExport, setCopiedExport] = useState(false);
 
   const svgRef = useRef<SVGSVGElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -146,6 +158,112 @@ export function EqualizerModal() {
       .then(setDevices)
       .catch(() => {});
   }, [open, settings?.eq]);
+
+  // Live silky-smooth 32-band monochrome FFT spectrum behind the EQ curve.
+  useEffect(() => {
+    if (!open) return;
+    const target = new Float32Array(32);
+    const smoothed = new Float32Array(32);
+    let rafId = 0;
+
+    const unsubscribe = subscribePlayerEvents({
+      spectrum: (event) => {
+        const src = event.detailed;
+        if (!src?.length) return;
+        for (let i = 0; i < 32 && i < src.length; i += 1) {
+          target[i] = Math.max(0, Math.min(1, src[i] ?? 0));
+        }
+      },
+    });
+
+    const draw = () => {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = canvas.clientWidth;
+        const h = canvas.clientHeight;
+        if (w > 0 && h > 0) {
+          const targetW = Math.round(w * dpr);
+          const targetH = Math.round(h * dpr);
+          if (canvas.width !== targetW || canvas.height !== targetH) {
+            canvas.width = targetW;
+            canvas.height = targetH;
+          }
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.save();
+            ctx.scale(dpr, dpr);
+            ctx.clearRect(0, 0, w, h);
+
+            let energy = 0;
+            for (let i = 0; i < 32; i += 1) {
+              const t = target[i];
+              const rate = t > smoothed[i] ? 0.32 : 0.12;
+              smoothed[i] += (t - smoothed[i]) * rate;
+              energy += smoothed[i];
+            }
+
+            if (energy > 0.01) {
+              const scaleX = w / SVG_W;
+              const scaleY = h / SVG_H;
+              const left = PAD_L * scaleX;
+              const width = PLOT_W * scaleX;
+              const bottom = (PAD_T + PLOT_H) * scaleY;
+              const plotH = PLOT_H * scaleY;
+
+              const pts: [number, number][] = [];
+              for (let i = 0; i < 32; i += 1) {
+                const x = left + (i / 31) * width;
+                const amp = Math.pow(smoothed[i], 1.15);
+                const y = bottom - amp * plotH * 0.72;
+                pts.push([x, y]);
+              }
+
+              ctx.beginPath();
+              ctx.moveTo(left, bottom);
+              ctx.lineTo(pts[0][0], pts[0][1]);
+              for (let i = 0; i < pts.length - 1; i += 1) {
+                const cx = (pts[i][0] + pts[i + 1][0]) / 2;
+                const cy = (pts[i][1] + pts[i + 1][1]) / 2;
+                ctx.quadraticCurveTo(pts[i][0], pts[i][1], cx, cy);
+              }
+              const last = pts[pts.length - 1];
+              ctx.lineTo(last[0], last[1]);
+              ctx.lineTo(left + width, bottom);
+              ctx.closePath();
+
+              const grad = ctx.createLinearGradient(0, bottom - plotH * 0.72, 0, bottom);
+              grad.addColorStop(0, "rgba(255, 255, 255, 0.13)");
+              grad.addColorStop(1, "rgba(255, 255, 255, 0.01)");
+              ctx.fillStyle = grad;
+              ctx.fill();
+
+              ctx.beginPath();
+              ctx.moveTo(pts[0][0], pts[0][1]);
+              for (let i = 0; i < pts.length - 1; i += 1) {
+                const cx = (pts[i][0] + pts[i + 1][0]) / 2;
+                const cy = (pts[i][1] + pts[i + 1][1]) / 2;
+                ctx.quadraticCurveTo(pts[i][0], pts[i][1], cx, cy);
+              }
+              ctx.lineTo(last[0], last[1]);
+              ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+              ctx.lineWidth = 1;
+              ctx.stroke();
+            }
+
+            ctx.restore();
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(draw);
+    };
+
+    rafId = window.requestAnimationFrame(draw);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      unsubscribe();
+    };
+  }, [open]);
 
   const currentDeviceName = useMemo(() => {
     if (!currentDeviceId) return "System default";
@@ -276,6 +394,32 @@ export function EqualizerModal() {
     void patchSettings({ eq: draftRef.current }).catch(() => {});
   };
 
+  const onSvgDoubleClick = (event: ReactMouseEvent<SVGSVGElement>) => {
+    if (activeProfile.bands.length >= 24) return;
+    const pt = svgPoint(event.clientX, event.clientY);
+    if (!pt) return;
+    if (
+      pt.x < PAD_L ||
+      pt.x > PAD_L + PLOT_W ||
+      pt.y < PAD_T ||
+      pt.y > PAD_T + PLOT_H
+    ) {
+      return;
+    }
+    const nextBand: EqBand = {
+      freq: xToFreq(pt.x),
+      gain: yToDb(pt.y, dbRange),
+      q: 1.41,
+      filterType: "peak",
+      enabled: true,
+    };
+    updateActiveProfile(
+      (profile) => ({ ...profile, bands: [...profile.bands, nextBand] }),
+      true,
+    );
+    setSelectedBand(activeProfile.bands.length);
+  };
+
   const onNodeWheel = (
     index: number,
     event: ReactWheelEvent<SVGGElement>,
@@ -293,14 +437,35 @@ export function EqualizerModal() {
     updateBand(index, { q: nextQ }, true);
   };
 
-  const selectProfile = (profileId: string) => {
+  const selectProfileOrPreset = (value: string) => {
+    const starter = STARTER_PRESETS.find((p) => p.id === value);
+    if (starter && !draft.profiles.some((p) => p.id === value)) {
+      const profiles = [...draft.profiles, structuredClone(starter)];
+      const deviceProfiles = { ...draft.deviceProfiles };
+      if (deviceProfiles[currentDeviceId]) {
+        deviceProfiles[currentDeviceId] = starter.id;
+      }
+      commit(
+        {
+          ...draft,
+          enabled: true,
+          activeProfileId: starter.id,
+          profiles,
+          deviceProfiles,
+        },
+        true,
+      );
+      setSelectedBand(0);
+      return;
+    }
+
     const next: EqConfig = {
       ...draft,
-      activeProfileId: profileId,
+      activeProfileId: value,
       deviceProfiles: { ...draft.deviceProfiles },
     };
     if (next.deviceProfiles[currentDeviceId]) {
-      next.deviceProfiles[currentDeviceId] = profileId;
+      next.deviceProfiles[currentDeviceId] = value;
     }
     commit(next, true);
   };
@@ -344,7 +509,9 @@ export function EqualizerModal() {
       }),
       true,
     );
-    setSelectedBand((prev) => Math.max(0, Math.min(prev, activeProfile.bands.length - 2)));
+    setSelectedBand((prev) =>
+      Math.max(0, Math.min(prev, activeProfile.bands.length - 2)),
+    );
   };
 
   const resetActiveProfile = () => {
@@ -361,28 +528,6 @@ export function EqualizerModal() {
   const applyAutoHeadroom = () => {
     const preamp = computeAutoHeadroom(activeProfile.bands);
     updateActiveProfile((profile) => ({ ...profile, preamp }), true);
-  };
-
-  const loadStarterPreset = (preset: EqProfile) => {
-    const existing = draft.profiles.find((p) => p.id === preset.id);
-    const profiles = existing
-      ? draft.profiles
-      : [...draft.profiles, structuredClone(preset)];
-    const deviceProfiles = { ...draft.deviceProfiles };
-    if (deviceProfiles[currentDeviceId]) {
-      deviceProfiles[currentDeviceId] = preset.id;
-    }
-    commit(
-      {
-        ...draft,
-        enabled: true,
-        activeProfileId: preset.id,
-        profiles,
-        deviceProfiles,
-      },
-      true,
-    );
-    setSelectedBand(0);
   };
 
   const deleteActiveProfile = () => {
@@ -475,6 +620,20 @@ export function EqualizerModal() {
     );
   };
 
+  const unloadedPresets = useMemo(
+    () =>
+      STARTER_PRESETS.filter(
+        (preset) => !draft.profiles.some((p) => p.id === preset.id),
+      ),
+    [draft.profiles],
+  );
+
+  const selectedX = selectedBandObj ? freqToX(selectedBandObj.freq) : 0;
+  const selectedY = selectedBandObj
+    ? dbToY(selectedBandObj.gain, dbRange)
+    : 0;
+  const zeroY = dbToY(0, dbRange);
+
   return (
     <Modal
       open={open}
@@ -482,8 +641,9 @@ export function EqualizerModal() {
       onClose={closeModal}
       className={styles.modal}
     >
+      {/* Unified Studio Header */}
       <div className={styles.modalHeader}>
-        <div className={styles.modalTitleGroup}>
+        <div className={styles.headerLeft}>
           <span className={styles.modalTitle}>Parametric EQ</span>
           <button
             type="button"
@@ -494,84 +654,89 @@ export function EqualizerModal() {
             <span className={styles.powerDot} />
             {draft.enabled ? "Active" : "Bypassed"}
           </button>
-        </div>
-        <button
-          type="button"
-          className={styles.closeBtn}
-          onClick={closeModal}
-          aria-label="Close Parametric EQ"
-        >
-          <X size={16} />
-        </button>
-      </div>
 
-      <div className={styles.shell}>
-        {/* Top controls */}
-        <div className={styles.toolbar}>
-          <div className={styles.toolbarLeft}>
-            <select
-              className={styles.profileSelect}
-              aria-label="EQ Profile"
-              value={activeProfile.id}
-              onChange={(e) => selectProfile(e.target.value)}
-            >
+          <select
+            className={styles.profileSelect}
+            aria-label="EQ Profile"
+            value={activeProfile.id}
+            onChange={(e) => selectProfileOrPreset(e.target.value)}
+          >
+            <optgroup label="Profiles">
               {draft.profiles.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
                 </option>
               ))}
-            </select>
-
-            <button
-              type="button"
-              className={styles.iconBtn}
-              onClick={onCreateBlankProfile}
-              title="New custom profile"
-            >
-              <Plus size={14} />
-              New
-            </button>
-          </div>
-
-          <div className={styles.toolbarRight}>
-            <button
-              type="button"
-              className={`${styles.iconBtn} ${importOpen ? styles.iconBtnActive : ""}`}
-              onClick={() => setImportOpen((v) => !v)}
-            >
-              <Upload size={14} />
-              Import AutoEQ
-            </button>
-            <button
-              type="button"
-              className={styles.iconBtn}
-              onClick={onCopyExport}
-              title="Copy as EqualizerAPO .txt"
-            >
-              {copiedExport ? <Check size={14} /> : <Copy size={14} />}
-              Export
-            </button>
-            <button
-              type="button"
-              className={styles.iconBtn}
-              onClick={resetActiveProfile}
-              title="Flatten all bands"
-            >
-              <RotateCcw size={14} />
-            </button>
-            {activeProfile.id !== "flat" && draft.profiles.length > 1 ? (
-              <button
-                type="button"
-                className={styles.iconBtn}
-                onClick={deleteActiveProfile}
-                title="Delete profile"
-              >
-                <Trash2 size={14} />
-              </button>
+            </optgroup>
+            {unloadedPresets.length ? (
+              <optgroup label="Starter Curves">
+                {unloadedPresets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </optgroup>
             ) : null}
-          </div>
+          </select>
+
+          <button
+            type="button"
+            className={styles.iconBtn}
+            onClick={onCreateBlankProfile}
+            title="New blank profile"
+          >
+            <Plus size={13} />
+          </button>
         </div>
 
+        <div className={styles.headerRight}>
+          <button
+            type="button"
+            className={`${styles.iconBtn} ${importOpen ? styles.iconBtnActive : ""}`}
+            onClick={() => setImportOpen((v) => !v)}
+          >
+            <Upload size={13} />
+            Import AutoEQ
+          </button>
+          <button
+            type="button"
+            className={styles.iconBtn}
+            onClick={onCopyExport}
+            title="Copy as EqualizerAPO .txt"
+          >
+            {copiedExport ? <Check size={13} /> : <Copy size={13} />}
+            Export
+          </button>
+          <button
+            type="button"
+            className={styles.iconBtn}
+            onClick={resetActiveProfile}
+            title="Flatten all bands"
+          >
+            <RotateCcw size={13} />
+          </button>
+          {activeProfile.id !== "flat" && draft.profiles.length > 1 ? (
+            <button
+              type="button"
+              className={styles.iconBtn}
+              onClick={deleteActiveProfile}
+              title="Delete profile"
+            >
+              <Trash2 size={13} />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={styles.closeBtn}
+            onClick={closeModal}
+            aria-label="Close Parametric EQ"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      </div>
+
+      <div className={styles.shell}>
         {/* AutoEQ / EqualizerAPO Import drawer */}
         {importOpen ? (
           <div className={styles.importPanel}>
@@ -632,26 +797,40 @@ export function EqualizerModal() {
           </div>
         ) : null}
 
-        {/* Interactive Frequency Response Graph */}
+        {/* Hero Frequency Response Canvas with live FFT spectrum */}
         <div
           className={`${styles.graphCard} ${!draft.enabled ? styles.graphCardDisabled : ""}`}
         >
+          <canvas ref={canvasRef} className={styles.spectrumCanvas} />
           <svg
             ref={svgRef}
             className={styles.graphSvg}
             viewBox={`0 0 ${SVG_W} ${SVG_H}`}
-            preserveAspectRatio="none"
             onPointerMove={onSvgPointerMove}
             onPointerUp={onSvgPointerUp}
             onPointerCancel={onSvgPointerUp}
+            onDoubleClick={onSvgDoubleClick}
           >
             <defs>
               <linearGradient id="hushEqFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="rgba(244,244,247,0.16)" />
-                <stop offset="50%" stopColor="rgba(244,244,247,0.03)" />
-                <stop offset="100%" stopColor="rgba(244,244,247,0.12)" />
+                <stop offset="0%" stopColor="rgba(244,244,248,0.18)" />
+                <stop offset="50%" stopColor="rgba(244,244,248,0.02)" />
+                <stop offset="100%" stopColor="rgba(244,244,248,0.13)" />
               </linearGradient>
             </defs>
+
+            {/* Subtle studio frequency-region headers */}
+            {FREQ_REGIONS.map((region) => (
+              <text
+                key={region.label}
+                x={freqToX(region.freq)}
+                y={15}
+                className={styles.regionLabel}
+              >
+                {region.label}
+              </text>
+            ))}
+
             {/* Vertical log-frequency grid */}
             {FREQ_TICKS.map((freq) => {
               const x = freqToX(freq);
@@ -666,7 +845,7 @@ export function EqualizerModal() {
                   />
                   <text
                     x={x}
-                    y={SVG_H - 8}
+                    y={SVG_H - 9}
                     textAnchor="middle"
                     className={styles.axisLabel}
                   >
@@ -700,7 +879,27 @@ export function EqualizerModal() {
               );
             })}
 
-            {/* Shaded response area & selected band hairline */}
+            {/* Selected band crosshair guide */}
+            {selectedBandObj ? (
+              <g>
+                <line
+                  x1={selectedX}
+                  y1={selectedY}
+                  x2={selectedX}
+                  y2={zeroY}
+                  className={styles.crosshair}
+                />
+                <line
+                  x1={PAD_L}
+                  y1={selectedY}
+                  x2={selectedX}
+                  y2={selectedY}
+                  className={styles.crosshair}
+                />
+              </g>
+            ) : null}
+
+            {/* Shaded response area, selected band hairline & glowing curve */}
             <path
               d={composite.area}
               className={styles.compositeArea}
@@ -711,7 +910,7 @@ export function EqualizerModal() {
             ) : null}
             <path d={composite.line} className={styles.compositeStroke} />
 
-            {/* Interactive draggable band nodes */}
+            {/* Perfectly circular draggable band nodes */}
             {activeProfile.bands.map((band, index) => {
               const x = freqToX(band.freq);
               const y = dbToY(band.gain, dbRange);
@@ -722,7 +921,10 @@ export function EqualizerModal() {
                   key={index}
                   className={styles.nodeGroup}
                   onPointerDown={(e) => onNodePointerDown(index, e)}
-                  onDoubleClick={() => updateBand(index, { gain: 0 }, true)}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    updateBand(index, { gain: 0 }, true);
+                  }}
                   onWheel={(e) => onNodeWheel(index, e)}
                 >
                   {isSelected ? (
@@ -731,7 +933,7 @@ export function EqualizerModal() {
                   <circle
                     cx={x}
                     cy={y}
-                    r={isSelected ? 10 : 8.5}
+                    r={isSelected ? 10 : 8}
                     className={`${styles.nodeCircle} ${
                       isSelected ? styles.nodeCircleSelected : ""
                     } ${isMuted ? styles.nodeCircleMuted : ""}`}
@@ -764,64 +966,12 @@ export function EqualizerModal() {
               <span>Q {selectedBandObj.q.toFixed(2)}</span>
             </div>
           ) : null}
-
-          <div className={styles.graphHint}>
-            Drag nodes · Scroll on node for Q · Double-click to zero
-          </div>
-        </div>
-
-        {/* Preamp & Per-Device Link */}
-        <div className={styles.bottomControls}>
-          <div className={styles.preampBar}>
-            <span className={styles.preampLabel}>Preamp</span>
-            <Slider
-              value={activeProfile.preamp + 18}
-              max={24}
-              step={0.1}
-              ariaLabel="EQ Preamp"
-              onChange={(v) =>
-                updateActiveProfile(
-                  (p) => ({ ...p, preamp: Math.round((v - 18) * 10) / 10 }),
-                  true,
-                )
-              }
-            />
-            <span className={styles.preampValue}>
-              {activeProfile.preamp > 0 ? "+" : ""}
-              {activeProfile.preamp.toFixed(1)} dB
-            </span>
-            <button
-              type="button"
-              className={styles.iconBtn}
-              onClick={applyAutoHeadroom}
-              title="Automatically set preamp so peak boost never clips 0 dBFS"
-            >
-              <Sparkles size={13} />
-              Auto headroom
-            </button>
-          </div>
-
-          <div className={styles.deviceBar}>
-            <div className={styles.deviceInfo} title={currentDeviceName}>
-              <Headphones size={14} />
-              <span className={styles.deviceName}>{currentDeviceName}</span>
-            </div>
-            <button
-              type="button"
-              className={`${styles.iconBtn} ${isLinkedToDevice ? styles.iconBtnActive : ""}`}
-              onClick={toggleLinkToDevice}
-              title="Automatically switch to this EQ profile whenever this output device is active"
-            >
-              <Link2 size={13} />
-              {isLinkedToDevice ? "Linked" : "Link"}
-            </button>
-          </div>
         </div>
 
         {/* Selected Band Precision Controls */}
         {selectedBandObj ? (
-          <div className={styles.inspector}>
-            <div className={styles.inspectorGroup}>
+          <div className={styles.consoleRow}>
+            <div className={styles.consoleGroup}>
               <span className={styles.bandTag}>Band {selectedBand + 1}</span>
               <div className={ui.segmented}>
                 {(["low-shelf", "peak", "high-shelf"] as EqFilterType[]).map(
@@ -843,7 +993,7 @@ export function EqualizerModal() {
               </div>
             </div>
 
-            <div className={styles.inspectorGroup}>
+            <div className={styles.consoleGroup}>
               <label className={styles.numField}>
                 Hz
                 <input
@@ -933,52 +1083,104 @@ export function EqualizerModal() {
           </div>
         ) : null}
 
-        {/* Band chips + Starter curves */}
+        {/* Preamp & Per-Device Link */}
+        <div className={styles.bottomBar}>
+          <div className={styles.preampBar}>
+            <span className={styles.preampLabel}>Preamp</span>
+            <Slider
+              value={activeProfile.preamp + 18}
+              max={24}
+              step={0.1}
+              ariaLabel="EQ Preamp"
+              onChange={(v) =>
+                updateActiveProfile(
+                  (p) => ({ ...p, preamp: Math.round((v - 18) * 10) / 10 }),
+                  true,
+                )
+              }
+            />
+            <span className={styles.preampValue}>
+              {activeProfile.preamp > 0 ? "+" : ""}
+              {activeProfile.preamp.toFixed(1)} dB
+            </span>
+            <button
+              type="button"
+              className={styles.iconBtn}
+              onClick={applyAutoHeadroom}
+              title="Automatically set preamp so peak boost never clips 0 dBFS"
+            >
+              <Sparkles size={13} />
+              Auto headroom
+            </button>
+          </div>
+
+          <div className={styles.deviceBar}>
+            <div className={styles.deviceInfo} title={currentDeviceName}>
+              <Headphones size={13} />
+              <span className={styles.deviceName}>{currentDeviceName}</span>
+            </div>
+            <button
+              type="button"
+              className={`${styles.iconBtn} ${isLinkedToDevice ? styles.iconBtnActive : ""}`}
+              onClick={toggleLinkToDevice}
+              title="Automatically switch to this EQ profile whenever this output device is active"
+            >
+              <Link2 size={13} />
+              {isLinkedToDevice ? "Linked" : "Link"}
+            </button>
+          </div>
+        </div>
+
+        {/* Band Chips with mini gain indicators + subtle interaction hint */}
         <div className={styles.footerMeta}>
           <div className={styles.bandChips}>
-            {activeProfile.bands.map((band, i) => (
-              <button
-                key={i}
-                type="button"
-                className={`${styles.bandChip} ${
-                  i === selectedBand ? styles.bandChipSelected : ""
-                } ${!band.enabled ? styles.bandChipMuted : ""}`}
-                onClick={() => setSelectedBand(i)}
-              >
-                <span>{i + 1}</span>
-                <span>{formatFreqLabel(band.freq)}</span>
-                <span>
-                  {band.gain > 0 ? "+" : ""}
-                  {band.gain.toFixed(1)}
-                </span>
-              </button>
-            ))}
+            {activeProfile.bands.map((band, i) => {
+              const norm = Math.max(-1, Math.min(1, band.gain / 12));
+              const meterStyle =
+                norm >= 0
+                  ? { bottom: "50%", height: `${Math.max(12, norm * 50)}%` }
+                  : { top: "50%", height: `${Math.max(12, -norm * 50)}%` };
+              return (
+                <button
+                  key={i}
+                  type="button"
+                  className={`${styles.bandChip} ${
+                    i === selectedBand ? styles.bandChipSelected : ""
+                  } ${!band.enabled ? styles.bandChipMuted : ""}`}
+                  onClick={() => setSelectedBand(i)}
+                >
+                  <span className={styles.bandMeter}>
+                    {Math.abs(band.gain) >= 0.05 ? (
+                      <span
+                        className={styles.bandMeterFill}
+                        style={meterStyle}
+                      />
+                    ) : null}
+                  </span>
+                  <span>{formatFreqLabel(band.freq)}</span>
+                  <span>
+                    {band.gain > 0 ? "+" : ""}
+                    {band.gain.toFixed(1)}
+                  </span>
+                </button>
+              );
+            })}
             {activeProfile.bands.length < 24 ? (
               <button
                 type="button"
                 className={styles.bandChip}
                 onClick={addBand}
-                title="Add parametric band"
+                title="Add parametric band (or double-click on the graph)"
               >
-                <Plus size={12} />
+                <Plus size={11} />
                 Add
               </button>
             ) : null}
           </div>
 
-          <div className={styles.presetRow}>
-            <span className={styles.presetLabel}>Presets:</span>
-            {STARTER_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                className={styles.iconBtn}
-                onClick={() => loadStarterPreset(preset)}
-              >
-                {preset.name}
-              </button>
-            ))}
-          </div>
+          <span className={styles.hintText}>
+            Drag · Scroll node for Q · Double-click graph to add
+          </span>
         </div>
       </div>
     </Modal>
