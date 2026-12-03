@@ -234,7 +234,8 @@ function useAppBootstrap() {
         usePlayer.getState().applyPosition(event.position, event.duration),
       ended: () => usePlayer.getState().onEnded(),
       error: (message) => usePlayer.getState().onError(message),
-      gain: (event) => usePlayer.getState().setGain(event.applied),
+      gain: (event) =>
+        usePlayer.getState().setGain(event.applied, event.effective ?? event.mode),
       track: (track) => usePlayer.getState().onTrack(track),
       waveform: (event) =>
         usePlayer

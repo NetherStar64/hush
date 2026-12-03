@@ -16,6 +16,7 @@ import styles from "../../styles/settings.module.css";
 
 const REPLAYGAIN_LABELS: Record<ReplayGainMode, string> = {
   off: "Off",
+  auto: "Auto",
   track: "Track",
   album: "Album",
 };
@@ -154,11 +155,12 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
         <div>
           <div className={styles.rowLabel}>ReplayGain</div>
           <div className={styles.rowHint}>
-            Off, per-track gain, or per-album gain.
+            Off, smart auto (album for sequential albums, track for shuffle or
+            playlists), track, or album.
           </div>
         </div>
         <div className={ui.segmented}>
-          {(["off", "track", "album"] as ReplayGainMode[]).map((mode) => (
+          {(["off", "auto", "track", "album"] as ReplayGainMode[]).map((mode) => (
             <button
               key={mode}
               type="button"

@@ -1,6 +1,6 @@
 // Shared types mirroring the Rust DTOs (serde camelCase).
 
-export type ReplayGainMode = "off" | "track" | "album";
+export type ReplayGainMode = "off" | "auto" | "track" | "album";
 export type RepeatMode = "off" | "one" | "all";
 export type PlaybackStatus = "stopped" | "playing" | "paused";
 export type StarKind = "song" | "album";
@@ -322,6 +322,7 @@ export interface PositionEvent {
 export interface GainEvent {
   applied: number | null;
   mode: ReplayGainMode;
+  effective?: ReplayGainMode;
 }
 
 export interface WaveformData {
