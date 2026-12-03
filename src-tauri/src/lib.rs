@@ -19,7 +19,6 @@ pub mod session;
 pub mod session_state;
 mod tray;
 pub mod ttml;
-pub mod vocal_sep;
 pub mod whisper_align;
 
 use std::sync::Arc;

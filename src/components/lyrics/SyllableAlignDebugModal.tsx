@@ -241,7 +241,7 @@ export function SyllableAlignDebugModal({
 }: SyllableAlignDebugModalProps) {
   const [modelId, setModelId] = useState<AlignModelId>("whisper-small");
   const [syncMode, setSyncMode] = useState<AlignSyncMode>("syllables");
-  const [vocalSeparation, setVocalSeparation] = useState(false);
+  const [nwRefine, setNwRefine] = useState(true);
   const [vocalFilter, setVocalFilter] = useState(false);
   const [running, setRunning] = useState(false);
   const [statusText, setStatusText] = useState<string | null>(null);
@@ -359,7 +359,7 @@ export function SyllableAlignDebugModal({
     if (runningRef.current) {
       cancelAlignment();
     }
-  }, [modelId, syncMode, vocalSeparation, vocalFilter, open]);
+  }, [modelId, syncMode, nwRefine, vocalFilter, open]);
 
   const runAlignment = async () => {
     if (!trackId || !lines.length || running) return;
@@ -378,14 +378,9 @@ export function SyllableAlignDebugModal({
             : null;
         const pct = pctNum != null ? ` ${pctNum}%` : "";
         setProgressPct(pctNum);
-        if (progress.stage === "downloading-vocals") {
-          const mb = (progress.downloaded / (1024 * 1024)).toFixed(0);
-          setStatusText(`Downloading vocal separator…${pct} (${mb} MB)`);
-        } else if (progress.stage === "downloading") {
+        if (progress.stage === "downloading") {
           const mb = (progress.downloaded / (1024 * 1024)).toFixed(0);
           setStatusText(`Downloading model…${pct} (${mb} MB)`);
-        } else if (progress.stage === "separating") {
-          setStatusText(progress.detail ?? `Separating vocals…${pct}`);
         } else if (progress.stage === "aligning") {
           setStatusText(progress.detail ?? `Aligning…${pct}`);
         } else if (progress.stage === "ready") {
@@ -397,23 +392,11 @@ export function SyllableAlignDebugModal({
     }
 
     try {
-      const isWhisper =
-        modelId === "whisper-base" || modelId === "whisper-small";
-      let seedLines = lines;
-      if (syncMode === "lines" && !isWhisper) {
-        const plainLines = lines.map((l) => l.text.trim()).filter(Boolean);
-        seedLines = await api.autoAlignLyricsLines(
-          trackId,
-          plainLines,
-          modelId,
-          vocalSeparation,
-        );
-      }
-      const res = await api.autoAlignLyricsSyllablesDebug(trackId, seedLines, {
+      const res = await api.autoAlignLyricsSyllablesDebug(trackId, lines, {
         modelId,
         granularity: syncMode === "syllables" ? "syllables" : "words",
         vocalFilter,
-        vocalSeparation,
+        nwRefine,
       });
       if (syncMode === "lines") {
         setResult({
@@ -469,18 +452,6 @@ export function SyllableAlignDebugModal({
               <option value="whisper-base">
                 Whisper-Base Cross-Attention DTW (78 MB · Fast Music &amp; Multilingual)
               </option>
-              <option value="wav2vec2-large-lv60">
-                Wav2Vec2-Large LV60 (355 MB · Best English)
-              </option>
-              <option value="wav2vec2-base-fp32">
-                Wav2Vec2-Base 960h FP32 (378 MB · Unquantized English)
-              </option>
-              <option value="wav2vec2-base">
-                Wav2Vec2-Base 960h INT8 (95 MB · Fast English)
-              </option>
-              <option value="mms-300m-fa">
-                MMS-300M Forced Aligner (356 MB · Multilingual)
-              </option>
             </select>
           </div>
 
@@ -523,11 +494,11 @@ export function SyllableAlignDebugModal({
           <label className={styles.debugCheckbox}>
             <input
               type="checkbox"
-              checked={vocalSeparation}
-              onChange={(e) => setVocalSeparation(e.target.checked)}
+              checked={nwRefine}
+              onChange={(e) => setNwRefine(e.target.checked)}
               disabled={running}
             />
-            <span>Isolate vocals (Kim Vocal 2 · 67 MB)</span>
+            <span>Needleman–Wunsch refining</span>
           </label>
 
           <label className={styles.debugCheckbox}>

@@ -112,7 +112,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   const setResolved = useLyricsProvider((state) => state.setResolved);
   const autoAlignUnsynced = useLyricsProvider((state) => state.autoAlignUnsynced);
   const alignModelId = useLyricsProvider((state) => state.alignModelId);
-  const alignVocalSeparation = useLyricsProvider((state) => state.alignVocalSeparation);
+  const alignNwRefine = useLyricsProvider((state) => state.alignNwRefine);
   const alignSyncMode = useLyricsProvider((state) => state.alignSyncMode);
   const stripLyricsTiming = useLyricsProvider((state) => state.stripLyricsTiming);
   const setAligning = useLyricsProvider((state) => state.setAligning);
@@ -314,24 +314,10 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
           progress.total && progress.total > 0
             ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
             : null;
-        if (progress.stage === "downloading-vocals") {
-          setAligning(
-            trackId,
-            pct != null
-              ? `Downloading vocal separator… ${pct}%`
-              : "Downloading vocal separator…",
-            pct,
-          );
-        } else if (progress.stage === "downloading") {
+        if (progress.stage === "downloading") {
           setAligning(
             trackId,
             pct != null ? `Downloading model… ${pct}%` : "Downloading model…",
-            pct,
-          );
-        } else if (progress.stage === "separating") {
-          setAligning(
-            trackId,
-            pct != null ? `Separating vocals… ${pct}%` : "Separating vocals…",
             pct,
           );
         } else if (progress.stage === "aligning") {
@@ -356,26 +342,16 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
           trackId,
           plainLines,
           alignModelId,
-          alignVocalSeparation,
+          alignNwRefine,
         );
       }
       const granularity = alignSyncMode === "words" ? "words" : "syllables";
-      const isWhisper =
-        alignModelId === "whisper-base" || alignModelId === "whisper-small";
-      const seedLines: LyricLine[] = isWhisper
-        ? plainLines.map((text) => ({ startMs: 0, text }))
-        : await api.autoAlignLyricsLines(
-            trackId,
-            plainLines,
-            alignModelId,
-            alignVocalSeparation,
-          );
-      if (cancelled || !seedLines.length) return [];
+      const seedLines: LyricLine[] = plainLines.map((text) => ({ startMs: 0, text }));
       const res = await api.autoAlignLyricsSyllablesDebug(trackId, seedLines, {
         modelId: alignModelId,
         granularity,
-        vocalSeparation: alignVocalSeparation,
-        vocalFilter: !alignVocalSeparation && !isWhisper,
+        nwRefine: alignNwRefine,
+        vocalFilter: false,
       });
       return res.alignedLines;
     };
@@ -407,7 +383,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   }, [
     autoAlignUnsynced,
     alignModelId,
-    alignVocalSeparation,
+    alignNwRefine,
     alignSyncMode,
     loading,
     sourceLyrics,

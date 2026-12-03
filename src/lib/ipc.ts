@@ -133,13 +133,13 @@ export const api = {
     trackId: string,
     plainLines: string[],
     modelId?: AlignModelId,
-    vocalSeparation?: boolean,
+    nwRefine?: boolean,
   ) =>
     invoke<LyricLine[]>("auto_align_lyrics_lines", {
       trackId,
       plainLines,
       modelId: modelId ?? null,
-      vocalSeparation: vocalSeparation ?? null,
+      nwRefine: nwRefine ?? null,
     }),
   autoAlignLyricsSyllablesDebug: (
     trackId: string,
@@ -148,7 +148,7 @@ export const api = {
       modelId?: AlignModelId;
       granularity?: AlignGranularity;
       vocalFilter?: boolean;
-      vocalSeparation?: boolean;
+      nwRefine?: boolean;
     },
   ) =>
     invoke<import("./types").SyllableAlignDebugResult>(
@@ -159,7 +159,7 @@ export const api = {
         modelId: options?.modelId ?? null,
         granularity: options?.granularity ?? null,
         vocalFilter: options?.vocalFilter ?? null,
-        vocalSeparation: options?.vocalSeparation ?? null,
+        nwRefine: options?.nwRefine ?? null,
       },
     ),
   onAlignModelProgress: (handler: (progress: AlignModelProgress) => void) =>

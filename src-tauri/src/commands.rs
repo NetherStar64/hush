@@ -762,7 +762,7 @@ pub async fn download_align_model(
     model_id: Option<crate::align::AlignModelId>,
 ) -> Result<crate::align::AlignModelStatus> {
     let id = model_id.unwrap_or_default();
-    state.align.ensure_model(&app, id).await?;
+    state.align.ensure_whisper_models(&app, id).await?;
     Ok(state.align.status(id))
 }
 
@@ -778,30 +778,20 @@ pub async fn auto_align_lyrics_lines(
     track_id: String,
     plain_lines: Vec<String>,
     model_id: Option<crate::align::AlignModelId>,
-    vocal_separation: Option<bool>,
+    nw_refine: Option<bool>,
 ) -> Result<Vec<crate::server::types::LyricLine>> {
     let model = model_id.unwrap_or_default();
-    let use_vocal_sep = vocal_separation.unwrap_or(true);
+    let use_nw_refine = nw_refine.unwrap_or(true);
     if let Some(hit) = state
         .align
-        .get_cached(&track_id, model, use_vocal_sep, &plain_lines)
+        .get_cached(&track_id, model, use_nw_refine, &plain_lines)
     {
         return Ok(hit);
     }
 
     let cancel = state.align.begin_run();
 
-    let vocal_sep_path = if use_vocal_sep {
-        Some(state.align.ensure_vocal_sep_model(&app, model).await?)
-    } else {
-        None
-    };
-    let (model_path, whisper_paths) = if model.is_whisper() {
-        let wp = state.align.ensure_whisper_models(&app, model).await?;
-        (wp.encoder.clone(), Some(wp))
-    } else {
-        (state.align.ensure_model(&app, model).await?, None)
-    };
+    let whisper_paths = state.align.ensure_whisper_models(&app, model).await?;
     let url = if let Some(local) = state.offline.local_url(&track_id) {
         local
     } else {
@@ -823,11 +813,10 @@ pub async fn auto_align_lyrics_lines(
             Some(&app_for_task),
             &track_id_for_task,
             model,
-            &model_path,
-            whisper_paths.as_ref(),
-            vocal_sep_path.as_deref(),
+            &whisper_paths,
             &url,
             &lines_for_task,
+            use_nw_refine,
             &cancel_for_task,
         )
     })
@@ -837,7 +826,7 @@ pub async fn auto_align_lyrics_lines(
     state.align.put_cached(
         &track_id,
         model,
-        use_vocal_sep,
+        use_nw_refine,
         &plain_lines,
         aligned.clone(),
     );
@@ -854,26 +843,16 @@ pub async fn auto_align_lyrics_syllables_debug(
     model_id: Option<crate::align::AlignModelId>,
     granularity: Option<crate::align::AlignGranularity>,
     vocal_filter: Option<bool>,
-    vocal_separation: Option<bool>,
+    nw_refine: Option<bool>,
 ) -> Result<crate::align::SyllableAlignDebugResult> {
-    let model = model_id.unwrap_or(crate::align::AlignModelId::Wav2Vec2LargeLv60);
+    let model = model_id.unwrap_or_default();
     let gran = granularity.unwrap_or_default();
-    let use_vocal_sep = vocal_separation.unwrap_or(true);
-    let filter = vocal_filter.unwrap_or(!use_vocal_sep);
+    let use_nw_refine = nw_refine.unwrap_or(true);
+    let filter = vocal_filter.unwrap_or(false);
 
     let cancel = state.align.begin_run();
 
-    let vocal_sep_path = if use_vocal_sep {
-        Some(state.align.ensure_vocal_sep_model(&app, model).await?)
-    } else {
-        None
-    };
-    let (model_path, whisper_paths) = if model.is_whisper() {
-        let wp = state.align.ensure_whisper_models(&app, model).await?;
-        (wp.encoder.clone(), Some(wp))
-    } else {
-        (state.align.ensure_model(&app, model).await?, None)
-    };
+    let whisper_paths = state.align.ensure_whisper_models(&app, model).await?;
     let url = if let Some(local) = state.offline.local_url(&track_id) {
         local
     } else {
@@ -894,13 +873,12 @@ pub async fn auto_align_lyrics_syllables_debug(
             Some(&app_for_task),
             &track_id_for_task,
             model,
-            &model_path,
-            whisper_paths.as_ref(),
-            vocal_sep_path.as_deref(),
+            &whisper_paths,
             &url,
             &lines,
             gran,
             filter,
+            use_nw_refine,
             &cancel_for_task,
         )
     })

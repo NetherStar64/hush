@@ -37,8 +37,8 @@ export function LyricsSourceMenu({
   const setAutoAlignUnsynced = useLyricsProvider((s) => s.setAutoAlignUnsynced);
   const alignModelId = useLyricsProvider((s) => s.alignModelId);
   const setAlignModelId = useLyricsProvider((s) => s.setAlignModelId);
-  const alignVocalSeparation = useLyricsProvider((s) => s.alignVocalSeparation);
-  const setAlignVocalSeparation = useLyricsProvider((s) => s.setAlignVocalSeparation);
+  const alignNwRefine = useLyricsProvider((s) => s.alignNwRefine);
+  const setAlignNwRefine = useLyricsProvider((s) => s.setAlignNwRefine);
   const alignSyncMode = useLyricsProvider((s) => s.alignSyncMode);
   const setAlignSyncMode = useLyricsProvider((s) => s.setAlignSyncMode);
   const stripLyricsTiming = useLyricsProvider((s) => s.stripLyricsTiming);
@@ -263,23 +263,23 @@ export function LyricsSourceMenu({
                 <button
                   type="button"
                   role="menuitemcheckbox"
-                  aria-checked={alignVocalSeparation}
+                  aria-checked={alignNwRefine}
                   className={styles.sourceToggleItem}
-                  onClick={() => setAlignVocalSeparation(!alignVocalSeparation)}
+                  onClick={() => setAlignNwRefine(!alignNwRefine)}
                 >
                   <span className={styles.sourceOptionMain}>
                     <span className={styles.sourceOptionTitleRow}>
                       <span className={styles.sourceOptionTitle}>
-                        Isolate vocals first
+                        Needleman–Wunsch refining
                       </span>
                     </span>
                     <span className={styles.sourceOptionHint}>
-                      Kim Vocal 2 ONNX (67 MB · strips instruments)
+                      Global DP chunk refinement (off = faster Stage 1)
                     </span>
                   </span>
                   <span
                     className={`${styles.sourceSwitch} ${
-                      alignVocalSeparation ? styles.sourceSwitchOn : ""
+                      alignNwRefine ? styles.sourceSwitchOn : ""
                     }`}
                     aria-hidden="true"
                   >
@@ -324,46 +324,6 @@ export function LyricsSourceMenu({
                   </button>
                 </div>
                 <div className={styles.sourceModelRow} role="group" aria-label="ML alignment model">
-                  <button
-                    type="button"
-                    className={`${styles.sourceModelPill} ${
-                      alignModelId === "wav2vec2-base" ? styles.sourceModelPillActive : ""
-                    }`}
-                    onClick={() => setAlignModelId("wav2vec2-base")}
-                    title="Wav2Vec2-Base 960h INT8 (95 MB · fast English)"
-                  >
-                    Base · 95 MB
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.sourceModelPill} ${
-                      alignModelId === "wav2vec2-large-lv60" ? styles.sourceModelPillActive : ""
-                    }`}
-                    onClick={() => setAlignModelId("wav2vec2-large-lv60")}
-                    title="Wav2Vec2-Large LV60-Self INT8 (355 MB · high-accuracy English)"
-                  >
-                    Large · 355 MB
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.sourceModelPill} ${
-                      alignModelId === "wav2vec2-base-fp32" ? styles.sourceModelPillActive : ""
-                    }`}
-                    onClick={() => setAlignModelId("wav2vec2-base-fp32")}
-                    title="Wav2Vec2-Base 960h FP32 (378 MB · unquantized English)"
-                  >
-                    FP32 · 378 MB
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.sourceModelPill} ${
-                      alignModelId === "mms-300m-fa" ? styles.sourceModelPillActive : ""
-                    }`}
-                    onClick={() => setAlignModelId("mms-300m-fa")}
-                    title="Meta MMS-300M Forced Aligner INT8 (356 MB · multilingual)"
-                  >
-                    MMS · 356 MB
-                  </button>
                   <button
                     type="button"
                     className={`${styles.sourceModelPill} ${

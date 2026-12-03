@@ -97,15 +97,11 @@ function initialAutoAlign(): boolean {
 }
 
 const VALID_ALIGN_MODELS: readonly AlignModelId[] = [
-  "wav2vec2-base",
-  "wav2vec2-large-lv60",
-  "wav2vec2-base-fp32",
-  "mms-300m-fa",
   "whisper-base",
   "whisper-small",
 ];
 
-const ALIGN_VOCAL_SEP_KEY = "hush.lyrics.alignVocalSep";
+const ALIGN_NW_REFINE_KEY = "hush.lyrics.alignNwRefine";
 const ALIGN_SYNC_MODE_KEY = "hush.lyrics.alignSyncMode";
 const STRIP_TIMING_KEY = "hush.lyrics.stripTiming";
 
@@ -115,15 +111,15 @@ function initialAlignModel(): AlignModelId {
     if (saved && VALID_ALIGN_MODELS.includes(saved)) {
       return saved;
     }
-    return "wav2vec2-large-lv60";
+    return "whisper-small";
   } catch {
-    return "wav2vec2-large-lv60";
+    return "whisper-small";
   }
 }
 
-function initialAlignVocalSep(): boolean {
+function initialAlignNwRefine(): boolean {
   try {
-    const saved = localStorage.getItem(ALIGN_VOCAL_SEP_KEY);
+    const saved = localStorage.getItem(ALIGN_NW_REFINE_KEY);
     return saved === null ? true : saved === "1";
   } catch {
     return true;
@@ -153,7 +149,7 @@ interface LyricsProviderStore {
   resolved: ResolvedLyricsInfo | null;
   autoAlignUnsynced: boolean;
   alignModelId: AlignModelId;
-  alignVocalSeparation: boolean;
+  alignNwRefine: boolean;
   alignSyncMode: AlignSyncMode;
   stripLyricsTiming: boolean;
   aligningTrackId: string | null;
@@ -163,7 +159,7 @@ interface LyricsProviderStore {
   setResolved: (info: ResolvedLyricsInfo | null) => void;
   setAutoAlignUnsynced: (enabled: boolean) => void;
   setAlignModelId: (modelId: AlignModelId) => void;
-  setAlignVocalSeparation: (enabled: boolean) => void;
+  setAlignNwRefine: (enabled: boolean) => void;
   setAlignSyncMode: (mode: AlignSyncMode) => void;
   setStripLyricsTiming: (enabled: boolean) => void;
   setAligning: (
@@ -179,7 +175,7 @@ export const useLyricsProvider = create<LyricsProviderStore>((set, get) => ({
   resolved: null,
   autoAlignUnsynced: initialAutoAlign(),
   alignModelId: initialAlignModel(),
-  alignVocalSeparation: initialAlignVocalSep(),
+  alignNwRefine: initialAlignNwRefine(),
   alignSyncMode: initialAlignSyncMode(),
   stripLyricsTiming: initialStripTiming(),
   aligningTrackId: null,
@@ -215,13 +211,13 @@ export const useLyricsProvider = create<LyricsProviderStore>((set, get) => ({
     set({ alignModelId });
   },
 
-  setAlignVocalSeparation: (alignVocalSeparation) => {
+  setAlignNwRefine: (alignNwRefine) => {
     try {
-      localStorage.setItem(ALIGN_VOCAL_SEP_KEY, alignVocalSeparation ? "1" : "0");
+      localStorage.setItem(ALIGN_NW_REFINE_KEY, alignNwRefine ? "1" : "0");
     } catch {
       // Storage can be unavailable in private/locked-down contexts.
     }
-    set({ alignVocalSeparation });
+    set({ alignNwRefine });
   },
 
   setAlignSyncMode: (alignSyncMode) => {

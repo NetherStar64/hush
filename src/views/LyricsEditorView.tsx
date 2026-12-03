@@ -190,6 +190,7 @@ export function LyricsEditorView() {
   const currentTrack = usePlayer((state) => state.track);
   const lyricsProvider = useLyricsProvider((state) => state.provider);
   const alignModelId = useLyricsProvider((state) => state.alignModelId);
+  const alignNwRefine = useLyricsProvider((state) => state.alignNwRefine);
   const setResolvedLyrics = useLyricsProvider((state) => state.setResolved);
   const playerStatus = usePlayer((state) => state.status);
   const playerPosition = usePlayer((state) => state.position);
@@ -812,6 +813,7 @@ export function LyricsEditorView() {
         trackId,
         nonEmpty.map((l) => l.text),
         alignModelId,
+        alignNwRefine,
       );
       if (!aligned.length) {
         toast("Auto-sync did not produce any timestamps.");
@@ -835,14 +837,14 @@ export function LyricsEditorView() {
         syncKind: "line",
         mlSynced: true,
       });
-      toast(`Auto-synced ${aligned.length} lines with Wav2Vec2.`);
+      toast(`Auto-synced ${aligned.length} lines with Whisper.`);
     } catch (err) {
       usePlayer.getState().reportError(String(err));
     } finally {
       unlisten?.();
       setAlignStatus(null);
     }
-  }, [trackId, alignStatus, toast, source, setResolvedLyrics, alignModelId]);
+  }, [trackId, alignStatus, toast, source, setResolvedLyrics, alignModelId, alignNwRefine]);
 
   const requestBack = () => {
     if (dirty) {
@@ -1002,7 +1004,7 @@ export function LyricsEditorView() {
           className={styles.toolButton}
           onClick={() => setSyllableDebugOpen(true)}
           disabled={!timedLines.length && !wordLines.length}
-          title="Align syllables/words independently per line with MMS-300M / Wav2Vec2 and inspect CTC predictions"
+          title="Align syllables/words with Whisper Cross-Attention DTW and inspect alignment diagnostics"
         >
           <Sparkles size={12} />
           ML Syllable Sync &amp; Debug
@@ -1062,7 +1064,7 @@ export function LyricsEditorView() {
             className={styles.toolButton}
             onClick={() => void handleAutoAlignLines()}
             disabled={Boolean(alignStatus) || !lines.length}
-            title="Auto-sync all lines to the audio using local Wav2Vec2 CTC model"
+            title="Auto-sync all lines to the audio using local Whisper ONNX model"
           >
             <Sparkles size={12} />
             {alignStatus ?? "Auto-sync lines (ML)"}

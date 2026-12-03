@@ -476,13 +476,7 @@ export interface EditorWaveform {
   peaks: number[];
 }
 
-export type AlignModelId =
-  | "wav2vec2-base"
-  | "wav2vec2-large-lv60"
-  | "wav2vec2-base-fp32"
-  | "mms-300m-fa"
-  | "whisper-base"
-  | "whisper-small";
+export type AlignModelId = "whisper-base" | "whisper-small";
 export type AlignGranularity = "syllables" | "words";
 export type AlignSyncMode = "lines" | "words" | "syllables";
 
@@ -559,7 +553,7 @@ export interface SyllableAlignDebugResult {
   modelId: AlignModelId;
   modelName: string;
   vocalFilter: boolean;
-  vocalSeparation: boolean;
+  nwRefine: boolean;
   granularity: AlignGranularity;
   hopMs: number;
   durationMs: number;
