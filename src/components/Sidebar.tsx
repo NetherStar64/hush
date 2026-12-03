@@ -7,6 +7,7 @@ import {
   ListMusic,
   Music,
   Settings,
+  Sparkles,
   Users,
 } from "lucide-react";
 import type { ComponentType } from "react";
@@ -24,6 +25,7 @@ interface NavEntry {
 
 const listenItems: NavEntry[] = [
   { to: "/", label: "Home", icon: Home, end: true },
+  { to: "/rewind", label: "Rewind", icon: Sparkles },
   { to: "/together", label: "Listen Together", icon: Handshake },
 ];
 

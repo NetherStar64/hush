@@ -3,6 +3,7 @@ import {
   Disc3,
   Download,
   FileText,
+  Info,
   ListPlus,
   Play,
   Plus,
@@ -23,6 +24,7 @@ import {
   useContextMenu,
   type ContextMenuPlaylistContext,
 } from "../../store/contextMenu";
+import { useInspector } from "../../store/inspector";
 import { useLibrary } from "../../store/library";
 import { useOffline } from "../../store/offline";
 import { usePlayer } from "../../store/player";
@@ -307,6 +309,18 @@ export function SongContextMenu() {
             >
               <Star size={15} fill={starred ? "currentColor" : "none"} />
               {starred ? "Remove from favorites" : "Add to favorites"}
+            </button>
+
+            <button
+              type="button"
+              className={ui.menuItem}
+              onClick={() => {
+                useInspector.getState().openTrack(song.id, song);
+                close();
+              }}
+            >
+              <Info size={15} />
+              Track info &amp; credits
             </button>
 
             <button
