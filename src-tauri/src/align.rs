@@ -419,8 +419,10 @@ pub struct AlignEngine {
     vocal_pcm_cache: VocalPcmCache,
     /// In-memory cache of `(track_id, model, vocal_sep, text_hash) -> line-aligned LyricLine[]`.
     line_cache: Arc<Mutex<HashMap<String, Vec<LyricLine>>>>,
-    /// Shared cancellation flag checked between downloads, vocal-sep chunks, and inference chunks.
-    cancel_flag: Arc<AtomicBool>,
+    /// Cancellation token for the currently active alignment run.
+    /// Starting a new run (`begin_run`) cancels any previous run's token so rapid
+    /// settings changes never clobber an in-flight cancellation.
+    active_cancel: Arc<Mutex<Arc<AtomicBool>>>,
 }
 
 impl AlignEngine {
@@ -433,20 +435,37 @@ impl AlignEngine {
             whisper_states: Arc::new(Mutex::new(HashMap::new())),
             vocal_pcm_cache: Arc::new(Mutex::new(Vec::new())),
             line_cache: Arc::new(Mutex::new(HashMap::new())),
-            cancel_flag: Arc::new(AtomicBool::new(false)),
+            active_cancel: Arc::new(Mutex::new(Arc::new(AtomicBool::new(false)))),
         }
     }
 
+    /// Cancel whichever alignment run is currently active.
     pub fn cancel(&self) {
-        self.cancel_flag.store(true, Ordering::SeqCst);
+        if let Ok(guard) = self.active_cancel.lock() {
+            guard.store(true, Ordering::SeqCst);
+        }
     }
 
-    pub fn reset_cancel(&self) {
-        self.cancel_flag.store(false, Ordering::SeqCst);
+    /// Start a new alignment run: immediately cancels any previous run's token
+    /// and returns a fresh uncancelled token exclusively for this run.
+    pub fn begin_run(&self) -> Arc<AtomicBool> {
+        let fresh = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = self.active_cancel.lock() {
+            guard.store(true, Ordering::SeqCst);
+            *guard = fresh.clone();
+        }
+        fresh
     }
 
-    fn check_cancelled(&self) -> Result<()> {
-        if self.cancel_flag.load(Ordering::Relaxed) {
+    fn current_cancel_token(&self) -> Arc<AtomicBool> {
+        self.active_cancel
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| Arc::new(AtomicBool::new(false)))
+    }
+
+    fn check_cancelled(cancel: &AtomicBool) -> Result<()> {
+        if cancel.load(Ordering::Relaxed) {
             Err(HushError::Other("Alignment cancelled.".into()))
         } else {
             Ok(())
@@ -553,8 +572,9 @@ impl AlignEngine {
         let mut downloaded: u64 = 0;
         let mut last_emit: u64 = 0;
 
+        let cancel = self.current_cancel_token();
         while let Some(chunk) = stream.next().await {
-            if self.cancel_flag.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) {
                 drop(file);
                 let _ = tokio::fs::remove_file(&tmp_path).await;
                 return Err(HushError::Other("Alignment cancelled.".into()));
@@ -635,8 +655,9 @@ impl AlignEngine {
         let mut downloaded: u64 = 0;
         let mut last_emit: u64 = 0;
 
+        let cancel = self.current_cancel_token();
         while let Some(chunk) = stream.next().await {
-            if self.cancel_flag.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) {
                 drop(file);
                 let _ = tokio::fs::remove_file(&tmp_path).await;
                 return Err(HushError::Other("Alignment cancelled.".into()));
@@ -770,8 +791,9 @@ impl AlignEngine {
         let mut downloaded: u64 = 0;
         let mut last_emit: u64 = 0;
 
+        let cancel = self.current_cancel_token();
         while let Some(chunk) = stream.next().await {
-            if self.cancel_flag.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) {
                 drop(file);
                 let _ = tokio::fs::remove_file(&tmp_path).await;
                 return Err(HushError::Other("Alignment cancelled.".into()));
@@ -817,6 +839,7 @@ impl AlignEngine {
         model_id: AlignModelId,
         model_path: &Path,
         pcm: &[f32],
+        cancel: &AtomicBool,
     ) -> Result<FrameLogProbs> {
         let mut guard = self
             .sessions
@@ -843,7 +866,7 @@ impl AlignEngine {
             .get_mut(&model_id)
             .ok_or_else(|| HushError::Other("ONNX session unavailable.".into()))?;
 
-        run_chunked_ctc(session, pcm, model_id.vocab_size(), &self.cancel_flag)
+        run_chunked_ctc(session, pcm, model_id.vocab_size(), cancel)
     }
 
     fn prepare_pcm_blocking(
@@ -853,6 +876,7 @@ impl AlignEngine {
         audio_uri: &str,
         vocal_sep_path: Option<&Path>,
         vocal_filter: bool,
+        cancel: &AtomicBool,
     ) -> Result<Vec<f32>> {
         let mut pcm = if let Some(sep_path) = vocal_sep_path {
             if let Some(hit) = self.vocal_pcm_cache.lock().ok().and_then(|g| {
@@ -894,7 +918,7 @@ impl AlignEngine {
                 let vocals = crate::vocal_sep::separate_vocals_16k(
                     session,
                     audio_uri,
-                    &self.cancel_flag,
+                    cancel,
                     |done, total| {
                         if let Some(app_handle) = app {
                             let _ = app_handle.emit(
@@ -991,7 +1015,9 @@ impl AlignEngine {
         vocal_sep_path: Option<&Path>,
         audio_uri: &str,
         plain_lines: &[String],
+        cancel: &AtomicBool,
     ) -> Result<Vec<LyricLine>> {
+        Self::check_cancelled(cancel)?;
         let non_empty: Vec<String> = plain_lines
             .iter()
             .map(|l| l.trim().to_string())
@@ -1004,8 +1030,15 @@ impl AlignEngine {
         // Only apply the aggressive 120-4200 Hz bandpass when NOT using ML vocal separation;
         // Kim_Vocal_2 already isolates vocals cleanly without muffling upper vocal harmonics.
         let use_bandpass = vocal_sep_path.is_none() && !model_id.is_whisper();
-        let pcm =
-            self.prepare_pcm_blocking(app, model_id, audio_uri, vocal_sep_path, use_bandpass)?;
+        let pcm = self.prepare_pcm_blocking(
+            app,
+            model_id,
+            audio_uri,
+            vocal_sep_path,
+            use_bandpass,
+            cancel,
+        )?;
+        Self::check_cancelled(cancel)?;
 
         if let Some(app_handle) = app {
             let _ = app_handle.emit(
@@ -1023,8 +1056,8 @@ impl AlignEngine {
         if model_id.is_whisper() {
             let wp = whisper_paths
                 .ok_or_else(|| HushError::Other("Whisper model paths missing.".into()))?;
-            let cancel = &self.cancel_flag;
             return self.with_whisper_state(wp, |ws| {
+                Self::check_cancelled(cancel)?;
                 crate::whisper_align::whisper_align_lines(
                     ws,
                     &pcm,
@@ -1061,8 +1094,8 @@ impl AlignEngine {
             });
         }
 
-        self.check_cancelled()?;
-        let log_probs = self.run_inference(model_id, model_path, &pcm)?;
+        Self::check_cancelled(cancel)?;
+        let log_probs = self.run_inference(model_id, model_path, &pcm, cancel)?;
         ctc_viterbi_align_lines(&log_probs, model_id, &non_empty)
     }
 
@@ -1082,15 +1115,24 @@ impl AlignEngine {
         timed_lines: &[LyricLine],
         granularity: AlignGranularity,
         vocal_filter: bool,
+        cancel: &AtomicBool,
     ) -> Result<SyllableAlignDebugResult> {
+        Self::check_cancelled(cancel)?;
         let started = Instant::now();
         if timed_lines.is_empty() {
             return Err(HushError::Other("No timed lines to align.".into()));
         }
 
         let vocal_separation = vocal_sep_path.is_some();
-        let pcm =
-            self.prepare_pcm_blocking(app, model_id, audio_uri, vocal_sep_path, vocal_filter)?;
+        let pcm = self.prepare_pcm_blocking(
+            app,
+            model_id,
+            audio_uri,
+            vocal_sep_path,
+            vocal_filter,
+            cancel,
+        )?;
+        Self::check_cancelled(cancel)?;
 
         if let Some(app_handle) = app {
             let _ = app_handle.emit(
@@ -1108,8 +1150,8 @@ impl AlignEngine {
         if model_id.is_whisper() {
             let wp = whisper_paths
                 .ok_or_else(|| HushError::Other("Whisper model paths missing.".into()))?;
-            let cancel = &self.cancel_flag;
             return self.with_whisper_state(wp, |ws| {
+                Self::check_cancelled(cancel)?;
                 crate::whisper_align::whisper_align_syllables_debug(
                     ws,
                     &pcm,
@@ -1149,8 +1191,8 @@ impl AlignEngine {
             });
         }
 
-        self.check_cancelled()?;
-        let log_probs = self.run_inference(model_id, model_path, &pcm)?;
+        Self::check_cancelled(cancel)?;
+        let log_probs = self.run_inference(model_id, model_path, &pcm, cancel)?;
         let duration_ms = ((log_probs.frames as f64) * FRAME_MS).round() as u64;
 
         let mut debug_lines = Vec::with_capacity(timed_lines.len());

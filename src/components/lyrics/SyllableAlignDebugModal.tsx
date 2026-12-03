@@ -352,6 +352,15 @@ export function SyllableAlignDebugModal({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, running]);
 
+  // Cancel any in-flight alignment when the user changes model/mode/audio settings or closes the modal.
+  const runningRef = useRef(false);
+  runningRef.current = running;
+  useEffect(() => {
+    if (runningRef.current) {
+      cancelAlignment();
+    }
+  }, [modelId, syncMode, vocalSeparation, vocalFilter, open]);
+
   const runAlignment = async () => {
     if (!trackId || !lines.length || running) return;
     setRunning(true);

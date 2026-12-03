@@ -92,6 +92,13 @@ interface LyricsPanelProps {
   className?: string;
 }
 
+function AlignStatusBanner({ trackId }: { trackId: string }) {
+  const aligningTrackId = useLyricsProvider((state) => state.aligningTrackId);
+  const alignStatusText = useLyricsProvider((state) => state.alignStatusText);
+  if (aligningTrackId !== trackId || !alignStatusText) return null;
+  return <div className={styles.lyricsCredits}>{alignStatusText}</div>;
+}
+
 /** Ambient synced lyrics with full Bloom renderer: continuous line-level sweep,
  *  analytic spring lift with monotonic floatCap, center-outward letter emphasis
  *  waves, breathing 3-dot interludes, text-shadow depth blur, duet alignment,
@@ -108,8 +115,6 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   const alignVocalSeparation = useLyricsProvider((state) => state.alignVocalSeparation);
   const alignSyncMode = useLyricsProvider((state) => state.alignSyncMode);
   const stripLyricsTiming = useLyricsProvider((state) => state.stripLyricsTiming);
-  const aligningTrackId = useLyricsProvider((state) => state.aligningTrackId);
-  const alignStatusText = useLyricsProvider((state) => state.alignStatusText);
   const setAligning = useLyricsProvider((state) => state.setAligning);
   const showMidInterludes = useSettings(
     (state) => state.settings?.lyricsInterludeDots ?? true,
@@ -1229,9 +1234,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   } else if (lyrics?.plain) {
     body = (
       <div className={`${styles.lyricsScroll} ${className}`} ref={scrollerRef}>
-        {aligningTrackId === trackId && alignStatusText ? (
-          <div className={styles.lyricsCredits}>{alignStatusText}</div>
-        ) : null}
+        <AlignStatusBanner trackId={trackId} />
         <div className={styles.lyricsPlain}>{lyrics.plain}</div>
       </div>
     );

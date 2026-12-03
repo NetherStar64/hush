@@ -1025,6 +1025,42 @@ fn build_aligned_words_for_line(
     (aligned_words, line_f0, line_f1)
 }
 
+/// Extract an unclipped, peak-normalized 20 ms attention activity curve for one line.
+fn extract_line_attention_curve(
+    weights: &[Vec<f32>],
+    ts0: usize,
+    te0: usize,
+    line_f0: usize,
+    line_f1: usize,
+    valid_frames: usize,
+    chunk_origin_ms: u64,
+) -> (u64, u64, Vec<f32>) {
+    let vf0 = line_f0.saturating_sub(5);
+    let vf1 = (line_f1 + 6).min(valid_frames).max(vf0 + 1);
+    let mut raw = vec![0.0f32; vf1 - vf0];
+    let mut peak_mx = 2.5f32;
+    for (idx, f) in (vf0..vf1).enumerate() {
+        let mut mx = f32::NEG_INFINITY;
+        for row in &weights[ts0..te0] {
+            if row[f] > mx {
+                mx = row[f];
+            }
+        }
+        raw[idx] = mx;
+        if mx > peak_mx {
+            peak_mx = mx;
+        }
+    }
+    let denom = (peak_mx + 1.0).max(3.5);
+    let act: Vec<f32> = raw
+        .into_iter()
+        .map(|mx| ((mx + 1.0) / denom).clamp(0.0, 1.0))
+        .collect();
+    let win_start_ms = chunk_origin_ms + ((vf0 as f64) * FRAME_MS).round() as u64;
+    let win_end_ms = chunk_origin_ms + ((vf1 as f64) * FRAME_MS).round() as u64;
+    (win_start_ms, win_end_ms, act)
+}
+
 /// 3-Stage Needleman–Wunsch Global Whisper Cross-Attention DTW forced aligner.
 ///
 /// 1. Encodes fixed-grid 30s chunks (25s step, 5s overlap) once.
@@ -1078,6 +1114,7 @@ fn whisper_align_words_core(
     let mut encoded_chunks = Vec::with_capacity(num_chunks);
     let mut preview_results: Vec<Option<WhisperAlignedLine>> =
         (0..lines.len()).map(|_| None).collect();
+    let mut preview_chunk_counts: Vec<usize> = vec![0usize; num_chunks];
     let mut preview_line_cursor = 0usize;
 
     for (c_idx, &start_sample) in chunk_starts.iter().enumerate() {
@@ -1183,14 +1220,24 @@ fn whisper_align_words_core(
                         let e_ms = aligned_words.last().map(|x| x.end_ms).unwrap_or(
                             chunk_origin_ms + (((lf1 + 1) as f64) * FRAME_MS).round() as u64,
                         );
+                        let (win_start_ms, win_end_ms, act) = extract_line_attention_curve(
+                            &w,
+                            ts0,
+                            te0,
+                            lf0,
+                            lf1,
+                            valid_frames,
+                            chunk_origin_ms,
+                        );
                         preview_results[*line_idx] = Some(WhisperAlignedLine {
                             start_ms: s_ms,
                             end_ms: e_ms.max(s_ms + 150),
-                            window_start_ms: s_ms,
-                            window_end_ms: e_ms.max(s_ms + 150),
+                            window_start_ms: win_start_ms,
+                            window_end_ms: win_end_ms.max(win_start_ms + 150),
                             words: aligned_words,
-                            vocal_activity: Vec::new(),
+                            vocal_activity: act,
                         });
+                        preview_chunk_counts[c_idx] += 1;
                         preview_line_cursor = line_idx + 1;
                         any_preview = true;
                     }
@@ -1216,6 +1263,64 @@ fn whisper_align_words_core(
     }
     let encode_ms = t_encode_start.elapsed().as_millis() as u64;
 
+    // -----------------------------------------------------------------------
+    // High-confidence fast-path: if Stage 1's sequential pass already aligned
+    // every line cleanly with strong confidence, skip Stage 2 DP & Stage 3.
+    // -----------------------------------------------------------------------
+    let stage1_all_aligned =
+        preview_line_cursor == lines.len() && preview_results.iter().all(|r| r.is_some());
+    let (stage1_mean_conf, stage1_low_frac) = if stage1_all_aligned {
+        let mut sum_c = 0.0f32;
+        let mut low_n = 0usize;
+        for item in preview_results.iter().flatten() {
+            let lc = if item.words.is_empty() {
+                0.0
+            } else {
+                item.words.iter().map(|w| w.confidence).sum::<f32>() / (item.words.len() as f32)
+            };
+            sum_c += lc;
+            if lc < 0.25 {
+                low_n += 1;
+            }
+        }
+        (
+            sum_c / (lines.len().max(1) as f32),
+            (low_n as f32) / (lines.len().max(1) as f32),
+        )
+    } else {
+        (0.0, 1.0)
+    };
+    let fast_path_ok = stage1_all_aligned && stage1_mean_conf >= 0.48 && stage1_low_frac <= 0.15;
+
+    let (
+        mut results,
+        algorithm_name,
+        num_blocks,
+        dp_ms,
+        dtw_ms,
+        chunk_line_counts,
+        block_traces,
+        scores,
+    ) = if fast_path_ok {
+        let detail = format!(
+            "High-confidence Stage 1 ({:.0}%) — skipped Stage 2 DP",
+            stage1_mean_conf * 100.0
+        );
+        on_progress(100, 100, &detail);
+        (
+            preview_results,
+            format!(
+                "Fast-Path Sequential DTW · Stage 2 skipped ({:.0}% conf)",
+                stage1_mean_conf * 100.0
+            ),
+            0usize,
+            0u64,
+            0u64,
+            preview_chunk_counts,
+            Vec::new(),
+            Vec::new(),
+        )
+    } else {
     // -----------------------------------------------------------------------
     // Stage 2 (40% -> 75%): Global Needleman–Wunsch block-to-chunk assignment
     // -----------------------------------------------------------------------
@@ -1280,6 +1385,7 @@ fn whisper_align_words_core(
             .sum::<usize>()
             .max(1);
 
+        let mut last_reported_pct = 35usize;
         for (b_idx, block) in blocks.iter().enumerate() {
             let center = (b_idx * (num_chunks - 1)) / num_blocks.saturating_sub(1).max(1);
             let lo = center.saturating_sub(half_band);
@@ -1305,11 +1411,13 @@ fn whisper_align_words_core(
                     scores[b_idx][c_idx] = Some(mean_p);
                 }
                 evals_done += 1;
-                if evals_done.is_multiple_of(2) || evals_done == total_evals {
+                let pct = 40 + (evals_done * 35) / total_evals;
+                if pct >= last_reported_pct + 5 || evals_done == total_evals {
+                    last_reported_pct = pct;
                     let detail = format!(
                         "Stage 2/3 · Global Needleman–Wunsch scoring ({evals_done}/{total_evals})"
                     );
-                    on_progress(40 + (evals_done * 35) / total_evals, 100, &detail);
+                    on_progress(pct, 100, &detail);
                 }
             }
         }
@@ -1385,6 +1493,7 @@ fn whisper_align_words_core(
         .max(1);
     let mut done_chunks = 0usize;
     let mut committed_total = 0usize;
+    let mut last_stage3_partial = Instant::now();
 
     type WordTokSpan = (String, usize, usize);
 
@@ -1489,21 +1598,15 @@ fn whisper_align_words_core(
                 chunk_origin_ms + (((line_f1 + 1) as f64) * FRAME_MS).round() as u64
             });
 
-            let vf0 = line_f0.saturating_sub(5);
-            let vf1 = (line_f1 + 6).min(enc.valid_frames).max(vf0 + 1);
-            let mut act = vec![0.0f32; vf1 - vf0];
-            for (idx, f) in (vf0..vf1).enumerate() {
-                let mut mx = f32::NEG_INFINITY;
-                for row in &weights[ts0..te0] {
-                    if row[f] > mx {
-                        mx = row[f];
-                    }
-                }
-                act[idx] = ((mx + 1.0) / 4.0).clamp(0.0, 1.0);
-            }
-
-            let win_start_ms = chunk_origin_ms + ((vf0 as f64) * FRAME_MS).round() as u64;
-            let win_end_ms = chunk_origin_ms + ((vf1 as f64) * FRAME_MS).round() as u64;
+            let (win_start_ms, win_end_ms, act) = extract_line_attention_curve(
+                &weights,
+                ts0,
+                te0,
+                line_f0,
+                line_f1,
+                enc.valid_frames,
+                chunk_origin_ms,
+            );
 
             results[*line_idx] = Some(WhisperAlignedLine {
                 start_ms: s_ms,
@@ -1517,11 +1620,25 @@ fn whisper_align_words_core(
         }
 
         done_chunks += 1;
-        if done_chunks < active_chunks {
+        if done_chunks < active_chunks && last_stage3_partial.elapsed().as_millis() >= 2_500 {
+            last_stage3_partial = Instant::now();
             let partial = build_partial_lyric_lines(&results, lines, partial_granularity, total_ms);
             on_partial(partial, committed_total);
         }
     }
+
+    let dtw_ms = t_dtw_start.elapsed().as_millis() as u64;
+    (
+        results,
+        "3-Stage Needleman–Wunsch Global DP + Cross-Attention DTW".to_string(),
+        num_blocks,
+        dp_ms,
+        dtw_ms,
+        chunk_line_counts,
+        block_traces,
+        scores,
+    )
+    };
 
     // Fill any unaligned trailing lines proportionally up to track end and prevent
     // consecutive lines from overlapping.
@@ -1613,10 +1730,9 @@ fn whisper_align_words_core(
         }
     }
 
-    let dtw_ms = t_dtw_start.elapsed().as_millis() as u64;
     on_progress(100, 100, "Done");
     let diagnostics = AlignDiagnostics {
-        algorithm: "3-Stage Needleman–Wunsch Global DP + Cross-Attention DTW".to_string(),
+        algorithm: algorithm_name,
         num_chunks,
         num_blocks,
         encode_ms,

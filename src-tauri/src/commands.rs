@@ -788,7 +788,7 @@ pub async fn auto_align_lyrics_lines(
         return Ok(hit);
     }
 
-    state.align.reset_cancel();
+    let cancel = state.align.begin_run();
 
     let vocal_sep_path = if use_vocal_sep {
         Some(state.align.ensure_vocal_sep_model(&app, model).await?)
@@ -816,6 +816,7 @@ pub async fn auto_align_lyrics_lines(
     let lines_for_task = plain_lines.clone();
     let app_for_task = app.clone();
     let track_id_for_task = track_id.clone();
+    let cancel_for_task = cancel.clone();
     let aligned = tauri::async_runtime::spawn_blocking(move || {
         engine.align_lines_blocking(
             Some(&app_for_task),
@@ -826,6 +827,7 @@ pub async fn auto_align_lyrics_lines(
             vocal_sep_path.as_deref(),
             &url,
             &lines_for_task,
+            &cancel_for_task,
         )
     })
     .await
@@ -858,7 +860,7 @@ pub async fn auto_align_lyrics_syllables_debug(
     let use_vocal_sep = vocal_separation.unwrap_or(true);
     let filter = vocal_filter.unwrap_or(!use_vocal_sep);
 
-    state.align.reset_cancel();
+    let cancel = state.align.begin_run();
 
     let vocal_sep_path = if use_vocal_sep {
         Some(state.align.ensure_vocal_sep_model(&app, model).await?)
@@ -885,6 +887,7 @@ pub async fn auto_align_lyrics_syllables_debug(
     let engine = state.align.clone();
     let app_for_task = app.clone();
     let track_id_for_task = track_id.clone();
+    let cancel_for_task = cancel.clone();
     tauri::async_runtime::spawn_blocking(move || {
         engine.align_syllables_blocking(
             Some(&app_for_task),
@@ -897,6 +900,7 @@ pub async fn auto_align_lyrics_syllables_debug(
             &lines,
             gran,
             filter,
+            &cancel_for_task,
         )
     })
     .await
