@@ -815,9 +815,11 @@ pub async fn auto_align_lyrics_lines(
     let engine = state.align.clone();
     let lines_for_task = plain_lines.clone();
     let app_for_task = app.clone();
+    let track_id_for_task = track_id.clone();
     let aligned = tauri::async_runtime::spawn_blocking(move || {
         engine.align_lines_blocking(
             Some(&app_for_task),
+            &track_id_for_task,
             model,
             &model_path,
             whisper_paths.as_ref(),
@@ -882,9 +884,11 @@ pub async fn auto_align_lyrics_syllables_debug(
 
     let engine = state.align.clone();
     let app_for_task = app.clone();
+    let track_id_for_task = track_id.clone();
     tauri::async_runtime::spawn_blocking(move || {
         engine.align_syllables_blocking(
             Some(&app_for_task),
+            &track_id_for_task,
             model,
             &model_path,
             whisper_paths.as_ref(),

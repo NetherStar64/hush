@@ -250,6 +250,7 @@ export function SyllableAlignDebugModal({
   const [result, setResult] = useState<SyllableAlignDebugResult | null>(null);
   const [filter, setFilter] = useState<DebugFilter>("all");
   const [highlightedLine, setHighlightedLine] = useState<number | null>(null);
+  const [showTrace, setShowTrace] = useState(true);
   const [playheadMs, setPlayheadMs] = useState<number | null>(null);
   const cardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const playerTrackId = usePlayer((s) => s.track?.id ?? null);
@@ -375,11 +376,11 @@ export function SyllableAlignDebugModal({
           const mb = (progress.downloaded / (1024 * 1024)).toFixed(0);
           setStatusText(`Downloading model…${pct} (${mb} MB)`);
         } else if (progress.stage === "separating") {
-          setStatusText(`Separating vocals…${pct}`);
+          setStatusText(progress.detail ?? `Separating vocals…${pct}`);
         } else if (progress.stage === "aligning") {
-          setStatusText(`Aligning…${pct}`);
+          setStatusText(progress.detail ?? `Aligning…${pct}`);
         } else if (progress.stage === "ready") {
-          setStatusText("Aligning…");
+          setStatusText("Model ready — starting alignment…");
         }
       });
     } catch {
@@ -653,6 +654,132 @@ export function SyllableAlignDebugModal({
               playheadMs={playheadMs}
               onSelectLine={jumpToLine}
             />
+
+            {result.diagnostics ? (
+              <div className={styles.debugTracePanel}>
+                <button
+                  type="button"
+                  className={styles.debugTraceToggle}
+                  onClick={() => setShowTrace((v) => !v)}
+                >
+                  <span>
+                    <strong>Algorithm trace:</strong> {result.diagnostics.algorithm}
+                  </span>
+                  <span className={styles.debugTraceTimings}>
+                    Encode {(result.diagnostics.encodeMs / 1000).toFixed(1)}s · DP{" "}
+                    {(result.diagnostics.dpMs / 1000).toFixed(1)}s · DTW{" "}
+                    {(result.diagnostics.dtwMs / 1000).toFixed(1)}s ·{" "}
+                    {showTrace ? "Hide" : "Show"} ({result.diagnostics.blocks.length} blocks)
+                  </span>
+                </button>
+                {showTrace ? (
+                  <div className={styles.debugTraceBody}>
+                    {result.diagnostics.scoreMatrix?.length ? (
+                      <div className={styles.debugNwWrap}>
+                        <div className={styles.debugNwLabel}>
+                          Needleman–Wunsch DP Matrix (rows: blocks, cols: 25s chunks · green = chosen path)
+                        </div>
+                        <div
+                          className={styles.debugNwGrid}
+                          style={{
+                            gridTemplateColumns: `46px repeat(${result.diagnostics.numChunks}, minmax(16px, 1fr))`,
+                          }}
+                        >
+                          <span className={styles.debugNwCorner} />
+                          {Array.from({ length: result.diagnostics.numChunks }, (_, cIdx) => (
+                            <span key={cIdx} className={styles.debugNwColHead}>
+                              C{cIdx}
+                            </span>
+                          ))}
+                          {result.diagnostics.scoreMatrix.map((row, bIdx) => {
+                            const blk = result.diagnostics?.blocks[bIdx];
+                            return (
+                              <div key={bIdx} className={styles.debugNwRowFrag}>
+                                <button
+                                  type="button"
+                                  className={styles.debugNwRowHead}
+                                  onClick={() => blk && jumpToLine(blk.lineStart)}
+                                  title={blk ? `B${bIdx}: ${blk.preview}` : `B${bIdx}`}
+                                >
+                                  B{bIdx}
+                                </button>
+                                {row.map((val, cIdx) => {
+                                  const isPath = blk?.assignedChunk === cIdx;
+                                  const pct = val != null ? Math.round(val * 100) : null;
+                                  return (
+                                    <button
+                                      key={cIdx}
+                                      type="button"
+                                      className={`${styles.debugNwCell} ${
+                                        isPath ? styles.debugNwCellPath : ""
+                                      }`}
+                                      style={{
+                                        background:
+                                          val == null
+                                            ? "rgba(255,255,255,0.02)"
+                                            : isPath
+                                              ? `rgba(74, 222, 128, ${0.28 + val * 0.65})`
+                                              : `rgba(120, 170, 255, ${0.08 + val * 0.65})`,
+                                      }}
+                                      onClick={() => blk && jumpToLine(blk.lineStart)}
+                                      title={`B${bIdx} (L${(blk?.lineStart ?? 0) + 1}–${(blk?.lineEnd ?? 0) + 1}) × C${cIdx} (${formatLrcTime(cIdx * 25_000)}): ${pct != null ? `${pct}%` : "outside band"}${isPath ? " · CHOSEN" : ""}`}
+                                    >
+                                      {pct != null ? pct : ""}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : null}
+                    <div className={styles.debugChunkChips}>
+                      {result.diagnostics.chunkLineCounts.map((cnt, cIdx) => (
+                        <span
+                          key={cIdx}
+                          className={`${styles.debugChunkChip} ${
+                            cnt === 0 ? styles.debugChunkChipEmpty : ""
+                          }`}
+                          title={`Chunk #${cIdx} (${formatLrcTime(cIdx * 25_000)}): ${cnt} lines assigned`}
+                        >
+                          C{cIdx} · {cnt === 0 ? "skip" : `${cnt}L`}
+                        </span>
+                      ))}
+                    </div>
+                    <div className={styles.debugTraceList}>
+                      {result.diagnostics.blocks.map((b) => (
+                        <button
+                          key={b.blockIndex}
+                          type="button"
+                          className={styles.debugTraceRow}
+                          onClick={() => jumpToLine(b.lineStart)}
+                        >
+                          <span className={styles.debugTraceColId}>
+                            B{b.blockIndex} (L{b.lineStart + 1}–{b.lineEnd + 1})
+                          </span>
+                          <span className={styles.debugTraceColChunk}>
+                            → C{b.assignedChunk} ({formatLrcTime(b.chunkStartMs)})
+                          </span>
+                          <span className={styles.debugTraceColScore}>
+                            {Math.round(b.score * 100)}%
+                            {b.runnerUpChunk != null && b.runnerUpScore != null
+                              ? ` (2nd: C${b.runnerUpChunk} ${Math.round(b.runnerUpScore * 100)}%)`
+                              : ""}
+                          </span>
+                          {b.skippedChunksBefore > 0 ? (
+                            <span className={styles.debugTraceGapTag}>
+                              +{b.skippedChunksBefore} gap
+                            </span>
+                          ) : null}
+                          <span className={styles.debugTraceColText}>{b.preview}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             <div className={styles.debugList}>
               {visibleLines.map(({ line, issue }) => {

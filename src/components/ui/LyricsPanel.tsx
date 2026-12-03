@@ -269,6 +269,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
     let cancelled = false;
     let inFlight = true;
     let unlisten: (() => void) | null = null;
+    let unlistenPartial: (() => void) | null = null;
     setAligning(trackId, "Auto-syncing lyrics…", null);
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -277,10 +278,29 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
         inFlight = false;
         void api.cancelAlignment().catch(() => {});
         unlisten?.();
+        unlistenPartial?.();
         setAligning(null, null, null);
       }
     };
     window.addEventListener("keydown", onKeyDown);
+
+    void api
+      .onAlignPartialLines((partial) => {
+        if (
+          cancelled ||
+          partial.trackId !== trackId ||
+          partial.modelId !== alignModelId ||
+          !partial.lines.length
+        ) {
+          return;
+        }
+        setMlAlignedLines(partial.lines);
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlistenPartial = fn;
+      })
+      .catch(() => {});
 
     void api
       .onAlignModelProgress((progress) => {
@@ -365,6 +385,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
         inFlight = false;
         window.removeEventListener("keydown", onKeyDown);
         unlisten?.();
+        unlistenPartial?.();
         if (!cancelled) setAligning(null, null, null);
       });
 
@@ -375,6 +396,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
         void api.cancelAlignment().catch(() => {});
       }
       unlisten?.();
+      unlistenPartial?.();
       setAligning(null, null, null);
     };
   }, [

@@ -19,8 +19,8 @@ use rustfft::num_complex::Complex;
 use rustfft::FftPlanner;
 
 use crate::align::{
-    split_line_into_units, AlignGranularity, AlignModelId, AlignedLineDebug, AlignedSyllableDebug,
-    SyllableAlignDebugResult,
+    split_line_into_units, AlignBlockTrace, AlignDiagnostics, AlignGranularity, AlignModelId,
+    AlignedLineDebug, AlignedSyllableDebug, SyllableAlignDebugResult,
 };
 use crate::error::{HushError, Result};
 use crate::server::types::{LyricLine, LyricSyllable};
@@ -459,7 +459,13 @@ fn median_filter_7(row: &[f32]) -> Vec<f32> {
     out
 }
 
-/// Dynamic Time Warping on a `[M, T]` cost matrix (`-attention_weights`).
+/// Semi-global Dynamic Time Warping on a `[M, T]` cost matrix (`-attention_weights`).
+///
+/// Allows free leading silence (`cost[0][j] = 0.0`) and free trailing silence
+/// (backtracking from the best ending frame `argmin_j cost[M][j]`) so the first
+/// word of a chunk is never pinned to `t = 0` and the last word is never stretched
+/// across trailing instrumental pauses.
+///
 /// Returns `(start_frame, end_frame)` (inclusive, relative to `0..T`) for each token `0..M`.
 pub fn dtw_align_matrix(weights: &[Vec<f32>]) -> Vec<(usize, usize)> {
     let m = weights.len();
@@ -473,14 +479,19 @@ pub fn dtw_align_matrix(weights: &[Vec<f32>]) -> Vec<(usize, usize)> {
 
     let mut cost = vec![vec![f32::INFINITY; t + 1]; m + 1];
     let mut trace = vec![vec![0u8; t + 1]; m + 1];
-    cost[0][0] = 0.0;
+    // Free leading silence: token 0 may begin at any frame j ∈ 0..=t.
+    cost[0].fill(0.0);
+
+    // Small per-frame stay bias so DTW prefers crisp vocal peaks over stretching
+    // a single token across multi-second flat silence.
+    const STAY_PENALTY: f32 = 0.15;
 
     for i in 1..=m {
         for j in 1..=t {
             let c = -weights[i - 1][j - 1];
             let diag = cost[i - 1][j - 1];
             let up = cost[i - 1][j];
-            let left = cost[i][j - 1];
+            let left = cost[i][j - 1] + STAY_PENALTY;
 
             let (best, dir) = if diag <= up && diag <= left {
                 (diag, 0u8)
@@ -494,9 +505,19 @@ pub fn dtw_align_matrix(weights: &[Vec<f32>]) -> Vec<(usize, usize)> {
         }
     }
 
+    // Free trailing silence: backtrack from the best ending frame j ∈ 1..=t.
+    let mut best_j = t;
+    let mut best_end_cost = cost[m][t];
+    for (j, &val) in cost[m].iter().enumerate().take(t + 1).skip(1) {
+        if val < best_end_cost {
+            best_end_cost = val;
+            best_j = j;
+        }
+    }
+
     let mut tok_first = vec![usize::MAX; m];
     let mut tok_last = vec![0usize; m];
-    let (mut i, mut j) = (m, t);
+    let (mut i, mut j) = (m, best_j);
     while i > 0 && j > 0 {
         let ti = i - 1;
         let fj = j - 1;
@@ -676,18 +697,353 @@ struct WhisperAlignedLine {
     vocal_activity: Vec<f32>,
 }
 
-/// Core sliding-window Whisper Cross-Attention DTW forced aligner.
+fn build_partial_lyric_lines(
+    results: &[Option<WhisperAlignedLine>],
+    lines: &[String],
+    granularity: Option<AlignGranularity>,
+    total_ms: u64,
+) -> Vec<LyricLine> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut prev_end_ms = 0u64;
+    for (i, text) in lines.iter().enumerate() {
+        if let Some(item) = &results[i] {
+            let cs = item.start_ms.max(prev_end_ms);
+            let ce = item.end_ms.max(cs + 150).min(total_ms.max(cs + 150));
+            prev_end_ms = ce;
+            let syllables = granularity.map(|gran| {
+                let syl_debugs: Vec<AlignedSyllableDebug> = match gran {
+                    AlignGranularity::Words => item.words.clone(),
+                    AlignGranularity::Syllables => {
+                        let mut s_out = Vec::new();
+                        for w in &item.words {
+                            let mut parts =
+                                split_line_into_units(&w.text, AlignGranularity::Syllables);
+                            if w.text.ends_with(' ') {
+                                if let Some(last) = parts.last_mut() {
+                                    if !last.ends_with(' ') {
+                                        last.push(' ');
+                                    }
+                                }
+                            }
+                            if parts.len() <= 1 {
+                                s_out.push(w.clone());
+                            } else {
+                                s_out.extend(distribute_units_proportionally(
+                                    &parts,
+                                    w.start_ms,
+                                    w.end_ms,
+                                    w.confidence,
+                                    w.regularized,
+                                ));
+                            }
+                        }
+                        s_out
+                    }
+                };
+                syl_debugs
+                    .into_iter()
+                    .map(|s| LyricSyllable {
+                        start_ms: s.start_ms,
+                        end_ms: s.end_ms,
+                        text: s.text,
+                        is_background: false,
+                    })
+                    .collect()
+            });
+            out.push(LyricLine {
+                start_ms: cs,
+                end_ms: Some(ce),
+                text: text.clone(),
+                syllables,
+                background: None,
+                opposite_aligned: false,
+                is_background: false,
+            });
+        } else {
+            // Place uncommitted trailing lines well after the last committed line so
+            // they render below the active line without prematurely highlighting.
+            let cs = prev_end_ms.saturating_add(2_000);
+            let ce = cs.saturating_add(2_000);
+            prev_end_ms = ce;
+            out.push(LyricLine {
+                start_ms: cs,
+                end_ms: Some(ce),
+                text: text.clone(),
+                syllables: None,
+                background: None,
+                opposite_aligned: false,
+                is_background: false,
+            });
+        }
+    }
+    out
+}
+
+/// Trim leading/trailing instrumental silence from a token's DTW span `[f0..=f1]`
+/// by locating the maximum cross-attention frame `peak_idx` inside the span and
+/// walking outward left/right while attention stays elevated (`>= (peak - 1.2).max(0.15)`).
 ///
-/// Ignores any pre-existing timestamps, feeds natural full-word BPE text across
-/// each 30s audio window so Whisper has full multi-line context, and extracts
-/// exact 20 ms word- and line-level timestamps plus decoder probabilities.
+/// Walking outward from `peak_idx` (rather than inward from `f0`/`f1`) prevents
+/// isolated intro blips or previous-line tails at the edges of a long silence
+/// from anchoring the word start prematurely.
+pub fn trim_token_span_from_peak(row: &[f32], f0: usize, f1: usize) -> (usize, usize) {
+    if f1 <= f0 + 1 || f1 >= row.len() {
+        return (f0, f1.min(row.len().saturating_sub(1)));
+    }
+    let mut peak_idx = f0;
+    let mut peak_val = f32::NEG_INFINITY;
+    for (f, &v) in row.iter().enumerate().take(f1 + 1).skip(f0) {
+        if v > peak_val {
+            peak_val = v;
+            peak_idx = f;
+        }
+    }
+    let thresh = (peak_val - 1.2).max(0.15);
+    let mut t0 = peak_idx;
+    while t0 > f0 && row[t0 - 1] >= thresh {
+        t0 -= 1;
+    }
+    let mut t1 = peak_idx;
+    while t1 < f1 && row[t1 + 1] >= thresh {
+        t1 += 1;
+    }
+    (t0, t1)
+}
+
+/// Needleman–Wunsch global monotonic DP assigning `B` lyric blocks to `C` fixed-grid
+/// audio chunks given a `[B][C]` score matrix (`None` = outside search band).
+///
+/// Caps how many consecutive blocks can share the same 30s chunk (`max_run`) with
+/// a progressive crowding penalty so blocks cannot pile up into one single loud chunk.
+///
+/// Returns `assigned_chunk[b] ∈ 0..C` in non-decreasing order (`c(0) <= c(1) <= ...`).
+pub fn needleman_wunsch_assign_blocks(scores: &[Vec<Option<f32>>]) -> Vec<usize> {
+    let b_len = scores.len();
+    if b_len == 0 {
+        return Vec::new();
+    }
+    let c_len = scores[0].len();
+    if c_len <= 1 {
+        return vec![0; b_len];
+    }
+
+    // Dynamic capacity per 30s chunk: normally 2–3 blocks (~6–9 lines), guaranteed feasible.
+    let min_needed = b_len.div_ceil(c_len);
+    let max_run = (min_needed + 1).clamp(2, 4);
+
+    let neg_inf = -1e9f32;
+    let mut dp = vec![vec![vec![neg_inf; max_run]; c_len]; b_len];
+    let mut parent = vec![vec![vec![(0usize, 0usize); max_run]; c_len]; b_len];
+
+    for c in 0..c_len {
+        if let Some(s) = scores[0][c] {
+            let intro_pen = 0.025 * (c as f32);
+            dp[0][c][0] = s - intro_pen;
+        }
+    }
+
+    let gap_penalty = |delta: usize| -> f32 {
+        if delta <= 1 {
+            0.0
+        } else {
+            0.035 * ((delta - 1) as f32)
+        }
+    };
+    let same_chunk_penalty = |run_idx: usize| -> f32 {
+        match run_idx {
+            0 => 0.0,
+            1 => 0.05,
+            2 => 0.16,
+            _ => 0.30,
+        }
+    };
+
+    for b in 1..b_len {
+        for c in 0..c_len {
+            let Some(s) = scores[b][c] else {
+                continue;
+            };
+
+            // Case 1: Enter chunk `c` as its first block (run = 0) from any strictly earlier chunk `prev_c < c`.
+            let mut best = neg_inf;
+            let mut best_prev = (0usize, 0usize);
+            for (prev_c, prev_runs) in dp[b - 1].iter().enumerate().take(c) {
+                let gp = gap_penalty(c - prev_c);
+                for (prev_r, &prev_score) in prev_runs.iter().enumerate() {
+                    if prev_score <= neg_inf * 0.5 {
+                        continue;
+                    }
+                    let cand = prev_score + s - gp;
+                    if cand > best {
+                        best = cand;
+                        best_prev = (prev_c, prev_r);
+                    }
+                }
+            }
+            if best > neg_inf * 0.5 {
+                dp[b][c][0] = best;
+                parent[b][c][0] = best_prev;
+            }
+
+            // Case 2: Stack onto the same chunk `c` (run = r > 0) up to `max_run`.
+            for r in 1..max_run {
+                let prev_score = dp[b - 1][c][r - 1];
+                if prev_score > neg_inf * 0.5 {
+                    dp[b][c][r] = prev_score + s - same_chunk_penalty(r);
+                    parent[b][c][r] = (c, r - 1);
+                }
+            }
+        }
+    }
+
+    let mut best_state = (0usize, 0usize);
+    let mut best_v = neg_inf;
+    for (c, runs) in dp[b_len - 1].iter().enumerate() {
+        for (r, &v) in runs.iter().enumerate() {
+            if v > best_v {
+                best_v = v;
+                best_state = (c, r);
+            }
+        }
+    }
+
+    let mut assigned = vec![0usize; b_len];
+    let mut cur = best_state;
+    for b in (0..b_len).rev() {
+        assigned[b] = cur.0;
+        if b > 0 {
+            cur = parent[b][cur.0][cur.1];
+        }
+    }
+    assigned
+}
+
+/// Returns true when a lyric word is asterisk-censored (e.g. `****`, `f***`),
+/// so we skip feeding literal `*` tokens into Whisper and interpolate the word
+/// cleanly between its neighboring words instead.
+fn is_censored_word(trimmed: &str) -> bool {
+    let stars = trimmed.chars().filter(|&c| c == '*').count();
+    stars >= 2
+}
+
+/// Build aligned word debug entries for one line from Whisper's DTW path,
+/// interpolating any skipped/censored words between their real neighbors and
+/// snapping isolated outlier first words to the vocal entry.
+fn build_aligned_words_for_line(
+    word_spans: &[(String, usize, usize)],
+    weights: &[Vec<f32>],
+    probs: &[f32],
+    dtw: &[(usize, usize)],
+    chunk_origin_ms: u64,
+    raw_f0: usize,
+    raw_f1: usize,
+) -> (Vec<AlignedSyllableDebug>, usize, usize) {
+    let mut aligned_words = Vec::with_capacity(word_spans.len());
+    let mut prev_w_end = chunk_origin_ms;
+    let mut line_f0 = usize::MAX;
+    let mut line_f1 = 0usize;
+
+    for (w_text, ts, te) in word_spans {
+        if ts < te {
+            let (wf0, _) = trim_token_span_from_peak(&weights[*ts], dtw[*ts].0, dtw[*ts].1);
+            let (_, wf1) =
+                trim_token_span_from_peak(&weights[*te - 1], dtw[*te - 1].0, dtw[*te - 1].1);
+            let wf1 = wf1.max(wf0);
+            line_f0 = line_f0.min(wf0);
+            line_f1 = line_f1.max(wf1);
+            let conf = (*ts..*te).map(|k| probs[k]).sum::<f32>() / ((*te - *ts) as f32);
+            let ws = chunk_origin_ms + ((wf0 as f64) * FRAME_MS).round() as u64;
+            let we = chunk_origin_ms + (((wf1 + 1) as f64) * FRAME_MS).round() as u64;
+            let cs = ws.max(prev_w_end);
+            let ce = we.max(cs + 30);
+            prev_w_end = ce;
+            aligned_words.push(AlignedSyllableDebug {
+                text: w_text.clone(),
+                start_ms: cs,
+                end_ms: ce,
+                confidence: conf,
+                regularized: false,
+            });
+        } else {
+            // Placeholder for censored/empty word — will be interpolated between neighbors below.
+            aligned_words.push(AlignedSyllableDebug {
+                text: w_text.clone(),
+                start_ms: prev_w_end,
+                end_ms: prev_w_end + 40,
+                confidence: 0.0,
+                regularized: true,
+            });
+        }
+    }
+
+    // Interpolate any censored/empty words smoothly into the gap between their neighbors.
+    let n = aligned_words.len();
+    for idx in 0..n {
+        if !aligned_words[idx].regularized {
+            continue;
+        }
+        let left = if idx > 0 {
+            aligned_words[idx - 1].end_ms
+        } else {
+            aligned_words
+                .get(idx + 1)
+                .map(|w| w.start_ms.saturating_sub(250))
+                .unwrap_or(chunk_origin_ms)
+        };
+        let right = aligned_words
+            .iter()
+            .skip(idx + 1)
+            .find(|w| !w.regularized)
+            .map(|w| w.start_ms)
+            .unwrap_or(left + 250);
+        if right > left + 30 {
+            aligned_words[idx].start_ms = left;
+            aligned_words[idx].end_ms = right;
+        }
+    }
+
+    // Pull an isolated outlier first word (e.g. pinned to chunk edge >1.5s before word 1)
+    // directly onto the vocal entry before word 1.
+    if aligned_words.len() >= 2 {
+        let w1_start = aligned_words[1].start_ms;
+        let w0_end = aligned_words[0].end_ms;
+        if w1_start.saturating_sub(w0_end) > 1_500 && aligned_words[0].confidence < 0.45 {
+            let est_dur = (aligned_words[0].text.trim().len() as u64 * 75).clamp(220, 650);
+            let new_start = w1_start.saturating_sub(est_dur).max(chunk_origin_ms);
+            aligned_words[0].start_ms = new_start;
+            aligned_words[0].end_ms = w1_start.max(new_start + 120);
+            aligned_words[0].regularized = true;
+            line_f0 =
+                (((new_start.saturating_sub(chunk_origin_ms)) as f64) / FRAME_MS).floor() as usize;
+        }
+    }
+
+    if line_f0 == usize::MAX {
+        line_f0 = raw_f0;
+        line_f1 = raw_f1;
+    }
+    (aligned_words, line_f0, line_f1)
+}
+
+/// 3-Stage Needleman–Wunsch Global Whisper Cross-Attention DTW forced aligner.
+///
+/// 1. Encodes fixed-grid 30s chunks (25s step, 5s overlap) once.
+/// 2. Scores small lyric blocks (~3 lines) across a wide diagonal band and runs
+///    Needleman–Wunsch global DP to assign each block to its globally optimal
+///    audio chunk (handling long intros, 1–2 min solos, and repeated choruses).
+/// 3. Runs one exact Cross-Attention DTW pass per assigned chunk with only the
+///    lines that belong in that chunk, trimming word boundaries outward from
+///    each token's attention peak.
+#[allow(clippy::too_many_arguments)]
 fn whisper_align_words_core(
     state: &mut WhisperState,
     pcm_16k: &[f32],
     lines: &[String],
+    partial_granularity: Option<AlignGranularity>,
     cancel: &AtomicBool,
-    on_progress: impl Fn(usize, usize),
-) -> Result<Vec<WhisperAlignedLine>> {
+    on_progress: impl Fn(usize, usize, &str),
+    on_partial: impl Fn(Vec<LyricLine>, usize),
+) -> Result<(Vec<WhisperAlignedLine>, AlignDiagnostics)> {
     if pcm_16k.is_empty() || lines.is_empty() {
         return Err(HushError::Other(
             "Cannot run Whisper alignment on empty audio or lyrics.".into(),
@@ -695,93 +1051,408 @@ fn whisper_align_words_core(
     }
 
     let total_ms = ((pcm_16k.len() as f64) / (SAMPLE_RATE as f64) * 1000.0).round() as u64;
-    let mut results: Vec<Option<WhisperAlignedLine>> = (0..lines.len()).map(|_| None).collect();
 
-    let mut line_cursor = 0usize;
-    let mut audio_cursor_samples = 0usize;
+    // -----------------------------------------------------------------------
+    // Stage 1 (0% -> 40%): Encode fixed-grid 30s chunks (25s step, 5s overlap)
+    // -----------------------------------------------------------------------
+    let t_encode_start = Instant::now();
+    const CHUNK_STEP_SAMPLES: usize = 25 * SAMPLE_RATE;
+    let mut chunk_starts: Vec<usize> = Vec::new();
+    let mut pos = 0usize;
+    while pos < pcm_16k.len() {
+        chunk_starts.push(pos);
+        if pos + CHUNK_SAMPLES >= pcm_16k.len() {
+            break;
+        }
+        pos += CHUNK_STEP_SAMPLES;
+    }
+    let num_chunks = chunk_starts.len();
 
-    while line_cursor < lines.len() && audio_cursor_samples < pcm_16k.len() {
+    struct EncodedChunk {
+        start_sample: usize,
+        valid_frames: usize,
+        shape: [usize; 3],
+        hidden: Vec<f32>,
+    }
+
+    let mut encoded_chunks = Vec::with_capacity(num_chunks);
+    let mut preview_results: Vec<Option<WhisperAlignedLine>> =
+        (0..lines.len()).map(|_| None).collect();
+    let mut preview_line_cursor = 0usize;
+
+    for (c_idx, &start_sample) in chunk_starts.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err(HushError::Other("Alignment cancelled.".into()));
         }
-        let audio_pct = (audio_cursor_samples * 100) / pcm_16k.len().max(1);
-        let line_pct = (line_cursor * 100) / lines.len().max(1);
-        on_progress(audio_pct.max(line_pct).min(99), 100);
-        let chunk_end = (audio_cursor_samples + CHUNK_SAMPLES).min(pcm_16k.len());
-        let pcm_chunk = &pcm_16k[audio_cursor_samples..chunk_end];
-        let valid_frames = ((pcm_chunk.len() as f64) / 320.0).ceil() as usize;
-        let valid_frames = valid_frames.clamp(1, ENCODER_FRAMES);
-        let is_last_chunk = chunk_end >= pcm_16k.len();
+        let detail = format!(
+            "Stage 1/3 · Encoding audio chunk {}/{}",
+            c_idx + 1,
+            num_chunks
+        );
+        on_progress((c_idx * 40) / num_chunks.max(1), 100, &detail);
+        let end_sample = (start_sample + CHUNK_SAMPLES).min(pcm_16k.len());
+        let slice = &pcm_16k[start_sample..end_sample];
+        let valid_frames =
+            (((slice.len() as f64) / 320.0).ceil() as usize).clamp(1, ENCODER_FRAMES);
+        let (shape, hidden) = run_encoder(&mut state.encoder, slice)?;
 
-        // Pack natural full-word BPE tokens for upcoming lines into this 30s chunk.
-        type WordTokSpan = (String, usize, usize);
+        // Stream a fast live preview for every chunk as soon as it is encoded so the
+        // player view stays synced ahead of playback throughout Stage 1.
+        if preview_line_cursor < lines.len() {
+            let chunk_origin_ms =
+                ((start_sample as f64) / (SAMPLE_RATE as f64) * 1000.0).round() as u64;
+            type PreviewWordSpan = (String, usize, usize);
+            let mut p_toks: Vec<i64> = Vec::new();
+            let mut p_spans: Vec<(usize, Vec<PreviewWordSpan>)> = Vec::new();
+            let mut p_end = preview_line_cursor;
+            while p_end < lines.len() {
+                let words = split_line_into_units(&lines[p_end], AlignGranularity::Words);
+                let mut l_toks: Vec<i64> = Vec::new();
+                let mut w_spans: Vec<(String, usize, usize)> = Vec::with_capacity(words.len());
+                let base_t = p_toks.len();
+                for (w_idx, word) in words.iter().enumerate() {
+                    let trimmed = word.trim_end();
+                    let ts = base_t + l_toks.len();
+                    if !is_censored_word(trimmed) {
+                        let is_first = p_toks.is_empty() && w_idx == 0;
+                        let piece = if is_first {
+                            trimmed.to_string()
+                        } else {
+                            format!(" {trimmed}")
+                        };
+                        l_toks.extend_from_slice(&state.tokenizer.encode(&piece));
+                    }
+                    let te = base_t + l_toks.len();
+                    w_spans.push((word.clone(), ts, te));
+                }
+                if !p_toks.is_empty() && p_toks.len() + l_toks.len() > 65 {
+                    break;
+                }
+                p_toks.extend_from_slice(&l_toks);
+                p_spans.push((p_end, w_spans));
+                p_end += 1;
+            }
+            if !p_toks.is_empty() {
+                if let Ok((w, p)) = run_decoder_cross_attention(
+                    &mut state.decoder,
+                    state.variant.alignment_heads(),
+                    shape,
+                    &hidden,
+                    &p_toks,
+                    0,
+                    valid_frames,
+                ) {
+                    let dtw = dtw_align_matrix(&w);
+                    let cutoff = ((valid_frames as f64) * 0.80).round() as usize;
+                    let mut any_preview = false;
+                    for (line_idx, word_spans) in &p_spans {
+                        let ts0 = word_spans
+                            .iter()
+                            .filter(|(_, ts, te)| ts < te)
+                            .map(|(_, ts, _)| *ts)
+                            .min();
+                        let te0 = word_spans
+                            .iter()
+                            .filter(|(_, ts, te)| ts < te)
+                            .map(|(_, _, te)| *te)
+                            .max();
+                        let (Some(ts0), Some(te0)) = (ts0, te0) else {
+                            continue;
+                        };
+                        if dtw[te0 - 1].1 >= cutoff && any_preview {
+                            break;
+                        }
+                        let mean_p =
+                            (ts0..te0).map(|k| p[k]).sum::<f32>() / ((te0 - ts0).max(1) as f32);
+                        if !any_preview && mean_p < 0.20 {
+                            break;
+                        }
+                        let (aligned_words, lf0, lf1) = build_aligned_words_for_line(
+                            word_spans,
+                            &w,
+                            &p,
+                            &dtw,
+                            chunk_origin_ms,
+                            dtw[ts0].0,
+                            dtw[te0 - 1].1,
+                        );
+                        let s_ms = aligned_words
+                            .first()
+                            .map(|x| x.start_ms)
+                            .unwrap_or(chunk_origin_ms + ((lf0 as f64) * FRAME_MS).round() as u64);
+                        let e_ms = aligned_words.last().map(|x| x.end_ms).unwrap_or(
+                            chunk_origin_ms + (((lf1 + 1) as f64) * FRAME_MS).round() as u64,
+                        );
+                        preview_results[*line_idx] = Some(WhisperAlignedLine {
+                            start_ms: s_ms,
+                            end_ms: e_ms.max(s_ms + 150),
+                            window_start_ms: s_ms,
+                            window_end_ms: e_ms.max(s_ms + 150),
+                            words: aligned_words,
+                            vocal_activity: Vec::new(),
+                        });
+                        preview_line_cursor = line_idx + 1;
+                        any_preview = true;
+                    }
+                    if any_preview {
+                        let partial = build_partial_lyric_lines(
+                            &preview_results,
+                            lines,
+                            partial_granularity,
+                            total_ms,
+                        );
+                        on_partial(partial, preview_line_cursor);
+                    }
+                }
+            }
+        }
+
+        encoded_chunks.push(EncodedChunk {
+            start_sample,
+            valid_frames,
+            shape,
+            hidden,
+        });
+    }
+    let encode_ms = t_encode_start.elapsed().as_millis() as u64;
+
+    // -----------------------------------------------------------------------
+    // Stage 2 (40% -> 75%): Global Needleman–Wunsch block-to-chunk assignment
+    // -----------------------------------------------------------------------
+    let t_dp_start = Instant::now();
+    struct LyricBlock {
+        line_indices: Vec<usize>,
+        tokens: Vec<i64>,
+    }
+
+    let mut blocks: Vec<LyricBlock> = Vec::new();
+    let mut cur_lines: Vec<usize> = Vec::new();
+    let mut cur_tokens: Vec<i64> = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let piece = if cur_lines.is_empty() {
+            line.trim().to_string()
+        } else {
+            format!(" {}", line.trim())
+        };
+        let toks = state.tokenizer.encode(&piece);
+        if !cur_lines.is_empty() && (cur_lines.len() >= 3 || cur_tokens.len() + toks.len() > 42) {
+            blocks.push(LyricBlock {
+                line_indices: std::mem::take(&mut cur_lines),
+                tokens: std::mem::take(&mut cur_tokens),
+            });
+            let fresh_toks = state.tokenizer.encode(line.trim());
+            cur_lines.push(idx);
+            cur_tokens.extend_from_slice(&fresh_toks);
+        } else {
+            cur_lines.push(idx);
+            cur_tokens.extend_from_slice(&toks);
+        }
+    }
+    if !cur_lines.is_empty() {
+        blocks.push(LyricBlock {
+            line_indices: cur_lines,
+            tokens: cur_tokens,
+        });
+    }
+
+    let num_blocks = blocks.len();
+    let mut scores: Vec<Vec<Option<f32>>> = vec![vec![None; num_chunks]; num_blocks];
+    let assigned_chunks: Vec<usize> = if num_chunks <= 1 {
+        for row in &mut scores {
+            if let Some(slot) = row.first_mut() {
+                *slot = Some(1.0);
+            }
+        }
+        vec![0; num_blocks]
+    } else {
+        // Adaptive search band: ±3 chunks (±75s) for normal tracks, ±5 chunks (±2m+)
+        // for long tracks (>4.5 min) — cuts Stage 2 decoder work nearly in half while
+        // still spanning long solos and intros.
+        let half_band: usize = if num_chunks > 10 { 5 } else { 3 };
+        let mut evals_done = 0usize;
+        let total_evals: usize = (0..num_blocks)
+            .map(|b| {
+                let center = (b * (num_chunks - 1)) / num_blocks.saturating_sub(1).max(1);
+                let lo = center.saturating_sub(half_band);
+                let hi = (center + half_band).min(num_chunks - 1);
+                hi - lo + 1
+            })
+            .sum::<usize>()
+            .max(1);
+
+        for (b_idx, block) in blocks.iter().enumerate() {
+            let center = (b_idx * (num_chunks - 1)) / num_blocks.saturating_sub(1).max(1);
+            let lo = center.saturating_sub(half_band);
+            let hi = (center + half_band).min(num_chunks - 1);
+
+            for (c_idx, enc) in encoded_chunks.iter().enumerate().take(hi + 1).skip(lo) {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(HushError::Other("Alignment cancelled.".into()));
+                }
+                if block.tokens.is_empty() {
+                    scores[b_idx][c_idx] = Some(0.0);
+                } else {
+                    let (_w, probs) = run_decoder_cross_attention(
+                        &mut state.decoder,
+                        state.variant.alignment_heads(),
+                        enc.shape,
+                        &enc.hidden,
+                        &block.tokens,
+                        0,
+                        enc.valid_frames,
+                    )?;
+                    let mean_p = probs.iter().sum::<f32>() / (probs.len().max(1) as f32);
+                    scores[b_idx][c_idx] = Some(mean_p);
+                }
+                evals_done += 1;
+                if evals_done.is_multiple_of(2) || evals_done == total_evals {
+                    let detail = format!(
+                        "Stage 2/3 · Global Needleman–Wunsch scoring ({evals_done}/{total_evals})"
+                    );
+                    on_progress(40 + (evals_done * 35) / total_evals, 100, &detail);
+                }
+            }
+        }
+
+        needleman_wunsch_assign_blocks(&scores)
+    };
+    let dp_ms = t_dp_start.elapsed().as_millis() as u64;
+
+    // Build per-block trace diagnostics for the debug UI.
+    let mut block_traces = Vec::with_capacity(num_blocks);
+    for (b_idx, &assigned_c) in assigned_chunks.iter().enumerate() {
+        let block = &blocks[b_idx];
+        let line_start = block.line_indices.first().copied().unwrap_or(0);
+        let line_end = block.line_indices.last().copied().unwrap_or(line_start);
+        let preview = lines
+            .get(line_start)
+            .map(|s| s.trim().chars().take(48).collect::<String>())
+            .unwrap_or_default();
+        let enc = &encoded_chunks[assigned_c];
+        let chunk_start_ms =
+            ((enc.start_sample as f64) / (SAMPLE_RATE as f64) * 1000.0).round() as u64;
+        let chunk_end_ms = chunk_start_ms + ((enc.valid_frames as f64) * FRAME_MS).round() as u64;
+        let score = scores[b_idx][assigned_c].unwrap_or(0.0);
+
+        let mut runner_up: Option<(usize, f32)> = None;
+        for (c_idx, s_opt) in scores[b_idx].iter().enumerate() {
+            if c_idx == assigned_c {
+                continue;
+            }
+            if let Some(s) = *s_opt {
+                if runner_up.is_none_or(|(_, rs)| s > rs) {
+                    runner_up = Some((c_idx, s));
+                }
+            }
+        }
+        let skipped_chunks_before = if b_idx == 0 {
+            assigned_c
+        } else {
+            assigned_c.saturating_sub(assigned_chunks[b_idx - 1] + 1)
+        };
+
+        block_traces.push(AlignBlockTrace {
+            block_index: b_idx,
+            line_start,
+            line_end,
+            preview,
+            assigned_chunk: assigned_c,
+            chunk_start_ms,
+            chunk_end_ms,
+            score,
+            runner_up_chunk: runner_up.map(|(c, _)| c),
+            runner_up_score: runner_up.map(|(_, s)| s),
+            skipped_chunks_before,
+        });
+    }
+
+    // Group lines assigned to each chunk c (in original line order).
+    let mut chunk_line_groups: Vec<Vec<usize>> = vec![Vec::new(); num_chunks];
+    for (b_idx, &c_idx) in assigned_chunks.iter().enumerate() {
+        chunk_line_groups[c_idx].extend_from_slice(&blocks[b_idx].line_indices);
+    }
+    let chunk_line_counts: Vec<usize> = chunk_line_groups.iter().map(|g| g.len()).collect();
+
+    // -----------------------------------------------------------------------
+    // Stage 3 (75% -> 100%): Exact 20 ms Cross-Attention DTW per assigned chunk
+    // -----------------------------------------------------------------------
+    let t_dtw_start = Instant::now();
+    let mut results: Vec<Option<WhisperAlignedLine>> = (0..lines.len()).map(|_| None).collect();
+    let active_chunks = chunk_line_groups
+        .iter()
+        .filter(|g| !g.is_empty())
+        .count()
+        .max(1);
+    let mut done_chunks = 0usize;
+    let mut committed_total = 0usize;
+
+    type WordTokSpan = (String, usize, usize);
+
+    for (c_idx, line_indices) in chunk_line_groups.iter().enumerate() {
+        if line_indices.is_empty() {
+            continue;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(HushError::Other("Alignment cancelled.".into()));
+        }
+        let detail = format!(
+            "Stage 3/3 · Cross-Attention DTW chunk {}/{}",
+            done_chunks + 1,
+            active_chunks
+        );
+        on_progress(75 + (done_chunks * 24) / active_chunks, 100, &detail);
+
+        let enc = &encoded_chunks[c_idx];
+        let chunk_origin_ms =
+            ((enc.start_sample as f64) / (SAMPLE_RATE as f64) * 1000.0).round() as u64;
+
         let mut batch_tokens: Vec<i64> = Vec::new();
         let mut line_word_spans: Vec<(usize, Vec<WordTokSpan>)> = Vec::new();
-        let mut end_line = line_cursor;
 
-        while end_line < lines.len() {
-            let words = split_line_into_units(&lines[end_line], AlignGranularity::Words);
+        for &line_idx in line_indices {
+            let words = split_line_into_units(&lines[line_idx], AlignGranularity::Words);
             let mut line_toks: Vec<i64> = Vec::new();
-            let mut word_spans: Vec<(String, usize, usize)> = Vec::with_capacity(words.len());
+            let mut word_spans: Vec<WordTokSpan> = Vec::with_capacity(words.len());
             let base_tok = batch_tokens.len();
 
             for (w_idx, word) in words.iter().enumerate() {
-                let is_chunk_first = batch_tokens.is_empty() && w_idx == 0;
-                let piece = if is_chunk_first {
-                    word.trim_end().to_string()
-                } else {
-                    format!(" {}", word.trim_end())
-                };
+                let trimmed = word.trim_end();
                 let ts = base_tok + line_toks.len();
-                line_toks.extend_from_slice(&state.tokenizer.encode(&piece));
+                if !is_censored_word(trimmed) {
+                    let is_chunk_first = batch_tokens.is_empty() && w_idx == 0;
+                    let piece = if is_chunk_first {
+                        trimmed.to_string()
+                    } else {
+                        format!(" {trimmed}")
+                    };
+                    line_toks.extend_from_slice(&state.tokenizer.encode(&piece));
+                }
                 let te = base_tok + line_toks.len();
                 word_spans.push((word.clone(), ts, te));
             }
 
-            if !batch_tokens.is_empty()
-                && batch_tokens.len() + line_toks.len() > 65
-                && !is_last_chunk
-            {
+            if batch_tokens.len() + line_toks.len() > 420 {
                 break;
             }
-            if batch_tokens.len() + line_toks.len() > 380 {
-                break;
-            }
-
             batch_tokens.extend_from_slice(&line_toks);
-            line_word_spans.push((end_line, word_spans));
-            end_line += 1;
+            line_word_spans.push((line_idx, word_spans));
         }
 
         if batch_tokens.is_empty() {
-            break;
+            done_chunks += 1;
+            continue;
         }
 
-        let (enc_shape, enc_hidden) = run_encoder(&mut state.encoder, pcm_chunk)?;
         let (weights, probs) = run_decoder_cross_attention(
             &mut state.decoder,
             state.variant.alignment_heads(),
-            enc_shape,
-            &enc_hidden,
+            enc.shape,
+            &enc.hidden,
             &batch_tokens,
             0,
-            valid_frames,
+            enc.valid_frames,
         )?;
         let dtw = dtw_align_matrix(&weights);
-
-        let chunk_origin_ms =
-            ((audio_cursor_samples as f64) / (SAMPLE_RATE as f64) * 1000.0).round() as u64;
-        // Commit lines that finish comfortably before the 30s edge (~22.5s) unless
-        // this is the final audio chunk. This prevents future lines that haven't
-        // been sung yet from piling up at the right edge of the 30s window.
-        let commit_cutoff_frame = if is_last_chunk {
-            valid_frames
-        } else {
-            ((valid_frames as f64) * 0.75).round() as usize
-        };
-
-        let mut committed_any = false;
-        let mut last_committed_end_frame = 0usize;
 
         for (line_idx, word_spans) in &line_word_spans {
             let line_ts = word_spans
@@ -800,84 +1471,16 @@ fn whisper_align_words_core(
 
             let raw_f0 = dtw[ts0].0;
             let raw_f1 = dtw[te0 - 1].1;
-            if !is_last_chunk && raw_f1 >= commit_cutoff_frame {
-                break;
-            }
-            // If a line was crammed into <200ms near the edge of a non-final chunk,
-            // stop committing here so the next overlapping chunk aligns it cleanly.
-            if !is_last_chunk && raw_f1.saturating_sub(raw_f0) < 10 && raw_f0 > valid_frames / 2 {
-                break;
-            }
 
-            // Trim leading/trailing instrumental silence from each token's DTW span
-            // using its cross-attention peak so words snap to vocal onsets/offsets.
-            let trim_token_span = |tok_idx: usize, f0: usize, f1: usize| -> (usize, usize) {
-                if f1 <= f0 + 2 {
-                    return (f0, f1);
-                }
-                let row = &weights[tok_idx];
-                let mut peak = f32::NEG_INFINITY;
-                for &v in &row[f0..=f1] {
-                    if v > peak {
-                        peak = v;
-                    }
-                }
-                let thresh = (peak - 1.5).max(0.0);
-                let mut t0 = f0;
-                while t0 < f1 && row[t0] < thresh {
-                    t0 += 1;
-                }
-                let mut t1 = f1;
-                while t1 > t0 && row[t1] < thresh {
-                    t1 -= 1;
-                }
-                (t0, t1)
-            };
-
-            // Build per-word aligned debug entries directly from Whisper's DTW path.
-            let mut aligned_words = Vec::with_capacity(word_spans.len());
-            let mut prev_w_end = chunk_origin_ms + ((raw_f0 as f64) * FRAME_MS).round() as u64;
-            let mut line_f0 = usize::MAX;
-            let mut line_f1 = 0usize;
-
-            for (w_text, ts, te) in word_spans {
-                if ts < te {
-                    let (wf0, _) = trim_token_span(*ts, dtw[*ts].0, dtw[*ts].1);
-                    let (_, wf1) = trim_token_span(*te - 1, dtw[*te - 1].0, dtw[*te - 1].1);
-                    let wf1 = wf1.max(wf0);
-                    line_f0 = line_f0.min(wf0);
-                    line_f1 = line_f1.max(wf1);
-                    let conf = (*ts..*te).map(|k| probs[k]).sum::<f32>() / ((*te - *ts) as f32);
-                    let ws = chunk_origin_ms + ((wf0 as f64) * FRAME_MS).round() as u64;
-                    let we = chunk_origin_ms + (((wf1 + 1) as f64) * FRAME_MS).round() as u64;
-                    let cs = ws.max(prev_w_end);
-                    let ce = we.max(cs + 30);
-                    prev_w_end = ce;
-                    aligned_words.push(AlignedSyllableDebug {
-                        text: w_text.clone(),
-                        start_ms: cs,
-                        end_ms: ce,
-                        confidence: conf,
-                        regularized: false,
-                    });
-                } else {
-                    let cs = prev_w_end;
-                    let ce = cs + 40;
-                    prev_w_end = ce;
-                    aligned_words.push(AlignedSyllableDebug {
-                        text: w_text.clone(),
-                        start_ms: cs,
-                        end_ms: ce,
-                        confidence: 0.0,
-                        regularized: true,
-                    });
-                }
-            }
-
-            if line_f0 == usize::MAX {
-                line_f0 = raw_f0;
-                line_f1 = raw_f1;
-            }
+            let (aligned_words, line_f0, line_f1) = build_aligned_words_for_line(
+                word_spans,
+                &weights,
+                &probs,
+                &dtw,
+                chunk_origin_ms,
+                raw_f0,
+                raw_f1,
+            );
             let s_ms = aligned_words
                 .first()
                 .map(|w| w.start_ms)
@@ -886,9 +1489,8 @@ fn whisper_align_words_core(
                 chunk_origin_ms + (((line_f1 + 1) as f64) * FRAME_MS).round() as u64
             });
 
-            // Slice normalized vocal-activity curve around this line's aligned frames.
             let vf0 = line_f0.saturating_sub(5);
-            let vf1 = (line_f1 + 6).min(valid_frames).max(vf0 + 1);
+            let vf1 = (line_f1 + 6).min(enc.valid_frames).max(vf0 + 1);
             let mut act = vec![0.0f32; vf1 - vf0];
             for (idx, f) in (vf0..vf1).enumerate() {
                 let mut mx = f32::NEG_INFINITY;
@@ -911,22 +1513,13 @@ fn whisper_align_words_core(
                 words: aligned_words,
                 vocal_activity: act,
             });
-            line_cursor = line_idx + 1;
-            last_committed_end_frame = line_f1 + 1;
-            committed_any = true;
+            committed_total += 1;
         }
 
-        if is_last_chunk {
-            break;
-        }
-
-        if committed_any && last_committed_end_frame > 30 {
-            // Back up 10 frames (200 ms) so the next chunk doesn't clip the first consonant.
-            let advance_frames = last_committed_end_frame.saturating_sub(10).max(25);
-            audio_cursor_samples += advance_frames * 320;
-        } else {
-            // Advance by 12s if no line was grounded in this chunk (e.g. long live intro/organ).
-            audio_cursor_samples += 12 * SAMPLE_RATE;
+        done_chunks += 1;
+        if done_chunks < active_chunks {
+            let partial = build_partial_lyric_lines(&results, lines, partial_granularity, total_ms);
+            on_partial(partial, committed_total);
         }
     }
 
@@ -981,8 +1574,59 @@ fn whisper_align_words_core(
         }
     }
 
-    on_progress(100, 100);
-    Ok(out)
+    // Regularize obviously collapsed/crowded low-confidence lines (e.g. a 25-char line
+    // crammed into 0.20s at 6% confidence when a 2.0s gap exists before the next line).
+    let n_out = out.len();
+    for i in 0..n_out {
+        let char_count = lines[i]
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .count()
+            .max(1);
+        let dur = out[i].end_ms.saturating_sub(out[i].start_ms);
+        let mean_conf = if out[i].words.is_empty() {
+            0.0
+        } else {
+            out[i].words.iter().map(|w| w.confidence).sum::<f32>() / (out[i].words.len() as f32)
+        };
+        let min_natural_ms = (char_count as u64 * 28).clamp(320, 900);
+        if dur < min_natural_ms && mean_conf < 0.30 {
+            let left_bound = if i > 0 { out[i - 1].end_ms } else { 0 };
+            let right_bound = if i + 1 < n_out {
+                out[i + 1].start_ms
+            } else {
+                total_ms
+            };
+            let avail = right_bound.saturating_sub(left_bound);
+            if avail > dur + 200 {
+                let target_dur = avail.min((char_count as u64 * 85).clamp(900, 4_500));
+                let new_start = left_bound;
+                let new_end = (left_bound + target_dur).min(right_bound);
+                let words = split_line_into_units(&lines[i], AlignGranularity::Words);
+                out[i].start_ms = new_start;
+                out[i].end_ms = new_end;
+                out[i].window_start_ms = new_start;
+                out[i].window_end_ms = new_end;
+                out[i].words =
+                    distribute_units_proportionally(&words, new_start, new_end, mean_conf, true);
+            }
+        }
+    }
+
+    let dtw_ms = t_dtw_start.elapsed().as_millis() as u64;
+    on_progress(100, 100, "Done");
+    let diagnostics = AlignDiagnostics {
+        algorithm: "3-Stage Needleman–Wunsch Global DP + Cross-Attention DTW".to_string(),
+        num_chunks,
+        num_blocks,
+        encode_ms,
+        dp_ms,
+        dtw_ms,
+        chunk_line_counts,
+        blocks: block_traces,
+        score_matrix: scores,
+    };
+    Ok((out, diagnostics))
 }
 
 fn distribute_units_proportionally(
@@ -1024,9 +1668,11 @@ pub fn whisper_align_lines(
     pcm_16k: &[f32],
     lines: &[String],
     cancel: &AtomicBool,
-    on_progress: impl Fn(usize, usize),
+    on_progress: impl Fn(usize, usize, &str),
+    on_partial: impl Fn(Vec<LyricLine>, usize),
 ) -> Result<Vec<LyricLine>> {
-    let aligned = whisper_align_words_core(state, pcm_16k, lines, cancel, on_progress)?;
+    let (aligned, _diag) =
+        whisper_align_words_core(state, pcm_16k, lines, None, cancel, on_progress, on_partial)?;
     Ok(aligned
         .into_iter()
         .zip(lines)
@@ -1054,13 +1700,22 @@ pub fn whisper_align_syllables_debug(
     vocal_filter: bool,
     vocal_separation: bool,
     cancel: &AtomicBool,
-    on_progress: impl Fn(usize, usize),
+    on_progress: impl Fn(usize, usize, &str),
+    on_partial: impl Fn(Vec<LyricLine>, usize),
 ) -> Result<SyllableAlignDebugResult> {
     let started = Instant::now();
     let duration_ms = ((pcm_16k.len() as f64) / (SAMPLE_RATE as f64) * 1000.0).round() as u64;
 
     let plain_lines: Vec<String> = timed_lines.iter().map(|l| l.text.clone()).collect();
-    let core = whisper_align_words_core(state, pcm_16k, &plain_lines, cancel, on_progress)?;
+    let (core, diagnostics) = whisper_align_words_core(
+        state,
+        pcm_16k,
+        &plain_lines,
+        Some(granularity),
+        cancel,
+        on_progress,
+        on_partial,
+    )?;
 
     let mut debug_lines = Vec::with_capacity(timed_lines.len());
     let mut aligned_lines = Vec::with_capacity(timed_lines.len());
@@ -1176,6 +1831,7 @@ pub fn whisper_align_syllables_debug(
         regularized_count,
         lines: debug_lines,
         aligned_lines,
+        diagnostics: Some(diagnostics),
     })
 }
 
@@ -1212,5 +1868,62 @@ mod tests {
         let mel = compute_log_mel_80(&pcm);
         assert_eq!(mel.len(), N_MELS * N_MEL_FRAMES);
         assert!(mel.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn trim_token_span_from_peak_ignores_leading_intro_blip() {
+        // Simulates a small blip at frame 0..2, 75 frames of silence, then the
+        // true vocal peak at frames 80..90. Must snap to ~80 instead of frame 0.
+        let mut row = vec![-0.8f32; 100];
+        row[0] = 1.4;
+        row[1] = 1.2;
+        for slot in &mut row[80..=90] {
+            *slot = 2.6;
+        }
+        let (t0, t1) = trim_token_span_from_peak(&row, 0, 95);
+        assert_eq!(t0, 80);
+        assert_eq!(t1, 90);
+    }
+
+    #[test]
+    fn needleman_wunsch_assigns_blocks_across_solo_and_repeated_chorus() {
+        // 6 audio chunks:
+        // chunk 0: Chorus 1
+        // chunk 1: Organ solo (all low)
+        // chunk 2: Organ solo (all low)
+        // chunk 3: Verse 1
+        // chunk 4: Guitar solo (all low)
+        // chunk 5: Chorus 2 (identical text to Chorus 1)
+        let scores = vec![
+            // Block 0 (Chorus 1): matches chunk 0 and chunk 5
+            vec![
+                Some(0.80),
+                Some(0.05),
+                Some(0.05),
+                Some(0.08),
+                Some(0.04),
+                Some(0.85),
+            ],
+            // Block 1 (Verse 1): uniquely matches chunk 3
+            vec![
+                Some(0.06),
+                Some(0.05),
+                Some(0.04),
+                Some(0.82),
+                Some(0.05),
+                Some(0.06),
+            ],
+            // Block 2 (Chorus 2): matches chunk 0 and chunk 5
+            vec![
+                Some(0.78),
+                Some(0.05),
+                Some(0.05),
+                Some(0.07),
+                Some(0.04),
+                Some(0.84),
+            ],
+        ];
+        let assigned = needleman_wunsch_assign_blocks(&scores);
+        assert_eq!(assigned, vec![0, 3, 5]);
     }
 }

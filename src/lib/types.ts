@@ -357,6 +357,40 @@ export interface AlignModelProgress {
   downloaded: number;
   total: number | null;
   stage: string;
+  detail?: string | null;
+}
+
+export interface AlignBlockTrace {
+  blockIndex: number;
+  lineStart: number;
+  lineEnd: number;
+  preview: string;
+  assignedChunk: number;
+  chunkStartMs: number;
+  chunkEndMs: number;
+  score: number;
+  runnerUpChunk?: number | null;
+  runnerUpScore?: number | null;
+  skippedChunksBefore: number;
+}
+
+export interface AlignDiagnostics {
+  algorithm: string;
+  numChunks: number;
+  numBlocks: number;
+  encodeMs: number;
+  dpMs: number;
+  dtwMs: number;
+  chunkLineCounts: number[];
+  blocks: AlignBlockTrace[];
+  scoreMatrix?: (number | null)[][];
+}
+
+export interface AlignPartialLines {
+  trackId: string;
+  modelId: AlignModelId;
+  lines: LyricLine[];
+  committedCount: number;
 }
 
 export interface AlignedSyllableDebug {
@@ -393,6 +427,7 @@ export interface SyllableAlignDebugResult {
   regularizedCount: number;
   lines: AlignedLineDebug[];
   alignedLines: LyricLine[];
+  diagnostics?: AlignDiagnostics | null;
 }
 
 export interface WaveformEvent {

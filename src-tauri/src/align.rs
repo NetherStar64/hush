@@ -292,6 +292,48 @@ pub struct AlignModelProgress {
     pub downloaded: u64,
     pub total: Option<u64>,
     pub stage: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlignBlockTrace {
+    pub block_index: usize,
+    pub line_start: usize,
+    pub line_end: usize,
+    pub preview: String,
+    pub assigned_chunk: usize,
+    pub chunk_start_ms: u64,
+    pub chunk_end_ms: u64,
+    pub score: f32,
+    pub runner_up_chunk: Option<usize>,
+    pub runner_up_score: Option<f32>,
+    pub skipped_chunks_before: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlignDiagnostics {
+    pub algorithm: String,
+    pub num_chunks: usize,
+    pub num_blocks: usize,
+    pub encode_ms: u64,
+    pub dp_ms: u64,
+    pub dtw_ms: u64,
+    pub chunk_line_counts: Vec<usize>,
+    pub blocks: Vec<AlignBlockTrace>,
+    /// `[num_blocks][num_chunks]` Needleman–Wunsch probability matrix (`None` = outside band).
+    pub score_matrix: Vec<Vec<Option<f32>>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlignPartialLines {
+    pub track_id: String,
+    pub model_id: AlignModelId,
+    pub lines: Vec<LyricLine>,
+    pub committed_count: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -343,6 +385,8 @@ pub struct SyllableAlignDebugResult {
     pub regularized_count: usize,
     pub lines: Vec<AlignedLineDebug>,
     pub aligned_lines: Vec<LyricLine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<AlignDiagnostics>,
 }
 
 /// Flat row-major 50 Hz log-probability matrix `[frames, vocab_size]`.
@@ -485,6 +529,7 @@ impl AlignEngine {
                 downloaded: 0,
                 total: None,
                 stage: "downloading-vocals".to_string(),
+                detail: None,
             },
         );
 
@@ -528,6 +573,7 @@ impl AlignEngine {
                         downloaded,
                         total,
                         stage: "downloading-vocals".to_string(),
+                        detail: None,
                     },
                 );
             }
@@ -565,6 +611,7 @@ impl AlignEngine {
                 downloaded: 0,
                 total: None,
                 stage: "downloading".to_string(),
+                detail: None,
             },
         );
 
@@ -608,6 +655,7 @@ impl AlignEngine {
                         downloaded,
                         total,
                         stage: "downloading".to_string(),
+                        detail: None,
                     },
                 );
             }
@@ -671,6 +719,7 @@ impl AlignEngine {
                 downloaded: 1,
                 total: Some(1),
                 stage: "ready".to_string(),
+                detail: None,
             },
         );
         Ok(crate::whisper_align::WhisperAssetPaths {
@@ -699,6 +748,7 @@ impl AlignEngine {
                 downloaded: 0,
                 total: None,
                 stage: "downloading".to_string(),
+                detail: None,
             },
         );
 
@@ -740,6 +790,7 @@ impl AlignEngine {
                         downloaded,
                         total,
                         stage: "downloading".to_string(),
+                        detail: None,
                     },
                 );
             }
@@ -755,6 +806,7 @@ impl AlignEngine {
                 downloaded,
                 total: Some(downloaded),
                 stage: "ready".to_string(),
+                detail: None,
             },
         );
         Ok(path)
@@ -852,6 +904,7 @@ impl AlignEngine {
                                     downloaded: done as u64,
                                     total: Some(total as u64),
                                     stage: "separating".to_string(),
+                                    detail: Some(format!("Vocal separation chunk {done}/{total}")),
                                 },
                             );
                         }
@@ -931,6 +984,7 @@ impl AlignEngine {
     pub fn align_lines_blocking(
         &self,
         app: Option<&AppHandle>,
+        track_id: &str,
         model_id: AlignModelId,
         model_path: &Path,
         whisper_paths: Option<&crate::whisper_align::WhisperAssetPaths>,
@@ -961,6 +1015,7 @@ impl AlignEngine {
                     downloaded: 0,
                     total: None,
                     stage: "aligning".to_string(),
+                    detail: None,
                 },
             );
         }
@@ -975,7 +1030,7 @@ impl AlignEngine {
                     &pcm,
                     &non_empty,
                     cancel,
-                    |done, total| {
+                    |done, total, detail| {
                         if let Some(app_handle) = app {
                             let _ = app_handle.emit(
                                 "align://model-progress",
@@ -984,6 +1039,20 @@ impl AlignEngine {
                                     downloaded: done as u64,
                                     total: Some(total as u64),
                                     stage: "aligning".to_string(),
+                                    detail: Some(detail.to_string()),
+                                },
+                            );
+                        }
+                    },
+                    |partial_lines, committed_count| {
+                        if let Some(app_handle) = app {
+                            let _ = app_handle.emit(
+                                "align://partial-lines",
+                                AlignPartialLines {
+                                    track_id: track_id.to_string(),
+                                    model_id,
+                                    lines: partial_lines,
+                                    committed_count,
                                 },
                             );
                         }
@@ -1004,6 +1073,7 @@ impl AlignEngine {
     pub fn align_syllables_blocking(
         &self,
         app: Option<&AppHandle>,
+        track_id: &str,
         model_id: AlignModelId,
         model_path: &Path,
         whisper_paths: Option<&crate::whisper_align::WhisperAssetPaths>,
@@ -1030,6 +1100,7 @@ impl AlignEngine {
                     downloaded: 0,
                     total: None,
                     stage: "aligning".to_string(),
+                    detail: None,
                 },
             );
         }
@@ -1047,7 +1118,7 @@ impl AlignEngine {
                     vocal_filter,
                     vocal_separation,
                     cancel,
-                    |done, total| {
+                    |done, total, detail| {
                         if let Some(app_handle) = app {
                             let _ = app_handle.emit(
                                 "align://model-progress",
@@ -1056,6 +1127,20 @@ impl AlignEngine {
                                     downloaded: done as u64,
                                     total: Some(total as u64),
                                     stage: "aligning".to_string(),
+                                    detail: Some(detail.to_string()),
+                                },
+                            );
+                        }
+                    },
+                    |partial_lines, committed_count| {
+                        if let Some(app_handle) = app {
+                            let _ = app_handle.emit(
+                                "align://partial-lines",
+                                AlignPartialLines {
+                                    track_id: track_id.to_string(),
+                                    model_id,
+                                    lines: partial_lines,
+                                    committed_count,
                                 },
                             );
                         }
@@ -1190,6 +1275,7 @@ impl AlignEngine {
             regularized_count,
             lines: debug_lines,
             aligned_lines,
+            diagnostics: None,
         })
     }
 }

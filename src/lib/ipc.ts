@@ -8,6 +8,7 @@ import type {
   AlignModelId,
   AlignModelProgress,
   AlignModelStatus,
+  AlignPartialLines,
   CredentialsUpdate,
   AlbumDetail,
   Artist,
@@ -160,6 +161,10 @@ export const api = {
     ),
   onAlignModelProgress: (handler: (progress: AlignModelProgress) => void) =>
     listen<AlignModelProgress>("align://model-progress", (event) =>
+      handler(event.payload),
+    ),
+  onAlignPartialLines: (handler: (partial: AlignPartialLines) => void) =>
+    listen<AlignPartialLines>("align://partial-lines", (event) =>
       handler(event.payload),
     ),
   cancelAlignment: () => invoke<void>("cancel_alignment"),
