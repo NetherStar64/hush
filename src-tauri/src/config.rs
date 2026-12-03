@@ -120,6 +120,8 @@ pub struct Settings {
     // --- listen together ---
     pub session_name: String,
     pub session_relay_url: String,
+    /// Hide from the server's joinable listener list when not in a session.
+    pub session_private: bool,
 
     // --- window state (persisted on exit) ---
     pub window_width: Option<u32>,
@@ -167,6 +169,7 @@ impl Default for Settings {
 
             session_name: String::new(),
             session_relay_url: "ws://127.0.0.1:8787".into(),
+            session_private: false,
 
             window_width: None,
             window_height: None,
@@ -214,6 +217,7 @@ pub struct PublicSettings {
 
     pub session_name: String,
     pub session_relay_url: String,
+    pub session_private: bool,
 
     pub window_width: Option<u32>,
     pub window_height: Option<u32>,
@@ -262,6 +266,7 @@ impl PublicSettings {
             auto_update: settings.auto_update,
             session_name: settings.session_name.clone(),
             session_relay_url: settings.session_relay_url.clone(),
+            session_private: settings.session_private,
             window_width: settings.window_width,
             window_height: settings.window_height,
             window_maximized: settings.window_maximized,
@@ -303,6 +308,7 @@ impl PublicSettings {
         settings.auto_update = self.auto_update;
         settings.session_name = self.session_name.clone();
         settings.session_relay_url = self.session_relay_url.clone();
+        settings.session_private = self.session_private;
         settings.window_width = self.window_width;
         settings.window_height = self.window_height;
         settings.window_maximized = self.window_maximized;

@@ -29,6 +29,7 @@ interface SessionStore {
   addReaction: (fromName: string, emoji: string) => void;
   create: (isPrivate?: boolean) => Promise<void>;
   join: (code: string) => Promise<void>;
+  joinUser: (targetId: string) => Promise<void>;
   leave: () => Promise<void>;
   queueAdd: (song: Song, playNext?: boolean) => Promise<void>;
   setGuestQueue: (enabled: boolean) => Promise<void>;
@@ -60,6 +61,19 @@ export const useSession = create<SessionStore>((set) => ({
       // cannot advance independently during the Listen Together session.
       if (state.snapshot?.role !== "guest" && snapshot.role === "guest") {
         usePlayer.getState().clearQueue();
+      }
+      // Notify when someone joins your solo listening session automatically.
+      if (
+        state.snapshot?.role === "none" &&
+        snapshot.role === "host" &&
+        snapshot.members.length > 1
+      ) {
+        const guest = snapshot.members.find((m) => !m.isHost);
+        if (guest) {
+          useToast
+            .getState()
+            .show(`${guest.name} joined your listening session`);
+        }
       }
       // Notify members when DJ/host control actually changes on the relay.
       if (
@@ -129,6 +143,15 @@ export const useSession = create<SessionStore>((set) => ({
     set({ loading: true, error: null });
     try {
       await api.sessionJoin(code);
+    } catch (err) {
+      set({ loading: false, error: String(err) });
+    }
+  },
+
+  joinUser: async (targetId) => {
+    set({ loading: true, error: null });
+    try {
+      await api.sessionJoinUser(targetId);
     } catch (err) {
       set({ loading: false, error: String(err) });
     }

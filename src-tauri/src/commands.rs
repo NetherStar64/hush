@@ -107,6 +107,7 @@ pub async fn update_settings(
         .player
         .send(Command::SetAudioDevice(saved.audio_device.clone()));
     state.discord.configure(DiscordConfig::from(&saved));
+    state.session.refresh_config();
     Ok(PublicSettings::from_settings(&saved))
 }
 
@@ -1101,6 +1102,11 @@ pub fn session_join(state: State<'_, AppState>, code: String) {
 }
 
 #[tauri::command]
+pub fn session_join_user(state: State<'_, AppState>, target_id: String) {
+    state.session.join_user(target_id);
+}
+
+#[tauri::command]
 pub fn session_leave(state: State<'_, AppState>) {
     state.session.leave();
 }
@@ -1144,6 +1150,44 @@ pub async fn session_list_rooms(
     state: State<'_, AppState>,
 ) -> Result<Vec<hush_session_protocol::PublicRoom>> {
     let settings = state.config.get();
+    let base = relay_http_base(&settings);
+    let url = match crate::session::server_id_for_url(&settings.server_url) {
+        Some(server_id) => format!("{base}/rooms?server_id={server_id}"),
+        None => format!("{base}/rooms"),
+    };
+    let response = state.http.get(&url).send().await?;
+    if !response.status().is_success() {
+        return Ok(Vec::new());
+    }
+    let rooms = response
+        .json::<Vec<hush_session_protocol::PublicRoom>>()
+        .await
+        .unwrap_or_default();
+    Ok(rooms)
+}
+
+#[tauri::command]
+pub async fn session_list_listeners(
+    state: State<'_, AppState>,
+) -> Result<Vec<hush_session_protocol::PublicListener>> {
+    let settings = state.config.get();
+    let Some(server_id) = crate::session::server_id_for_url(&settings.server_url) else {
+        return Ok(Vec::new());
+    };
+    let base = relay_http_base(&settings);
+    let url = format!("{base}/listeners?server_id={server_id}");
+    let response = state.http.get(&url).send().await?;
+    if !response.status().is_success() {
+        return Ok(Vec::new());
+    }
+    let listeners = response
+        .json::<Vec<hush_session_protocol::PublicListener>>()
+        .await
+        .unwrap_or_default();
+    Ok(listeners)
+}
+
+fn relay_http_base(settings: &Settings) -> String {
     let raw = settings.session_relay_url.trim();
     let base = if raw.is_empty() {
         "http://127.0.0.1:8787".to_string()
@@ -1154,16 +1198,7 @@ pub async fn session_list_rooms(
     } else {
         raw.to_string()
     };
-    let url = format!("{}/rooms", base.trim_end_matches('/'));
-    let response = state.http.get(&url).send().await?;
-    if !response.status().is_success() {
-        return Ok(Vec::new());
-    }
-    let rooms = response
-        .json::<Vec<hush_session_protocol::PublicRoom>>()
-        .await
-        .unwrap_or_default();
-    Ok(rooms)
+    base.trim_end_matches('/').to_string()
 }
 
 #[tauri::command]

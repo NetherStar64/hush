@@ -32,6 +32,7 @@ import type {
   Playlist,
   PlaylistDetail,
   PositionEvent,
+  PublicListener,
   PublicRoom,
   RepeatMode,
   ReplayGainMode,
@@ -203,6 +204,8 @@ export const api = {
   sessionCreate: (isPrivate = false) =>
     invoke<void>("session_create", { isPrivate }),
   sessionJoin: (code: string) => invoke<void>("session_join", { code }),
+  sessionJoinUser: (targetId: string) =>
+    invoke<void>("session_join_user", { targetId }),
   sessionLeave: () => invoke<void>("session_leave"),
   getSessionState: () => invoke<SessionSnapshot>("session_get_state"),
   sessionQueueAdd: (track: SessionTrack, playNext = false) =>
@@ -215,6 +218,8 @@ export const api = {
     invoke<void>("session_set_private", { isPrivate }),
   sessionKick: (id: string) => invoke<void>("session_kick", { id }),
   sessionListRooms: () => invoke<PublicRoom[]>("session_list_rooms"),
+  sessionListListeners: () =>
+    invoke<PublicListener[]>("session_list_listeners"),
   sessionTransferHost: (to: string) =>
     invoke<void>("session_transfer_host", { to }),
   sessionReact: (emoji: string) => invoke<void>("session_react", { emoji }),
