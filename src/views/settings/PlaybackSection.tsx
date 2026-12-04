@@ -1,9 +1,11 @@
-import { Disc3, RefreshCw } from "lucide-react";
+import { Disc3, RefreshCw, SlidersVertical } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { Slider } from "../../components/ui/Slider";
 import { Switch } from "../../components/ui/Switch";
+import { resolveActiveEqProfile } from "../../lib/autoeq";
 import { api } from "../../lib/ipc";
+import { useEqModal } from "../../store/eq";
 import type {
   AudioDevice,
   ReplayGainMode,
@@ -91,6 +93,25 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
             </option>
           ))}
         </select>
+      </div>
+
+      <div className={styles.rowBetween}>
+        <div>
+          <div className={styles.rowLabel}>Parametric EQ</div>
+          <div className={styles.rowHint}>
+            {form.eq?.enabled
+              ? `Active profile: ${resolveActiveEqProfile(form.eq, form.audioDevice).name}. Import AutoEQ .txt profiles and link curves per device.`
+              : "Multi-band parametric equalizer with AutoEQ / EqualizerAPO .txt import and per-device switching."}
+          </div>
+        </div>
+        <button
+          type="button"
+          className={`${ui.button} ${ui.ghost}`}
+          onClick={() => useEqModal.getState().openModal()}
+        >
+          <SlidersVertical size={14} />
+          Open EQ
+        </button>
       </div>
 
       <div className={styles.rowBetween}>
