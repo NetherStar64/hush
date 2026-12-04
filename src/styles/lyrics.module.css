@@ -1720,6 +1720,49 @@
   padding: 2px 8px 4px;
 }
 
+.sourceSectionToggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.5);
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.sourceSectionToggle:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.sourceSectionToggleMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.sourceSectionChevron {
+  transition: transform 160ms ease;
+}
+
+.sourceSectionChevronCollapsed {
+  transform: rotate(-90deg);
+}
+
 .sourceOption {
   display: flex;
   align-items: center;

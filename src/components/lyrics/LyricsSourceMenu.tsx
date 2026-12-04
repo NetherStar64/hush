@@ -50,7 +50,26 @@ export function LyricsSourceMenu({
   );
 
   const [open, setOpen] = useState(false);
+  const [mlExpanded, setMlExpanded] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("hush.lyrics.mlMenuExpanded") === "1";
+    } catch {
+      return false;
+    }
+  });
   const rootRef = useRef<HTMLDivElement>(null);
+
+  const toggleMlExpanded = () => {
+    setMlExpanded((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("hush.lyrics.mlMenuExpanded", next ? "1" : "0");
+      } catch {
+        // Ignore storage errors.
+      }
+      return next;
+    });
+  };
 
   const updateOpen = (next: boolean) => {
     setOpen(next);
@@ -230,126 +249,146 @@ export function LyricsSourceMenu({
 
           {mlLyricsEnabled ? (
             <div className={styles.sourceSection}>
-              <div className={styles.sourceSectionLabel}>Auto-Sync (ML)</div>
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={autoAlignUnsynced}
-              className={styles.sourceToggleItem}
-              onClick={() => setAutoAlignUnsynced(!autoAlignUnsynced)}
-            >
-              <span className={styles.sourceOptionMain}>
-                <span className={styles.sourceOptionTitleRow}>
-                  <Sparkles size={12} />
-                  <span className={styles.sourceOptionTitle}>
-                    Auto-sync plain lyrics
-                  </span>
-                </span>
-                <span className={styles.sourceOptionHint}>
-                  {aligningTrackId && alignStatusText
-                    ? alignStatusText
-                    : "Line-by-line sync via local ONNX"}
-                </span>
-              </span>
-              <span
-                className={`${styles.sourceSwitch} ${
-                  autoAlignUnsynced ? styles.sourceSwitchOn : ""
-                }`}
-                aria-hidden="true"
+              <button
+                type="button"
+                className={styles.sourceSectionToggle}
+                aria-expanded={mlExpanded}
+                onClick={toggleMlExpanded}
               >
-                <span className={styles.sourceSwitchThumb} />
-              </span>
-            </button>
-            {autoAlignUnsynced ? (
-              <>
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={alignNwRefine}
-                  className={styles.sourceToggleItem}
-                  onClick={() => setAlignNwRefine(!alignNwRefine)}
-                  title="Global Needleman–Wunsch refinement: better for long intros, solos, and repeated choruses. Turn off for faster adaptive sync."
-                >
-                  <span className={styles.sourceOptionMain}>
-                    <span className={styles.sourceOptionTitleRow}>
-                      <span className={styles.sourceOptionTitle}>
-                        Global sync refine
+                <span>Auto-Sync (ML)</span>
+                <span className={styles.sourceSectionToggleMeta}>
+                  <span>{autoAlignUnsynced ? "On" : "Off"}</span>
+                  <ChevronDown
+                    size={12}
+                    className={`${styles.sourceSectionChevron} ${
+                      mlExpanded ? "" : styles.sourceSectionChevronCollapsed
+                    }`}
+                  />
+                </span>
+              </button>
+              {mlExpanded ? (
+                <>
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={autoAlignUnsynced}
+                    className={styles.sourceToggleItem}
+                    onClick={() => setAutoAlignUnsynced(!autoAlignUnsynced)}
+                  >
+                    <span className={styles.sourceOptionMain}>
+                      <span className={styles.sourceOptionTitleRow}>
+                        <Sparkles size={12} />
+                        <span className={styles.sourceOptionTitle}>
+                          Auto-sync plain lyrics
+                        </span>
+                      </span>
+                      <span className={styles.sourceOptionHint}>
+                        {aligningTrackId && alignStatusText
+                          ? alignStatusText
+                          : "Line-by-line sync via local ONNX"}
                       </span>
                     </span>
-                    <span className={styles.sourceOptionHint}>
-                      Better for solos &amp; repeats · slower
+                    <span
+                      className={`${styles.sourceSwitch} ${
+                        autoAlignUnsynced ? styles.sourceSwitchOn : ""
+                      }`}
+                      aria-hidden="true"
+                    >
+                      <span className={styles.sourceSwitchThumb} />
                     </span>
-                  </span>
-                  <span
-                    className={`${styles.sourceSwitch} ${
-                      alignNwRefine ? styles.sourceSwitchOn : ""
-                    }`}
-                    aria-hidden="true"
-                  >
-                    <span className={styles.sourceSwitchThumb} />
-                  </span>
-                </button>
-                <div
-                  className={styles.sourceModelRow}
-                  style={{ gridTemplateColumns: "1fr 1fr 1fr" }}
-                  role="group"
-                  aria-label="ML sync granularity"
-                >
-                  <button
-                    type="button"
-                    className={`${styles.sourceModelPill} ${
-                      alignSyncMode === "lines" ? styles.sourceModelPillActive : ""
-                    }`}
-                    onClick={() => setAlignSyncMode("lines")}
-                    title="Line-by-line timestamps"
-                  >
-                    Lines
                   </button>
-                  <button
-                    type="button"
-                    className={`${styles.sourceModelPill} ${
-                      alignSyncMode === "words" ? styles.sourceModelPillActive : ""
-                    }`}
-                    onClick={() => setAlignSyncMode("words")}
-                    title="Word-level sweep timestamps"
-                  >
-                    Words
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.sourceModelPill} ${
-                      alignSyncMode === "syllables" ? styles.sourceModelPillActive : ""
-                    }`}
-                    onClick={() => setAlignSyncMode("syllables")}
-                    title="Syllable-level sweep timestamps"
-                  >
-                    Syllables
-                  </button>
-                </div>
-                <div className={styles.sourceModelRow} role="group" aria-label="ML alignment model">
-                  <button
-                    type="button"
-                    className={`${styles.sourceModelPill} ${
-                      alignModelId === "whisper-base" ? styles.sourceModelPillActive : ""
-                    }`}
-                    onClick={() => setAlignModelId("whisper-base")}
-                    title="Whisper-Base Cross-Attention DTW INT8 (78 MB · music & multilingual)"
-                  >
-                    Whisper Base · 78 MB
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.sourceModelPill} ${
-                      alignModelId === "whisper-small" ? styles.sourceModelPillActive : ""
-                    }`}
-                    onClick={() => setAlignModelId("whisper-small")}
-                    title="Whisper-Small Cross-Attention DTW INT8 (250 MB · higher accuracy)"
-                  >
-                    Whisper Small · 250 MB
-                  </button>
-                </div>
-              </>
-            ) : null}
+                  {autoAlignUnsynced ? (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={alignNwRefine}
+                        className={styles.sourceToggleItem}
+                        onClick={() => setAlignNwRefine(!alignNwRefine)}
+                        title="Global Needleman–Wunsch refinement: better for long intros, solos, and repeated choruses. Turn off for faster adaptive sync."
+                      >
+                        <span className={styles.sourceOptionMain}>
+                          <span className={styles.sourceOptionTitleRow}>
+                            <span className={styles.sourceOptionTitle}>
+                              Global sync refine
+                            </span>
+                          </span>
+                          <span className={styles.sourceOptionHint}>
+                            For solos &amp; repeats · slower
+                          </span>
+                        </span>
+                        <span
+                          className={`${styles.sourceSwitch} ${
+                            alignNwRefine ? styles.sourceSwitchOn : ""
+                          }`}
+                          aria-hidden="true"
+                        >
+                          <span className={styles.sourceSwitchThumb} />
+                        </span>
+                      </button>
+                      <div
+                        className={styles.sourceModelRow}
+                        style={{ gridTemplateColumns: "1fr 1fr 1fr" }}
+                        role="group"
+                        aria-label="ML sync granularity"
+                      >
+                        <button
+                          type="button"
+                          className={`${styles.sourceModelPill} ${
+                            alignSyncMode === "lines" ? styles.sourceModelPillActive : ""
+                          }`}
+                          onClick={() => setAlignSyncMode("lines")}
+                          title="Line-by-line timestamps"
+                        >
+                          Lines
+                        </button>
+                        <button
+                          type="button"
+                          className={`${styles.sourceModelPill} ${
+                            alignSyncMode === "words" ? styles.sourceModelPillActive : ""
+                          }`}
+                          onClick={() => setAlignSyncMode("words")}
+                          title="Word-level sweep timestamps"
+                        >
+                          Words
+                        </button>
+                        <button
+                          type="button"
+                          className={`${styles.sourceModelPill} ${
+                            alignSyncMode === "syllables" ? styles.sourceModelPillActive : ""
+                          }`}
+                          onClick={() => setAlignSyncMode("syllables")}
+                          title="Syllable-level sweep timestamps"
+                        >
+                          Syllables
+                        </button>
+                      </div>
+                      <div className={styles.sourceModelRow} role="group" aria-label="ML alignment model">
+                        <button
+                          type="button"
+                          className={`${styles.sourceModelPill} ${
+                            alignModelId === "whisper-base" ? styles.sourceModelPillActive : ""
+                          }`}
+                          onClick={() => setAlignModelId("whisper-base")}
+                          title="Whisper-Base Cross-Attention DTW INT8 (78 MB · music & multilingual)"
+                        >
+                          Whisper Base · 78 MB
+                        </button>
+                        <button
+                          type="button"
+                          className={`${styles.sourceModelPill} ${
+                            alignModelId === "whisper-small" ? styles.sourceModelPillActive : ""
+                          }`}
+                          onClick={() => setAlignModelId("whisper-small")}
+                          title="Whisper-Small Cross-Attention DTW INT8 (250 MB · higher accuracy)"
+                        >
+                          Whisper Small · 250 MB
+                        </button>
+                      </div>
+                    </>
+                  ) : null}
+                </>
+              ) : null}
             </div>
           ) : null}
 
