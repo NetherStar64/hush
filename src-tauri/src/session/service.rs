@@ -108,6 +108,9 @@ struct Controller {
     reconnect_at: Option<Instant>,
     reconnect_backoff_secs: u64,
     last_presence: Option<(bool, Option<String>, bool)>,
+    /// Set when an older relay rejects `ClientMessage::Presence` with
+    /// `"invalid message"` so we stop resending presence on every track change.
+    presence_unsupported: bool,
 }
 
 pub async fn run(
@@ -164,6 +167,7 @@ pub async fn run(
         reconnect_at: None,
         reconnect_backoff_secs: 3,
         last_presence: None,
+        presence_unsupported: false,
     };
     controller.ensure_presence_connection();
     controller.publish();
@@ -291,6 +295,7 @@ impl Controller {
         self.active_server_id = server_id;
         self.reconnect_at = None;
         self.last_presence = None;
+        self.presence_unsupported = false;
         let hello = self.hello_message(&settings, self.is_private);
         let presence = self.current_presence_message(self.is_private);
         self.start_connection(url, vec![hello, presence]);
@@ -327,7 +332,7 @@ impl Controller {
     }
 
     fn send_presence(&mut self, force: bool) {
-        if !self.connected || self.role != SessionRole::None {
+        if !self.connected || self.role != SessionRole::None || self.presence_unsupported {
             return;
         }
         let local = self
@@ -781,10 +786,15 @@ impl Controller {
                 let _ = self.app.emit("hush://session/reaction", payload);
             }
             ServerMessage::Error { message } => {
-                if self.role == SessionRole::None && self.pending_role.is_some() {
+                let in_room = self.role != SessionRole::None;
+                let was_idle_presence = !in_room && self.pending_role.is_none();
+                if !in_room && self.pending_role.is_some() {
                     self.pending_role = None;
                 }
-                self.error = Some(message);
+                if was_idle_presence && message.eq_ignore_ascii_case("invalid message") {
+                    self.presence_unsupported = true;
+                }
+                self.error = Some(friendly_relay_error(message, in_room));
                 self.publish();
             }
         }
@@ -1292,4 +1302,44 @@ async fn connection_task(
         generation,
         "Disconnected from the relay.".to_string(),
     ));
+}
+
+/// Turn generic relay protocol errors (such as `"invalid message"` from an
+/// older `hush-sync` server that predates server presence) into an actionable
+/// hint for the user.
+fn friendly_relay_error(message: String, in_room: bool) -> String {
+    if message.trim().eq_ignore_ascii_case("invalid message") {
+        if in_room {
+            "The hush-sync relay rejected a message (protocol mismatch). Update hush-sync to the latest version."
+                .to_string()
+        } else {
+            "Your hush-sync relay is outdated and does not support server presence. Update hush-sync to the latest version."
+                .to_string()
+        }
+    } else {
+        message
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::friendly_relay_error;
+
+    #[test]
+    fn rewrites_invalid_message_for_outdated_relays() {
+        let idle = friendly_relay_error("invalid message".into(), false);
+        assert!(idle.contains("hush-sync"));
+        assert!(idle.contains("server presence"));
+
+        let room = friendly_relay_error("Invalid Message".into(), true);
+        assert!(room.contains("protocol mismatch"));
+    }
+
+    #[test]
+    fn preserves_other_relay_errors() {
+        assert_eq!(
+            friendly_relay_error("Room not found.".into(), false),
+            "Room not found."
+        );
+    }
 }
