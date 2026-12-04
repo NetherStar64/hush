@@ -12,7 +12,7 @@ import {
   SkipForward,
   SlidersVertical,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type MouseEvent } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../lib/ipc";
@@ -22,8 +22,9 @@ import {
   formatSampleRate,
   formatTime,
 } from "../lib/format";
-import type { TrackInfo } from "../lib/types";
 import { resolveActiveEqProfile } from "../lib/autoeq";
+import type { Song, TrackInfo } from "../lib/types";
+import { useContextMenu } from "../store/contextMenu";
 import { useEqModal } from "../store/eq";
 import { useInspector } from "../store/inspector";
 import { useLibrary } from "../store/library";
@@ -99,9 +100,35 @@ export function PlayerBar() {
         Boolean(currentSong?.id === track.id && currentSong.starred)),
   );
 
+  const openTrackMenu = (event: MouseEvent) => {
+    if (!track) return;
+    event.preventDefault();
+    const song: Song =
+      currentSong && currentSong.id === track.id
+        ? currentSong
+        : {
+            id: track.id,
+            title: track.title,
+            artist: track.artist,
+            artistId: track.artistId,
+            album: track.album,
+            albumId: track.albumId,
+            albumArtist: track.albumArtist,
+            coverArt: track.coverArt,
+            duration: track.duration,
+            suffix: track.format,
+            bitRate: track.bitRate,
+            bitDepth: track.bitDepth,
+            samplingRate: track.samplingRate,
+            channelCount: track.channelCount,
+            explicitStatus: track.explicitStatus,
+          };
+    useContextMenu.getState().open(song, event.clientX, event.clientY);
+  };
+
   return (
     <footer className={styles.bar}>
-      <div className={styles.left}>
+      <div className={styles.left} onContextMenu={openTrackMenu}>
         <button
           type="button"
           className={styles.artWrap}
