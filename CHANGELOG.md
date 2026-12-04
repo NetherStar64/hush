@@ -17,6 +17,11 @@ versioning once releases are published.
 
 ### Fixed
 
+- Imported TTML lyrics keep standalone adlib lines as background vocals when the
+  file marks them with `ttm:role="x-bg"` on the `<p>` element (Apple Music's
+  layout) instead of on an inner `<span>`. Word timings are preserved, the
+  parentheses are dropped, and saving from the timing editor no longer loses the
+  background role on reload.
 - Queue entries now have stable identities, so duplicate tracks can be added,
   removed, reordered, and restored without affecting the wrong occurrence.
 - Scrobbles count actual playing time instead of paused wall-clock time.

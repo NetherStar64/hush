@@ -242,6 +242,13 @@ pub fn parse_ttml_time_ms(raw: &str) -> Option<u64> {
     Some((seconds * 1000.0).round() as u64)
 }
 
+/// True when a space-separated TTML `ttm:role` value contains `wanted`
+/// (the spec allows a list of role tokens on a single element).
+fn has_role(role: Option<&str>, wanted: &str) -> bool {
+    role.map(|value| value.split_whitespace().any(|part| part == wanted))
+        .unwrap_or(false)
+}
+
 fn is_opposite_agent(agent: Option<&str>) -> bool {
     let Some(agent) = agent.map(str::trim) else {
         return false;
@@ -283,6 +290,7 @@ pub fn parse(xml: &str) -> Option<Lyrics> {
     let mut p_begin: Option<u64> = None;
     let mut p_end: Option<u64> = None;
     let mut p_agent: Option<String> = None;
+    let mut p_is_bg = false;
     let mut p_plain_text = String::new();
 
     let mut lead_syllables: Vec<LyricSyllable> = Vec::new();
@@ -319,6 +327,14 @@ pub fn parse(xml: &str) -> Option<Lyrics> {
                     p_begin = get_attr(attrs, "begin").and_then(|v| parse_ttml_time_ms(&v));
                     p_end = get_attr(attrs, "end").and_then(|v| parse_ttml_time_ms(&v));
                     p_agent = get_attr(attrs, "ttm:agent").or_else(|| get_attr(attrs, "agent"));
+                    // `ttm:role="x-bg"` on the `<p>` itself marks a standalone
+                    // background/adlib line (as opposed to an inline x-bg span).
+                    p_is_bg = has_role(
+                        get_attr(attrs, "ttm:role")
+                            .or_else(|| get_attr(attrs, "role"))
+                            .as_deref(),
+                        "x-bg",
+                    );
                     p_plain_text.clear();
                     lead_syllables.clear();
                     bg_syllables.clear();
@@ -329,14 +345,15 @@ pub fn parse(xml: &str) -> Option<Lyrics> {
                 }
                 if in_p && lname == "span" && !self_closing {
                     let role = get_attr(attrs, "ttm:role").or_else(|| get_attr(attrs, "role"));
-                    let parent_bg = span_stack.last().map(|f| f.is_bg).unwrap_or(false);
+                    // Spans inherit background-ness from their parent span, or
+                    // from the enclosing `<p ttm:role="x-bg">`.
+                    let parent_bg = span_stack.last().map(|f| f.is_bg).unwrap_or(p_is_bg);
                     let parent_ignored = span_stack.last().map(|f| f.ignored_role).unwrap_or(false);
-                    let is_bg = parent_bg || role.as_deref() == Some("x-bg");
+                    let is_bg = parent_bg || has_role(role.as_deref(), "x-bg");
                     let ignored_role = parent_ignored
-                        || matches!(
-                            role.as_deref(),
-                            Some("x-roman") | Some("x-translation") | Some("x-translit")
-                        );
+                        || ["x-roman", "x-translation", "x-translit"]
+                            .iter()
+                            .any(|r| has_role(role.as_deref(), r));
                     let begin_ms = get_attr(attrs, "begin").and_then(|v| parse_ttml_time_ms(&v));
                     let end_ms = get_attr(attrs, "end").and_then(|v| parse_ttml_time_ms(&v));
                     span_stack.push(SpanFrame {
@@ -498,10 +515,14 @@ pub fn parse(xml: &str) -> Option<Lyrics> {
                             });
                         }
                     } else {
-                        let text = p_plain_text
+                        let mut text = p_plain_text
                             .split_whitespace()
                             .collect::<Vec<_>>()
                             .join(" ");
+                        if p_is_bg {
+                            text = text.replace(['(', ')'], "");
+                            text = text.trim().to_string();
+                        }
                         if !text.is_empty() {
                             plain_lines.push(text.clone());
                             if let Some(start_ms) = p_begin {
@@ -512,7 +533,7 @@ pub fn parse(xml: &str) -> Option<Lyrics> {
                                     syllables: None,
                                     background: None,
                                     opposite_aligned,
-                                    is_background: false,
+                                    is_background: p_is_bg,
                                 });
                             }
                         }
@@ -732,5 +753,63 @@ mod tests {
         // Line 1: v2 is opposite-aligned
         assert!(lines[1].opposite_aligned);
         assert_eq!(lines[1].text, "Reply back");
+    }
+
+    #[test]
+    fn parses_p_level_background_role() {
+        // Apple Music emits standalone adlib lines with `ttm:role="x-bg"` on
+        // the `<p>` element itself (not on an inner `<span>`).
+        let sample = r#"<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word">
+  <body>
+    <div>
+      <p begin="00:01:11.946" end="00:01:13.343" itunes:key="L22" ttm:agent="v1" ttm:role="x-bg">
+        <span begin="00:01:11.946" end="00:01:13.343">(Holiday)</span>
+      </p>
+      <p begin="00:01:13.500" end="00:01:15.000" ttm:agent="v1">
+        <span begin="00:01:13.500" end="00:01:15.000">Lead line</span>
+      </p>
+    </div>
+  </body>
+</tt>"#;
+
+        let lyrics = parse(sample).expect("valid TTML");
+        let lines = lyrics.synced.expect("synced lines");
+        assert_eq!(lines.len(), 2);
+
+        assert!(lines[0].is_background);
+        assert_eq!(lines[0].text, "Holiday");
+        let syls = lines[0].syllables.as_ref().expect("word timings kept");
+        assert_eq!(syls.len(), 1);
+        assert_eq!(syls[0].text, "Holiday");
+        assert!(syls[0].is_background);
+        assert_eq!(syls[0].start_ms, 71_946);
+
+        assert!(!lines[1].is_background);
+        assert_eq!(lines[1].text, "Lead line");
+        assert!(!lines[1].syllables.as_ref().unwrap()[0].is_background);
+    }
+
+    #[test]
+    fn p_level_background_role_survives_serialize_round_trip() {
+        let sample = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+  <body>
+    <div>
+      <p begin="00:01:11.946" end="00:01:13.343" ttm:agent="v1" ttm:role="x-bg">
+        <span begin="00:01:11.946" end="00:01:13.343">(Holiday)</span>
+      </p>
+    </div>
+  </body>
+</tt>"#;
+
+        let parsed = parse(sample).expect("valid TTML");
+        let xml = serialize(parsed.synced.as_deref().unwrap_or(&[]), None, None);
+        assert!(xml.contains("ttm:role=\"x-bg\""));
+
+        let reparsed = parse(&xml).expect("re-parsed TTML");
+        let lines = reparsed.synced.expect("synced lines");
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].is_background);
+        assert_eq!(lines[0].text, "Holiday");
     }
 }

@@ -693,7 +693,7 @@ pub fn aggregate(events: &[PlayEvent], year: i32) -> Rewind {
     // Busiest day and longest streak.
     let mut busiest: Option<(i64, &DayAcc)> = None;
     for (day, entry) in &days {
-        if busiest.map_or(true, |(best_day, best)| {
+        if busiest.is_none_or(|(best_day, best)| {
             entry.ms > best.ms || (entry.ms == best.ms && *day < best_day)
         }) {
             busiest = Some((*day, entry));
@@ -807,6 +807,7 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
 mod tests {
     use super::*;
 
+    #[allow(clippy::too_many_arguments)]
     fn event(
         title: &str,
         artist: &str,
