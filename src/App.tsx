@@ -18,6 +18,11 @@ import { UpdateDialog } from "./components/ui/UpdateDialog";
 import { WindowResizeHandles } from "./components/ui/WindowResizeHandles";
 import { dataCache } from "./lib/cache";
 import { api, subscribePlayerEvents } from "./lib/ipc";
+import {
+  VOLUME_FINE_STEP_DB,
+  VOLUME_KEY_STEP_DB,
+  stepVolumeByDb,
+} from "./lib/volume";
 import { setSpectrumBands } from "./lib/spectrum";
 import type { RepeatMode } from "./lib/types";
 import { useOffline } from "./store/offline";
@@ -339,10 +344,12 @@ function useAppBootstrap() {
         player.prev();
       } else if (event.ctrlKey && event.key === "ArrowUp") {
         event.preventDefault();
-        player.setVolume(player.volume + 0.05);
+        const step = event.shiftKey ? VOLUME_FINE_STEP_DB : VOLUME_KEY_STEP_DB;
+        player.setVolume(stepVolumeByDb(player.volume, step));
       } else if (event.ctrlKey && event.key === "ArrowDown") {
         event.preventDefault();
-        player.setVolume(player.volume - 0.05);
+        const step = event.shiftKey ? VOLUME_FINE_STEP_DB : VOLUME_KEY_STEP_DB;
+        player.setVolume(stepVolumeByDb(player.volume, -step));
       } else if (event.ctrlKey && event.key.toLowerCase() === "m") {
         event.preventDefault();
         player.toggleMute();

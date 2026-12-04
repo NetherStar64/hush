@@ -564,7 +564,7 @@ impl Engine {
             .build()
             .map_err(|err| element_error("volume", err))?;
         let volume = gst::ElementFactory::make("volume")
-            .property("volume", self.user_volume)
+            .property("volume", volume_to_linear_gain(self.user_volume))
             .property("mute", self.muted)
             .build()
             .map_err(|err| element_error("volume", err))?;
@@ -999,7 +999,7 @@ impl Engine {
         if let Some(element) = self.volume_el.clone() {
             element.set_property("volume", 1.0);
         }
-        sink.set_property("volume", self.user_volume);
+        sink.set_property("volume", volume_to_linear_gain(self.user_volume));
         if sink.has_property("mute") {
             sink.set_property("mute", self.muted);
         }
@@ -1013,13 +1013,14 @@ impl Engine {
         let volume = volume.clamp(0.0, 1.0);
         self.user_volume = volume;
         self.resolve_sink_volume();
+        let gain = volume_to_linear_gain(volume);
         if let Some(sink) = self.sink_volume_el.clone() {
-            sink.set_property("volume", volume);
+            sink.set_property("volume", gain);
             if let Some(element) = self.volume_el.clone() {
                 element.set_property("volume", 1.0);
             }
         } else if let Some(element) = self.volume_el.clone() {
-            element.set_property("volume", volume);
+            element.set_property("volume", gain);
         }
         self.mutate(|snapshot| snapshot.volume = volume);
         self.emit_state();
@@ -2060,6 +2061,23 @@ fn read_spectrum(
     )
 }
 
+/// Dynamic range of the perceptual volume curve in decibels.
+/// `volume = 1.0` maps to `0.0 dB` (unity gain), `volume = 0.0` maps to silence (`0.0`).
+const VOLUME_MIN_DB: f64 = -60.0;
+
+/// Map a normalized slider position (`0.0..=1.0`) to linear PCM amplitude using
+/// a perceptual dB scale (`-60 dB` to `0 dB`).
+pub(crate) fn volume_to_linear_gain(volume: f64) -> f64 {
+    if !volume.is_finite() || volume <= 0.0 {
+        return 0.0;
+    }
+    if volume >= 1.0 {
+        return 1.0;
+    }
+    let db = (volume - 1.0) * -VOLUME_MIN_DB;
+    10.0_f64.powf(db / 20.0)
+}
+
 fn effective_replaygain_mode(mode: ReplayGainMode, auto_album: bool) -> ReplayGainMode {
     match mode {
         ReplayGainMode::Off => ReplayGainMode::Off,
@@ -2305,6 +2323,26 @@ mod tests {
             out[0] < 0.05,
             "10 kHz should not move the bass bar: {}",
             out[0]
+        );
+    }
+
+    #[test]
+    fn volume_curve_maps_endpoints_and_midpoint_perceptually() {
+        assert_eq!(volume_to_linear_gain(0.0), 0.0);
+        assert_eq!(volume_to_linear_gain(-0.5), 0.0);
+        assert_eq!(volume_to_linear_gain(f64::NAN), 0.0);
+        assert_eq!(volume_to_linear_gain(1.0), 1.0);
+        assert_eq!(volume_to_linear_gain(1.5), 1.0);
+
+        // 50% on a -60 dB..0 dB scale is -30 dB => 10^(-1.5) ≈ 0.03162
+        let mid = volume_to_linear_gain(0.5);
+        assert!((mid - 10.0_f64.powf(-1.5)).abs() < 1e-6, "mid={mid}");
+
+        // 80% is -12 dB => 10^(-0.6) ≈ 0.25119
+        let eighty = volume_to_linear_gain(0.8);
+        assert!(
+            (eighty - 10.0_f64.powf(-0.6)).abs() < 1e-6,
+            "eighty={eighty}"
         );
     }
 

@@ -10,6 +10,7 @@ import type {
   Settings,
   TimelineStyle,
   TransitionMode,
+  VolumeReadout,
 } from "../../lib/types";
 import ui from "../../styles/ui.module.css";
 import styles from "../../styles/settings.module.css";
@@ -195,6 +196,28 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
             update({ replaygainPreamp: Math.round(value - 12) })
           }
         />
+      </div>
+
+      <div className={styles.rowBetween}>
+        <div>
+          <div className={styles.rowLabel}>Volume readout</div>
+          <div className={styles.rowHint}>
+            Display volume as a percentage or decibel attenuation (-60 to 0 dB).
+            Hold Shift while scrolling for 0.5 dB fine steps.
+          </div>
+        </div>
+        <div className={ui.segmented}>
+          {(["percent", "db"] as VolumeReadout[]).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              className={`${ui.segment} ${(form.volumeReadout ?? "percent") === mode ? ui.segmentActive : ""}`}
+              onClick={() => update({ volumeReadout: mode })}
+            >
+              {mode === "percent" ? "%" : "dB"}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className={styles.rowBetween}>
