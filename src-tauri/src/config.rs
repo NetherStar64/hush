@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -46,6 +47,14 @@ pub enum TimelineStyle {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum VolumeReadout {
+    #[default]
+    Percent,
+    Db,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ArtistImageMode {
     Off,
     /// Only use images provided by the music server (`artistImageUrl`).
@@ -53,6 +62,112 @@ pub enum ArtistImageMode {
     /// Also fetch missing images from public providers (Deezer, iTunes).
     #[default]
     Auto,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EqFilterType {
+    #[default]
+    Peak,
+    LowShelf,
+    HighShelf,
+}
+
+impl EqFilterType {
+    pub fn gst_nick(self) -> &'static str {
+        match self {
+            EqFilterType::Peak => "peak",
+            EqFilterType::LowShelf => "low-shelf",
+            EqFilterType::HighShelf => "high-shelf",
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EqBand {
+    pub freq: f64,
+    pub gain: f64,
+    pub q: f64,
+    #[serde(default)]
+    pub filter_type: EqFilterType,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EqProfile {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub preamp: f64,
+    #[serde(default)]
+    pub bands: Vec<EqBand>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EqConfig {
+    pub enabled: bool,
+    pub active_profile_id: String,
+    pub profiles: Vec<EqProfile>,
+    /// Per-audio-device profile mapping (`""` = system default).
+    pub device_profiles: HashMap<String, String>,
+}
+
+impl Default for EqConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            active_profile_id: "flat".into(),
+            profiles: default_eq_profiles(),
+            device_profiles: HashMap::new(),
+        }
+    }
+}
+
+impl EqConfig {
+    /// Resolve the active EQ profile for the given audio device (`None` = system default).
+    pub fn resolve_profile(&self, audio_device: Option<&str>) -> Option<&EqProfile> {
+        let device_key = audio_device.unwrap_or("");
+        if let Some(mapped_id) = self.device_profiles.get(device_key) {
+            if let Some(profile) = self.profiles.iter().find(|p| p.id == *mapped_id) {
+                return Some(profile);
+            }
+        }
+        self.profiles
+            .iter()
+            .find(|p| p.id == self.active_profile_id)
+            .or_else(|| self.profiles.first())
+    }
+}
+
+pub fn default_eq_profiles() -> Vec<EqProfile> {
+    let freqs = [
+        31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+    ];
+    let flat_bands = freqs
+        .iter()
+        .map(|&freq| EqBand {
+            freq,
+            gain: 0.0,
+            q: 1.41,
+            filter_type: EqFilterType::Peak,
+            enabled: true,
+        })
+        .collect();
+
+    vec![EqProfile {
+        id: "flat".into(),
+        name: "Flat".into(),
+        preamp: 0.0,
+        bands: flat_bands,
+    }]
 }
 
 /// Persisted application settings. Non-sensitive fields are stored as JSON in
@@ -78,6 +193,8 @@ pub struct Settings {
     pub replaygain_preamp: f64,
     pub volume: f64,
     pub muted: bool,
+    /// Volume readout format: percentage or decibels.
+    pub volume_readout: VolumeReadout,
     /// Restore the saved queue and start playing automatically on launch.
     pub resume_playback: bool,
     /// Track boundary behaviour: hard gapless switch or a short fade.
@@ -86,6 +203,8 @@ pub struct Settings {
     pub fade_seconds: u32,
     /// Preferred audio output device ID (`None` = system default).
     pub audio_device: Option<String>,
+    /// Parametric EQ configuration, profiles, and per-device mappings.
+    pub eq: EqConfig,
 
     // --- discord ---
     pub discord_enabled: bool,
@@ -144,10 +263,12 @@ impl Default for Settings {
             replaygain_preamp: 0.0,
             volume: 0.8,
             muted: false,
+            volume_readout: VolumeReadout::Percent,
             resume_playback: false,
             transition_mode: TransitionMode::Gapless,
             fade_seconds: 3,
             audio_device: None,
+            eq: EqConfig::default(),
 
             discord_enabled: false,
             discord_client_id: "1573866319844212849".into(),
@@ -193,10 +314,12 @@ pub struct PublicSettings {
     pub replaygain_preamp: f64,
     pub volume: f64,
     pub muted: bool,
+    pub volume_readout: VolumeReadout,
     pub resume_playback: bool,
     pub transition_mode: TransitionMode,
     pub fade_seconds: u32,
     pub audio_device: Option<String>,
+    pub eq: EqConfig,
 
     pub discord_enabled: bool,
     pub discord_client_id: String,
@@ -245,10 +368,12 @@ impl PublicSettings {
             replaygain_preamp: settings.replaygain_preamp,
             volume: settings.volume,
             muted: settings.muted,
+            volume_readout: settings.volume_readout,
             resume_playback: settings.resume_playback,
             transition_mode: settings.transition_mode,
             fade_seconds: settings.fade_seconds,
             audio_device: settings.audio_device.clone(),
+            eq: settings.eq.clone(),
             discord_enabled: settings.discord_enabled,
             discord_client_id: settings.discord_client_id.clone(),
             discord_details: settings.discord_details.clone(),
@@ -287,10 +412,12 @@ impl PublicSettings {
         settings.replaygain_preamp = self.replaygain_preamp;
         settings.volume = self.volume;
         settings.muted = self.muted;
+        settings.volume_readout = self.volume_readout;
         settings.resume_playback = self.resume_playback;
         settings.transition_mode = self.transition_mode;
         settings.fade_seconds = self.fade_seconds;
         settings.audio_device = self.audio_device.clone();
+        settings.eq = self.eq.clone();
         settings.discord_enabled = self.discord_enabled;
         settings.discord_client_id = self.discord_client_id.clone();
         settings.discord_details = self.discord_details.clone();
@@ -787,5 +914,36 @@ mod tests {
         assert!(next.password.is_empty());
         assert!(next.token.is_empty());
         assert_eq!(next.server_url, "https://other.example.com");
+    }
+
+    #[test]
+    fn eq_config_resolves_per_device_profile_with_fallback() {
+        let mut eq = EqConfig::default();
+        eq.profiles.push(EqProfile {
+            id: "hd600".into(),
+            name: "Sennheiser HD 600".into(),
+            preamp: -5.5,
+            bands: vec![EqBand {
+                freq: 105.0,
+                gain: 5.5,
+                q: 0.7,
+                filter_type: EqFilterType::LowShelf,
+                enabled: true,
+            }],
+        });
+        eq.device_profiles.insert("usb-dac".into(), "hd600".into());
+
+        assert_eq!(
+            eq.resolve_profile(Some("usb-dac")).map(|p| p.id.as_str()),
+            Some("hd600")
+        );
+        assert_eq!(
+            eq.resolve_profile(Some("speakers")).map(|p| p.id.as_str()),
+            Some("flat")
+        );
+        assert_eq!(
+            eq.resolve_profile(None).map(|p| p.id.as_str()),
+            Some("flat")
+        );
     }
 }

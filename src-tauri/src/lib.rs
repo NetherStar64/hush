@@ -206,6 +206,7 @@ pub fn run() {
                 // Fixed high-frequency emphasis for the spectrum visualizer.
                 24.0,
                 settings.audio_device.clone(),
+                settings.eq.clone(),
             );
 
             let session =
@@ -310,6 +311,7 @@ pub fn run() {
             commands::player_set_transition,
             commands::player_fade_out,
             commands::player_set_replaygain,
+            commands::player_set_eq,
             commands::player_set_replaygain_auto_album,
             commands::get_player_state,
             commands::get_current_track,

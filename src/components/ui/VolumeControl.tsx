@@ -2,7 +2,14 @@ import { Volume1, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { usePresence } from "../../lib/usePresence";
+import {
+  VOLUME_FINE_STEP_DB,
+  VOLUME_WHEEL_STEP_DB,
+  formatVolume,
+  stepVolumeByDb,
+} from "../../lib/volume";
 import { usePlayer } from "../../store/player";
+import { useSettings } from "../../store/settings";
 import ui from "../../styles/ui.module.css";
 import { Slider } from "./Slider";
 
@@ -14,12 +21,11 @@ interface VolumeControlProps {
 }
 
 const HIDE_DELAY_MS = 900;
-const WHEEL_STEP = 0.01;
 
 /**
  * Volume slider used by the player bar and the fullscreen view: scrolling over
- * the slider steps the volume and a transient percentage chip appears whenever
- * the volume changes (pointer, wheel or keyboard).
+ * the slider steps the perceptual dB volume (hold Shift for 0.5 dB fine steps)
+ * and a transient readout chip appears whenever the volume changes.
  */
 export function VolumeControl({
   className = "",
@@ -31,22 +37,25 @@ export function VolumeControl({
   const muted = usePlayer((state) => state.muted);
   const setVolume = usePlayer((state) => state.setVolume);
   const toggleMute = usePlayer((state) => state.toggleMute);
+  const readout = useSettings(
+    (state) => state.settings?.volumeReadout ?? "percent",
+  );
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const hideTimer = useRef<number | null>(null);
   const firstRender = useRef(true);
-  const [showPercent, setShowPercent] = useState(false);
-  const { mounted: percentMounted, closing: percentClosing } = usePresence(
-    showPercent,
+  const [showReadout, setShowReadout] = useState(false);
+  const { mounted: readoutMounted, closing: readoutClosing } = usePresence(
+    showReadout,
     100,
   );
 
   const flash = () => {
-    setShowPercent(true);
+    setShowReadout(true);
     if (hideTimer.current != null) window.clearTimeout(hideTimer.current);
     hideTimer.current = window.setTimeout(() => {
       hideTimer.current = null;
-      setShowPercent(false);
+      setShowReadout(false);
     }, HIDE_DELAY_MS);
   };
 
@@ -75,14 +84,9 @@ export function VolumeControl({
       if (event.deltaY === 0) return;
       event.preventDefault();
       const direction = event.deltaY < 0 ? 1 : -1;
+      const stepDb = event.shiftKey ? VOLUME_FINE_STEP_DB : VOLUME_WHEEL_STEP_DB;
       const state = usePlayer.getState();
-      const next = Math.min(
-        1,
-        Math.max(
-          0,
-          Math.round((state.volume + direction * WHEEL_STEP) * 100) / 100,
-        ),
-      );
+      const next = stepVolumeByDb(state.volume, direction * stepDb);
       state.setVolume(next);
     };
 
@@ -90,7 +94,7 @@ export function VolumeControl({
     return () => element.removeEventListener("wheel", onWheel);
   }, []);
 
-  const percent = Math.round(volume * 100);
+  const label = formatVolume(volume, readout);
   const icon =
     muted || volume === 0 ? (
       <VolumeX size={17} />
@@ -112,7 +116,7 @@ export function VolumeControl({
         className={buttonClassName}
         onClick={() => toggleMute()}
         aria-label={muted ? "Unmute" : "Mute"}
-        title={`${percent}% — ${muted ? "unmute" : "mute"}`}
+        title={`${label} — ${muted ? "unmute" : "mute"} (Shift + scroll for 0.5 dB steps)`}
       >
         {icon}
       </button>
@@ -121,17 +125,17 @@ export function VolumeControl({
           className={sliderClassName}
           value={volume}
           max={1}
-          step={0.01}
-          ariaLabel={`Volume ${percent}%`}
+          step={0.001}
+          ariaLabel={`Volume ${label}`}
           onChange={(value) => setVolume(value)}
         />
-        {percentMounted ? (
+        {readoutMounted ? (
           <span
             className={`${ui.volumePercent} ${
-              percentClosing ? ui.volumePercentClosing : ""
+              readoutClosing ? ui.volumePercentClosing : ""
             }`}
           >
-            {percent}%
+            {label}
           </span>
         ) : null}
       </div>

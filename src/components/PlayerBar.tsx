@@ -10,6 +10,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  SlidersVertical,
 } from "lucide-react";
 import { useMemo, useState, type MouseEvent } from "react";
 import { Link } from "react-router-dom";
@@ -21,11 +22,14 @@ import {
   formatSampleRate,
   formatTime,
 } from "../lib/format";
+import { resolveActiveEqProfile } from "../lib/autoeq";
 import type { Song, TrackInfo } from "../lib/types";
 import { useContextMenu } from "../store/contextMenu";
+import { useEqModal } from "../store/eq";
 import { useInspector } from "../store/inspector";
 import { useLibrary } from "../store/library";
 import { usePlayer } from "../store/player";
+import { useSettings } from "../store/settings";
 import styles from "../styles/player.module.css";
 import ui from "../styles/ui.module.css";
 import { Artwork } from "./ui/Artwork";
@@ -53,6 +57,15 @@ export function PlayerBar() {
   const currentSong = usePlayer((state) => state.queue[state.currentIndex]);
   const stars = useLibrary((state) => state.stars);
   const toggleStar = useLibrary((state) => state.toggleStar);
+  const eqOpen = useEqModal((state) => state.open);
+  const toggleEqModal = useEqModal((state) => state.toggleModal);
+  const eqConfig = useSettings((state) => state.settings?.eq);
+  const audioDevice = useSettings((state) => state.settings?.audioDevice);
+  const eqActive = Boolean(eqConfig?.enabled);
+  const eqActiveName = useMemo(
+    () => (eqConfig ? resolveActiveEqProfile(eqConfig, audioDevice).name : "Flat"),
+    [eqConfig, audioDevice],
+  );
   const openTrackInspector = useInspector((state) => state.openTrack);
 
   const quality = useMemo(() => {
@@ -272,6 +285,21 @@ export function PlayerBar() {
           disabled={!hasTrack}
         >
           <Heart size={16} fill={isLiked ? "currentColor" : "none"} />
+        </button>
+
+        <button
+          type="button"
+          className={`${styles.ctrlBtn} ${eqActive || eqOpen ? styles.queueActive : ""}`}
+          onClick={() => toggleEqModal()}
+          aria-label="Parametric EQ"
+          aria-pressed={eqOpen}
+          title={
+            eqActive
+              ? `Parametric EQ: ${eqActiveName}`
+              : "Parametric EQ (bypassed)"
+          }
+        >
+          <SlidersVertical size={16} />
         </button>
 
         <button

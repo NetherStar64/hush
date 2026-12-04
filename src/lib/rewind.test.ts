@@ -51,7 +51,8 @@ describe("formatListenTime", () => {
   });
 
   it("drops the minutes part for very large totals", () => {
-    expect(formatListenTime(1_204 * 60 * 60_000)).toBe("1,204 hr");
+    const expected = `${new Intl.NumberFormat().format(1_204)} hr`;
+    expect(formatListenTime((1_204 * 60 + 25) * 60_000)).toBe(expected);
   });
 });
 
