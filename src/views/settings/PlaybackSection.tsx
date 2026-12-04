@@ -1,21 +1,25 @@
-import { Disc3, RefreshCw } from "lucide-react";
+import { Disc3, RefreshCw, SlidersVertical } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { Slider } from "../../components/ui/Slider";
 import { Switch } from "../../components/ui/Switch";
+import { resolveActiveEqProfile } from "../../lib/autoeq";
 import { api } from "../../lib/ipc";
+import { useEqModal } from "../../store/eq";
 import type {
   AudioDevice,
   ReplayGainMode,
   Settings,
   TimelineStyle,
   TransitionMode,
+  VolumeReadout,
 } from "../../lib/types";
 import ui from "../../styles/ui.module.css";
 import styles from "../../styles/settings.module.css";
 
 const REPLAYGAIN_LABELS: Record<ReplayGainMode, string> = {
   off: "Off",
+  auto: "Auto",
   track: "Track",
   album: "Album",
 };
@@ -93,6 +97,25 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
 
       <div className={styles.rowBetween}>
         <div>
+          <div className={styles.rowLabel}>Parametric EQ</div>
+          <div className={styles.rowHint}>
+            {form.eq?.enabled
+              ? `Active profile: ${resolveActiveEqProfile(form.eq, form.audioDevice).name}. Import AutoEQ .txt profiles and link curves per device.`
+              : "Multi-band parametric equalizer with AutoEQ / EqualizerAPO .txt import and per-device switching."}
+          </div>
+        </div>
+        <button
+          type="button"
+          className={`${ui.button} ${ui.ghost}`}
+          onClick={() => useEqModal.getState().openModal()}
+        >
+          <SlidersVertical size={14} />
+          Open EQ
+        </button>
+      </div>
+
+      <div className={styles.rowBetween}>
+        <div>
           <div className={styles.rowLabel}>Resume on launch</div>
           <div className={styles.rowHint}>
             Restore the last queue, track and position, and start playing
@@ -154,11 +177,12 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
         <div>
           <div className={styles.rowLabel}>ReplayGain</div>
           <div className={styles.rowHint}>
-            Off, per-track gain, or per-album gain.
+            Off, smart auto (album for sequential albums, track for shuffle or
+            playlists), track, or album.
           </div>
         </div>
         <div className={ui.segmented}>
-          {(["off", "track", "album"] as ReplayGainMode[]).map((mode) => (
+          {(["off", "auto", "track", "album"] as ReplayGainMode[]).map((mode) => (
             <button
               key={mode}
               type="button"
@@ -193,6 +217,28 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
             update({ replaygainPreamp: Math.round(value - 12) })
           }
         />
+      </div>
+
+      <div className={styles.rowBetween}>
+        <div>
+          <div className={styles.rowLabel}>Volume readout</div>
+          <div className={styles.rowHint}>
+            Display volume as a percentage or decibel attenuation (-60 to 0 dB).
+            Hold Shift while scrolling for 0.5 dB fine steps.
+          </div>
+        </div>
+        <div className={ui.segmented}>
+          {(["percent", "db"] as VolumeReadout[]).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              className={`${ui.segment} ${(form.volumeReadout ?? "percent") === mode ? ui.segmentActive : ""}`}
+              onClick={() => update({ volumeReadout: mode })}
+            >
+              {mode === "percent" ? "%" : "dB"}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className={styles.rowBetween}>

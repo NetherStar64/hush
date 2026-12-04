@@ -10,6 +10,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  SlidersVertical,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -22,8 +23,12 @@ import {
   formatTime,
 } from "../lib/format";
 import type { TrackInfo } from "../lib/types";
+import { resolveActiveEqProfile } from "../lib/autoeq";
+import { useEqModal } from "../store/eq";
+import { useInspector } from "../store/inspector";
 import { useLibrary } from "../store/library";
 import { usePlayer } from "../store/player";
+import { useSettings } from "../store/settings";
 import styles from "../styles/player.module.css";
 import ui from "../styles/ui.module.css";
 import { Artwork } from "./ui/Artwork";
@@ -38,6 +43,7 @@ export function PlayerBar() {
   const repeat = usePlayer((state) => state.repeat);
   const replaygain = usePlayer((state) => state.replaygain);
   const gainApplied = usePlayer((state) => state.gainApplied);
+  const gainEffectiveMode = usePlayer((state) => state.gainEffectiveMode);
   const toggle = usePlayer((state) => state.toggle);
   const next = usePlayer((state) => state.next);
   const prev = usePlayer((state) => state.prev);
@@ -50,6 +56,16 @@ export function PlayerBar() {
   const currentSong = usePlayer((state) => state.queue[state.currentIndex]);
   const stars = useLibrary((state) => state.stars);
   const toggleStar = useLibrary((state) => state.toggleStar);
+  const eqOpen = useEqModal((state) => state.open);
+  const toggleEqModal = useEqModal((state) => state.toggleModal);
+  const eqConfig = useSettings((state) => state.settings?.eq);
+  const audioDevice = useSettings((state) => state.settings?.audioDevice);
+  const eqActive = Boolean(eqConfig?.enabled);
+  const eqActiveName = useMemo(
+    () => (eqConfig ? resolveActiveEqProfile(eqConfig, audioDevice).name : "Flat"),
+    [eqConfig, audioDevice],
+  );
+  const openTrackInspector = useInspector((state) => state.openTrack);
 
   const quality = useMemo(() => {
     if (!track) return null;
@@ -65,12 +81,17 @@ export function PlayerBar() {
   const playing = status === "playing";
   const hasTrack = Boolean(track);
 
+  const rgModeText =
+    replaygain === "auto"
+      ? `auto · ${gainEffectiveMode === "album" || gainEffectiveMode === "track" ? gainEffectiveMode : "track"}`
+      : replaygain;
+
   const rgLabel =
     replaygain === "off"
       ? null
       : gainApplied != null && Number.isFinite(gainApplied)
-        ? `RG ${replaygain} · ${gainApplied > 0 ? "+" : ""}${gainApplied.toFixed(1)} dB`
-        : `RG ${replaygain}`;
+        ? `RG ${rgModeText} · ${gainApplied > 0 ? "+" : ""}${gainApplied.toFixed(1)} dB`
+        : `RG ${rgModeText}`;
 
   const isLiked = Boolean(
     track &&
@@ -129,10 +150,21 @@ export function PlayerBar() {
           )}
           {(quality || rgLabel) && (
             <span className={styles.metaBadges}>
-              {quality ? (
-                <span className={`${ui.badge} ${ui.badgeSurface}`} title={quality}>
+              {quality && track ? (
+                <button
+                  type="button"
+                  className={`${ui.badge} ${ui.badgeSurface}`}
+                  style={{ cursor: "pointer" }}
+                  title={`${quality} — click for track & mastering info`}
+                  onClick={() =>
+                    openTrackInspector(
+                      track.id,
+                      currentSong?.id === track.id ? currentSong : undefined,
+                    )
+                  }
+                >
                   {quality}
-                </span>
+                </button>
               ) : null}
               {rgLabel ? (
                 <span className={`${ui.badge} ${ui.badgeAccent}`} title={rgLabel}>
@@ -226,6 +258,21 @@ export function PlayerBar() {
           disabled={!hasTrack}
         >
           <Heart size={16} fill={isLiked ? "currentColor" : "none"} />
+        </button>
+
+        <button
+          type="button"
+          className={`${styles.ctrlBtn} ${eqActive || eqOpen ? styles.queueActive : ""}`}
+          onClick={() => toggleEqModal()}
+          aria-label="Parametric EQ"
+          aria-pressed={eqOpen}
+          title={
+            eqActive
+              ? `Parametric EQ: ${eqActiveName}`
+              : "Parametric EQ (bypassed)"
+          }
+        >
+          <SlidersVertical size={16} />
         </button>
 
         <button

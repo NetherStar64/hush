@@ -106,6 +106,7 @@ pub async fn update_settings(
     state
         .player
         .send(Command::SetAudioDevice(saved.audio_device.clone()));
+    state.player.send(Command::SetEq(saved.eq.clone()));
     state.discord.configure(DiscordConfig::from(&saved));
     state.session.refresh_config();
     Ok(PublicSettings::from_settings(&saved))
@@ -1063,6 +1064,16 @@ pub fn player_set_replaygain(state: State<'_, AppState>, mode: crate::config::Re
     settings.replaygain = mode;
     let _ = state.config.set(settings);
     state.player.send(Command::SetReplayGain(mode));
+}
+
+#[tauri::command]
+pub fn player_set_eq(state: State<'_, AppState>, eq: crate::config::EqConfig) {
+    state.player.send(Command::SetEq(eq));
+}
+
+#[tauri::command]
+pub fn player_set_replaygain_auto_album(state: State<'_, AppState>, album: bool) {
+    state.player.send(Command::SetReplayGainAutoAlbum(album));
 }
 
 #[tauri::command]

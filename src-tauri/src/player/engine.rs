@@ -8,7 +8,7 @@ use gstreamer::prelude::*;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::config::{ReplayGainMode, TransitionMode};
+use crate::config::{EqConfig, EqFilterType, ReplayGainMode, TransitionMode};
 use crate::discord::{DiscordHandle, PresenceData};
 use crate::mpris::MprisHandle;
 use crate::player::waveform::WaveformHandle;
@@ -20,11 +20,12 @@ const MPRIS_POSITION_INTERVAL: Duration = Duration::from_millis(1000);
 const DISCORD_REFRESH: Duration = Duration::from_secs(12);
 const LEVELS_INTERVAL: Duration = Duration::from_millis(40);
 const SPECTRUM_INTERVAL: Duration = Duration::from_millis(40);
-const SPECTRUM_BANDS: u32 = 96;
+const SPECTRUM_BANDS: u32 = 512;
 const SPECTRUM_OUTPUT_BANDS: usize = 5;
 const SPECTRUM_FLOOR_DB: f64 = -60.0;
 const SPECTRUM_MAX_BOOST_DB: f64 = 36.0;
 const SPECTRUM_DETAILED_BANDS: usize = 32;
+const SPECTRUM_ANALYZER_BANDS: usize = 96;
 const LEVEL_ELEMENT_NAME: &str = "hush-level";
 const SPECTRUM_ELEMENT_NAME: &str = "hush-spectrum";
 
@@ -58,6 +59,7 @@ struct ErrorEvent {
 struct GainEvent {
     applied: Option<f64>,
     mode: ReplayGainMode,
+    effective: ReplayGainMode,
 }
 
 #[derive(Clone, Serialize)]
@@ -78,6 +80,7 @@ struct LevelsEvent {
 struct SpectrumEvent {
     bands: [f32; SPECTRUM_OUTPUT_BANDS],
     detailed: [f32; SPECTRUM_DETAILED_BANDS],
+    analyzer: Vec<f32>,
 }
 
 fn log_line(message: &str) {
@@ -177,10 +180,16 @@ struct Engine {
     sink_volume_el: Option<gst::Element>,
     fade_el: Option<gst::Element>,
     rg_el: Option<gst::Element>,
+    eq_preamp_el: Option<gst::Element>,
+    eq_el: Option<gst::Element>,
+    eq_applied: Option<AppliedEqState>,
     uri: Option<String>,
 
     rg_mode: ReplayGainMode,
+    /// Effective album-mode selection used when `rg_mode == ReplayGainMode::Auto`.
+    rg_auto_album: bool,
     preamp: f64,
+    eq_config: EqConfig,
     user_volume: f64,
     muted: bool,
     playback_rate: f64,
@@ -210,6 +219,7 @@ struct Engine {
 
     last_spectrum: [f32; SPECTRUM_OUTPUT_BANDS],
     last_detailed_spectrum: [f32; SPECTRUM_DETAILED_BANDS],
+    last_analyzer_spectrum: Vec<f32>,
     last_spectrum_emit: Instant,
 
     last_position_emit: Instant,
@@ -237,6 +247,7 @@ pub fn run(
     fade_seconds: f64,
     spectrum_boost: f64,
     audio_device: Option<String>,
+    eq: EqConfig,
 ) {
     if gst::init().is_err() {
         emit_error(
@@ -260,9 +271,14 @@ pub fn run(
         sink_volume_el: None,
         fade_el: None,
         rg_el: None,
+        eq_preamp_el: None,
+        eq_el: None,
+        eq_applied: None,
         uri: None,
         rg_mode: replaygain,
+        rg_auto_album: false,
         preamp,
+        eq_config: eq,
         user_volume: volume.clamp(0.0, 1.0),
         muted,
         playback_rate: 1.0,
@@ -286,6 +302,7 @@ pub fn run(
 
         last_spectrum: [0.0; SPECTRUM_OUTPUT_BANDS],
         last_detailed_spectrum: [0.0; SPECTRUM_DETAILED_BANDS],
+        last_analyzer_spectrum: vec![0.0; SPECTRUM_ANALYZER_BANDS],
         last_spectrum_emit: Instant::now() - SPECTRUM_INTERVAL,
 
         last_position_emit: Instant::now() - POSITION_INTERVAL,
@@ -370,12 +387,14 @@ impl Engine {
             Command::SetVolume(volume) => self.set_volume(volume),
             Command::SetMute(muted) => self.set_mute(muted),
             Command::SetReplayGain(mode) => self.set_replaygain(mode),
+            Command::SetReplayGainAutoAlbum(album) => self.set_replaygain_auto_album(album),
             Command::SetPreamp(db) => {
                 self.preamp = db;
                 if let Some(rg) = self.rg_el.clone() {
                     rg.set_property("pre-amp", db);
                 }
             }
+            Command::SetEq(eq) => self.set_eq(eq),
             Command::SetAudioDevice(device) => self.set_audio_device(device),
             Command::Preload { url, track } => self.preload(url, track),
             Command::ClearPreload => self.clear_preload(),
@@ -559,7 +578,7 @@ impl Engine {
             .build()
             .map_err(|err| element_error("volume", err))?;
         let volume = gst::ElementFactory::make("volume")
-            .property("volume", self.user_volume)
+            .property("volume", volume_to_linear_gain(self.user_volume))
             .property("mute", self.muted)
             .build()
             .map_err(|err| element_error("volume", err))?;
@@ -569,12 +588,49 @@ impl Engine {
         let mut rg_el = None;
         if self.rg_mode != ReplayGainMode::Off {
             let rg = gst::ElementFactory::make("rgvolume")
-                .property("album-mode", self.rg_mode == ReplayGainMode::Album)
+                .property("album-mode", self.effective_rg_album_mode())
                 .property("pre-amp", self.preamp)
                 .build()
                 .map_err(|err| element_error("rgvolume", err))?;
             chain.add(&rg).map_err(|e| e.to_string())?;
             rg_el = Some(rg);
+        }
+
+        // Always keep a fixed 24-band parametric EQ in the chain (unused or
+        // bypassed bands sit at 0 dB gain). That way toggling EQ, switching
+        // profiles with different band counts, or adding/removing bands updates
+        // live in-place without tearing down the pipeline or WASAPI2 sink.
+        let mut eq_conv_el = None;
+        let mut eq_preamp_el = None;
+        let mut eq_el = None;
+        let mut eq_applied = None;
+        match (
+            gst::ElementFactory::make("audioconvert").build(),
+            gst::ElementFactory::make("volume")
+                .property("volume", 1.0f64)
+                .build(),
+            gst::ElementFactory::make("equalizer-nbands")
+                .property("num-bands", EQ_MAX_BANDS as u32)
+                .build(),
+        ) {
+            (Ok(conv), Ok(preamp), Ok(eq)) => {
+                eq_applied = Some(apply_eq_config(
+                    &preamp,
+                    &eq,
+                    &self.eq_config,
+                    self.audio_device.as_deref(),
+                    None,
+                ));
+                if chain.add(&conv).is_ok() && chain.add(&preamp).is_ok() && chain.add(&eq).is_ok()
+                {
+                    eq_conv_el = Some(conv);
+                    eq_preamp_el = Some(preamp);
+                    eq_el = Some(eq);
+                }
+            }
+            _ => {
+                log_line("equalizer-nbands unavailable; continuing without EQ");
+            }
         }
 
         let level = match gst::ElementFactory::make("level")
@@ -610,6 +666,11 @@ impl Engine {
         }
         if let Some(rg) = &rg_el {
             elements.push(rg.clone());
+        }
+        if let (Some(conv), Some(preamp), Some(eq)) = (&eq_conv_el, &eq_preamp_el, &eq_el) {
+            elements.push(conv.clone());
+            elements.push(preamp.clone());
+            elements.push(eq.clone());
         }
         elements.push(fade.clone());
         elements.push(volume.clone());
@@ -774,6 +835,9 @@ impl Engine {
         self.volume_el = Some(volume);
         self.fade_el = Some(fade);
         self.rg_el = rg_el;
+        self.eq_preamp_el = eq_preamp_el;
+        self.eq_el = eq_el;
+        self.eq_applied = eq_applied;
         Ok(())
     }
 
@@ -994,7 +1058,7 @@ impl Engine {
         if let Some(element) = self.volume_el.clone() {
             element.set_property("volume", 1.0);
         }
-        sink.set_property("volume", self.user_volume);
+        sink.set_property("volume", volume_to_linear_gain(self.user_volume));
         if sink.has_property("mute") {
             sink.set_property("mute", self.muted);
         }
@@ -1008,13 +1072,14 @@ impl Engine {
         let volume = volume.clamp(0.0, 1.0);
         self.user_volume = volume;
         self.resolve_sink_volume();
+        let gain = volume_to_linear_gain(volume);
         if let Some(sink) = self.sink_volume_el.clone() {
-            sink.set_property("volume", volume);
+            sink.set_property("volume", gain);
             if let Some(element) = self.volume_el.clone() {
                 element.set_property("volume", 1.0);
             }
         } else if let Some(element) = self.volume_el.clone() {
-            element.set_property("volume", volume);
+            element.set_property("volume", gain);
         }
         self.mutate(|snapshot| snapshot.volume = volume);
         self.emit_state();
@@ -1034,6 +1099,27 @@ impl Engine {
         }
         self.mutate(|snapshot| snapshot.muted = muted);
         self.emit_state();
+    }
+
+    fn effective_rg_mode(&self) -> ReplayGainMode {
+        effective_replaygain_mode(self.rg_mode, self.rg_auto_album)
+    }
+
+    fn effective_rg_album_mode(&self) -> bool {
+        self.effective_rg_mode() == ReplayGainMode::Album
+    }
+
+    fn set_replaygain_auto_album(&mut self, album: bool) {
+        if album == self.rg_auto_album {
+            return;
+        }
+        self.rg_auto_album = album;
+        if self.rg_mode == ReplayGainMode::Auto {
+            if let Some(element) = self.rg_el.clone() {
+                element.set_property("album-mode", album);
+            }
+            self.last_gain = None;
+        }
     }
 
     fn set_replaygain(&mut self, mode: ReplayGainMode) {
@@ -1066,11 +1152,28 @@ impl Engine {
                 }
             }
         } else if let Some(element) = self.rg_el.clone() {
-            element.set_property("album-mode", mode == ReplayGainMode::Album);
+            element.set_property("album-mode", self.effective_rg_album_mode());
         }
 
         self.last_gain = None;
         self.emit_state();
+    }
+
+    fn set_eq(&mut self, config: EqConfig) {
+        if config == self.eq_config {
+            return;
+        }
+        self.eq_config = config;
+        if let (Some(preamp), Some(eq)) = (self.eq_preamp_el.clone(), self.eq_el.clone()) {
+            let next_applied = apply_eq_config(
+                &preamp,
+                &eq,
+                &self.eq_config,
+                self.audio_device.as_deref(),
+                self.eq_applied.as_ref(),
+            );
+            self.eq_applied = Some(next_applied);
+        }
     }
 
     fn set_audio_device(&mut self, device: Option<String>) {
@@ -1354,9 +1457,11 @@ impl Engine {
                     } else {
                         format!("{detail} ({debug})")
                     };
-                    let is_transient_http = debug.contains("GstSoupHTTPSrc")
-                        || detail.contains("Internal data stream error");
-                    if is_transient_http && self.try_recover_stream(&text) {
+                    let is_transient = debug.contains("GstSoupHTTPSrc")
+                        || detail.contains("Internal data stream error")
+                        || debug.contains("AUDCLNT_E_DEVICE_INVALIDATED")
+                        || debug.contains("0x88890004");
+                    if is_transient && self.try_recover_stream(&text) {
                         break;
                     }
                     self.fail(&text);
@@ -1416,9 +1521,10 @@ impl Engine {
         }
 
         if name == SPECTRUM_ELEMENT_NAME && structure_name == "spectrum" {
-            let (bands, detailed) = read_spectrum(structure, self.spectrum_boost);
+            let (bands, detailed, analyzer) = read_spectrum(structure, self.spectrum_boost);
             self.last_spectrum = bands;
             self.last_detailed_spectrum = detailed;
+            self.last_analyzer_spectrum = analyzer;
         }
     }
 
@@ -1530,6 +1636,7 @@ impl Engine {
                     GainEvent {
                         applied: Some(gain),
                         mode: self.rg_mode,
+                        effective: self.effective_rg_mode(),
                     },
                 );
             }
@@ -1557,6 +1664,7 @@ impl Engine {
             SpectrumEvent {
                 bands: self.last_spectrum,
                 detailed: self.last_detailed_spectrum,
+                analyzer: self.last_analyzer_spectrum.clone(),
             },
         );
     }
@@ -1716,6 +1824,9 @@ impl Engine {
         self.sink_volume_el = None;
         self.fade_el = None;
         self.rg_el = None;
+        self.eq_preamp_el = None;
+        self.eq_el = None;
+        self.eq_applied = None;
         self.last_gain = None;
         self.last_levels = None;
         self.settle_until = None;
@@ -2022,15 +2133,220 @@ fn aggregate_detailed_spectrum(
     out
 }
 
+fn aggregate_analyzer_spectrum(magnitudes: &[f64], boost_db: f64) -> Vec<f32> {
+    if magnitudes.is_empty() {
+        return vec![0.0; SPECTRUM_ANALYZER_BANDS];
+    }
+
+    let band_count = magnitudes.len();
+    let mut out = vec![0.0_f32; SPECTRUM_ANALYZER_BANDS];
+    const MIN_HZ: f64 = 20.0;
+    const MAX_HZ: f64 = 20_000.0;
+    const NYQUIST_HZ: f64 = 24_000.0;
+    let ratio = MAX_HZ / MIN_HZ;
+    let last = (SPECTRUM_ANALYZER_BANDS - 1) as f64;
+
+    for (i, slot) in out.iter_mut().enumerate() {
+        let f_lo = MIN_HZ * ratio.powf(i as f64 / SPECTRUM_ANALYZER_BANDS as f64);
+        let f_hi = MIN_HZ * ratio.powf((i + 1) as f64 / SPECTRUM_ANALYZER_BANDS as f64);
+        let f_center = (f_lo * f_hi).sqrt();
+
+        let bin_f = (f_center / NYQUIST_HZ) * (band_count - 1) as f64;
+        let lo_idx = (f_lo / NYQUIST_HZ * band_count as f64).floor() as usize;
+        let hi_idx = (f_hi / NYQUIST_HZ * band_count as f64).ceil() as usize;
+
+        let db = if hi_idx > lo_idx + 1 {
+            let start = lo_idx.min(band_count - 1);
+            let end = hi_idx.clamp(start + 1, band_count);
+            let slice = &magnitudes[start..end];
+            let power =
+                slice.iter().map(|d| 10_f64.powf(d / 10.0)).sum::<f64>() / slice.len() as f64;
+            10.0 * power.log10()
+        } else {
+            let i0 = (bin_f.floor() as usize).min(band_count - 1);
+            let i1 = (i0 + 1).min(band_count - 1);
+            let frac = bin_f - i0 as f64;
+            magnitudes[i0] * (1.0 - frac) + magnitudes[i1] * frac
+        };
+
+        let tilt = (i as f64 / last).powf(1.1);
+        *slot = spectrum_band_value(db + (boost_db * 0.75) * tilt) as f32;
+    }
+
+    out
+}
+
 fn read_spectrum(
     structure: &gst::StructureRef,
     boost_db: f64,
-) -> ([f32; SPECTRUM_OUTPUT_BANDS], [f32; SPECTRUM_DETAILED_BANDS]) {
+) -> (
+    [f32; SPECTRUM_OUTPUT_BANDS],
+    [f32; SPECTRUM_DETAILED_BANDS],
+    Vec<f32>,
+) {
     let magnitudes = read_level_array(structure, "magnitude");
     (
         aggregate_spectrum(&magnitudes, boost_db),
         aggregate_detailed_spectrum(&magnitudes, boost_db),
+        aggregate_analyzer_spectrum(&magnitudes, boost_db),
     )
+}
+
+const EQ_MAX_BANDS: usize = 24;
+
+#[derive(Clone, Copy, PartialEq)]
+struct AppliedEqBand {
+    freq: f64,
+    bandwidth: f64,
+    gain: f64,
+    filter_type: EqFilterType,
+}
+
+impl Default for AppliedEqBand {
+    fn default() -> Self {
+        Self {
+            freq: 1000.0,
+            bandwidth: 700.0,
+            gain: 0.0,
+            filter_type: EqFilterType::Peak,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AppliedEqState {
+    preamp_gain: f64,
+    bands: [AppliedEqBand; EQ_MAX_BANDS],
+}
+
+fn eq_preamp_to_gain(db: f64) -> f64 {
+    let clamped = if db.is_finite() {
+        db.clamp(-24.0, 12.0)
+    } else {
+        0.0
+    };
+    10.0_f64.powf(clamped / 20.0)
+}
+
+fn apply_eq_config(
+    preamp_el: &gst::Element,
+    eq: &gst::Element,
+    config: &EqConfig,
+    audio_device: Option<&str>,
+    previous: Option<&AppliedEqState>,
+) -> AppliedEqState {
+    let active_profile = if config.enabled {
+        config.resolve_profile(audio_device)
+    } else {
+        None
+    };
+
+    let preamp_gain = active_profile
+        .map(|profile| eq_preamp_to_gain(profile.preamp))
+        .unwrap_or(1.0);
+    if previous.is_none_or(|prev| (prev.preamp_gain - preamp_gain).abs() > 1e-6) {
+        preamp_el.set_property("volume", preamp_gain);
+    }
+
+    let mut next_bands = [AppliedEqBand::default(); EQ_MAX_BANDS];
+    let active_bands = active_profile.map(|p| p.bands.as_slice()).unwrap_or(&[]);
+
+    let proxy = eq.dynamic_cast_ref::<gst::ChildProxy>();
+    for (idx, next_slot) in next_bands.iter_mut().enumerate() {
+        let target = if let Some(band) = active_bands.get(idx) {
+            let freq = if band.freq.is_finite() {
+                band.freq.clamp(20.0, 20_000.0)
+            } else {
+                1000.0
+            };
+            let q = if band.q.is_finite() {
+                band.q.clamp(0.1, 18.0)
+            } else {
+                1.41
+            };
+            let gain = if band.enabled && band.gain.is_finite() {
+                band.gain.clamp(-24.0, 12.0)
+            } else {
+                0.0
+            };
+            let bandwidth = (freq / q).clamp(1.0, 20_000.0);
+            AppliedEqBand {
+                freq,
+                bandwidth,
+                gain,
+                filter_type: band.filter_type,
+            }
+        } else if let Some(prev) = previous {
+            AppliedEqBand {
+                gain: 0.0,
+                ..prev.bands[idx]
+            }
+        } else {
+            AppliedEqBand::default()
+        };
+
+        *next_slot = target;
+
+        let Some(proxy) = proxy else {
+            continue;
+        };
+        let prev_band = previous.map(|p| p.bands[idx]);
+        if prev_band == Some(target) {
+            continue;
+        }
+        let Some(child) = proxy.child_by_index(idx as u32) else {
+            continue;
+        };
+        if prev_band.is_none_or(|p| (p.freq - target.freq).abs() > 1e-3) {
+            child.set_property("freq", target.freq);
+        }
+        if prev_band.is_none_or(|p| (p.bandwidth - target.bandwidth).abs() > 1e-3) {
+            child.set_property("bandwidth", target.bandwidth);
+        }
+        if prev_band.is_none_or(|p| (p.gain - target.gain).abs() > 1e-3) {
+            child.set_property("gain", target.gain);
+        }
+        if prev_band.is_none_or(|p| p.filter_type != target.filter_type) {
+            child.set_property_from_str("type", target.filter_type.gst_nick());
+        }
+    }
+
+    AppliedEqState {
+        preamp_gain,
+        bands: next_bands,
+    }
+}
+
+/// Dynamic range of the perceptual volume curve in decibels.
+/// `volume = 1.0` maps to `0.0 dB` (unity gain), `volume = 0.0` maps to silence (`0.0`).
+const VOLUME_MIN_DB: f64 = -60.0;
+
+/// Map a normalized slider position (`0.0..=1.0`) to linear PCM amplitude using
+/// a perceptual dB scale (`-60 dB` to `0 dB`).
+pub(crate) fn volume_to_linear_gain(volume: f64) -> f64 {
+    if !volume.is_finite() || volume <= 0.0 {
+        return 0.0;
+    }
+    if volume >= 1.0 {
+        return 1.0;
+    }
+    let db = (volume - 1.0) * -VOLUME_MIN_DB;
+    10.0_f64.powf(db / 20.0)
+}
+
+fn effective_replaygain_mode(mode: ReplayGainMode, auto_album: bool) -> ReplayGainMode {
+    match mode {
+        ReplayGainMode::Off => ReplayGainMode::Off,
+        ReplayGainMode::Track => ReplayGainMode::Track,
+        ReplayGainMode::Album => ReplayGainMode::Album,
+        ReplayGainMode::Auto => {
+            if auto_album {
+                ReplayGainMode::Album
+            } else {
+                ReplayGainMode::Track
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2263,6 +2579,50 @@ mod tests {
             out[0] < 0.05,
             "10 kHz should not move the bass bar: {}",
             out[0]
+        );
+    }
+
+    #[test]
+    fn volume_curve_maps_endpoints_and_midpoint_perceptually() {
+        assert_eq!(volume_to_linear_gain(0.0), 0.0);
+        assert_eq!(volume_to_linear_gain(-0.5), 0.0);
+        assert_eq!(volume_to_linear_gain(f64::NAN), 0.0);
+        assert_eq!(volume_to_linear_gain(1.0), 1.0);
+        assert_eq!(volume_to_linear_gain(1.5), 1.0);
+
+        // 50% on a -60 dB..0 dB scale is -30 dB => 10^(-1.5) ≈ 0.03162
+        let mid = volume_to_linear_gain(0.5);
+        assert!((mid - 10.0_f64.powf(-1.5)).abs() < 1e-6, "mid={mid}");
+
+        // 80% is -12 dB => 10^(-0.6) ≈ 0.25119
+        let eighty = volume_to_linear_gain(0.8);
+        assert!(
+            (eighty - 10.0_f64.powf(-0.6)).abs() < 1e-6,
+            "eighty={eighty}"
+        );
+    }
+
+    #[test]
+    fn effective_replaygain_resolves_auto_mode() {
+        assert_eq!(
+            effective_replaygain_mode(ReplayGainMode::Off, true),
+            ReplayGainMode::Off
+        );
+        assert_eq!(
+            effective_replaygain_mode(ReplayGainMode::Track, true),
+            ReplayGainMode::Track
+        );
+        assert_eq!(
+            effective_replaygain_mode(ReplayGainMode::Album, false),
+            ReplayGainMode::Album
+        );
+        assert_eq!(
+            effective_replaygain_mode(ReplayGainMode::Auto, true),
+            ReplayGainMode::Album
+        );
+        assert_eq!(
+            effective_replaygain_mode(ReplayGainMode::Auto, false),
+            ReplayGainMode::Track
         );
     }
 }
