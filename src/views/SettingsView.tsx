@@ -131,6 +131,7 @@ function sectionPatch(key: SectionKey, form: Settings): Partial<Settings> {
       return {
         replaygain: form.replaygain,
         replaygainPreamp: form.replaygainPreamp,
+        volumeReadout: form.volumeReadout,
         transitionMode: form.transitionMode,
         fadeSeconds: form.fadeSeconds,
         timelineStyle: form.timelineStyle,

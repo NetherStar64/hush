@@ -9,7 +9,9 @@ import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { Artwork } from "./components/ui/Artwork";
 import { CommandPalette } from "./components/ui/CommandPalette";
+import { EqualizerModal } from "./components/ui/EqualizerModal";
 import { JamReactionsOverlay } from "./components/ui/JamReactions";
+import { MetadataInspector } from "./components/ui/MetadataInspector";
 import { SongContextMenu } from "./components/ui/SongContextMenu";
 import { Loading } from "./components/ui/States";
 import { ToastHost } from "./components/ui/ToastHost";
@@ -17,6 +19,11 @@ import { UpdateDialog } from "./components/ui/UpdateDialog";
 import { WindowResizeHandles } from "./components/ui/WindowResizeHandles";
 import { dataCache } from "./lib/cache";
 import { api, subscribePlayerEvents } from "./lib/ipc";
+import {
+  VOLUME_FINE_STEP_DB,
+  VOLUME_KEY_STEP_DB,
+  stepVolumeByDb,
+} from "./lib/volume";
 import { setSpectrumBands } from "./lib/spectrum";
 import type { RepeatMode } from "./lib/types";
 import { useOffline } from "./store/offline";
@@ -37,6 +44,11 @@ const SongsView = lazy(() =>
 const TogetherView = lazy(() =>
   import("./views/TogetherView").then((module) => ({
     default: module.TogetherView,
+  })),
+);
+const RewindView = lazy(() =>
+  import("./views/RewindView").then((module) => ({
+    default: module.RewindView,
   })),
 );
 const ArtistsView = lazy(() =>
@@ -234,7 +246,8 @@ function useAppBootstrap() {
         usePlayer.getState().applyPosition(event.position, event.duration),
       ended: () => usePlayer.getState().onEnded(),
       error: (message) => usePlayer.getState().onError(message),
-      gain: (event) => usePlayer.getState().setGain(event.applied),
+      gain: (event) =>
+        usePlayer.getState().setGain(event.applied, event.effective ?? event.mode),
       track: (track) => usePlayer.getState().onTrack(track),
       waveform: (event) =>
         usePlayer
@@ -280,6 +293,18 @@ function useAppBootstrap() {
     document.title = "hush";
   }, []);
 
+  // Best-effort flush of the currently playing listen when the window is
+  // closing. IPC may not finish during teardown, but when it does the last
+  // partial track still reaches the Rewind history.
+  useEffect(() => {
+    const flush = (event: PageTransitionEvent) => {
+      if (event.persisted) return;
+      usePlayer.getState().flushListen();
+    };
+    window.addEventListener("pagehide", flush);
+    return () => window.removeEventListener("pagehide", flush);
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -320,10 +345,12 @@ function useAppBootstrap() {
         player.prev();
       } else if (event.ctrlKey && event.key === "ArrowUp") {
         event.preventDefault();
-        player.setVolume(player.volume + 0.05);
+        const step = event.shiftKey ? VOLUME_FINE_STEP_DB : VOLUME_KEY_STEP_DB;
+        player.setVolume(stepVolumeByDb(player.volume, step));
       } else if (event.ctrlKey && event.key === "ArrowDown") {
         event.preventDefault();
-        player.setVolume(player.volume - 0.05);
+        const step = event.shiftKey ? VOLUME_FINE_STEP_DB : VOLUME_KEY_STEP_DB;
+        player.setVolume(stepVolumeByDb(player.volume, -step));
       } else if (event.ctrlKey && event.key.toLowerCase() === "m") {
         event.preventDefault();
         player.toggleMute();
@@ -449,6 +476,7 @@ function AppShell() {
                 <Route path="/" element={<Home />} />
                 <Route path="/songs" element={<SongsView />} />
                 <Route path="/together" element={<TogetherView />} />
+                <Route path="/rewind" element={<RewindView />} />
                 <Route path="/artists" element={<ArtistsView />} />
                 <Route path="/artists/:id" element={<ArtistView />} />
                 <Route path="/albums" element={<AlbumsView />} />
@@ -475,6 +503,8 @@ function AppShell() {
       <NowPlaying />
       <QueuePanel />
       <SongContextMenu />
+      <EqualizerModal />
+      <MetadataInspector />
       <CommandPalette />
       <JamReactionsOverlay />
       <ToastHost />

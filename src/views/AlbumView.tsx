@@ -1,4 +1,4 @@
-import { Download, Heart, Play, Shuffle } from "lucide-react";
+import { Download, Heart, Info, Play, Shuffle } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 
@@ -14,6 +14,7 @@ import { useConfigured } from "../lib/hooks";
 import { api } from "../lib/ipc";
 import type { Album, AlbumDetail, Song } from "../lib/types";
 import { useCachedAsync } from "../lib/useAsync";
+import { useInspector } from "../store/inspector";
 import { useLibrary } from "../store/library";
 import { useOffline } from "../store/offline";
 import { usePlayer } from "../store/player";
@@ -155,6 +156,11 @@ function AlbumBody({ detail }: { detail: AlbumDetail }) {
           <div className={styles.heroKind}>Album</div>
           <div className={styles.heroTitleRow}>
             <h1 className={styles.heroTitle}>{album.name}</h1>
+            {album.version?.trim() ? (
+              <span className={`${ui.badge} ${ui.badgeSurface}`}>
+                {album.version.trim()}
+              </span>
+            ) : null}
             {explicit ? <ExplicitBadge /> : null}
           </div>
           <div className={styles.heroMeta}>
@@ -226,6 +232,14 @@ function AlbumBody({ detail }: { detail: AlbumDetail }) {
             >
               <Heart size={15} fill={starred ? "currentColor" : "none"} />
               {starred ? "Favorited" : "Favorite"}
+            </button>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.ghost}`}
+              onClick={() => useInspector.getState().openAlbum(detail)}
+            >
+              <Info size={15} />
+              Release info
             </button>
           </div>
         </div>

@@ -1,12 +1,37 @@
 // Shared types mirroring the Rust DTOs (serde camelCase).
 
-export type ReplayGainMode = "off" | "track" | "album";
+export type ReplayGainMode = "off" | "auto" | "track" | "album";
 export type RepeatMode = "off" | "one" | "all";
 export type PlaybackStatus = "stopped" | "playing" | "paused";
 export type StarKind = "song" | "album";
 export type TransitionMode = "gapless" | "fade";
 export type TimelineStyle = "normal" | "waveform";
+export type VolumeReadout = "percent" | "db";
 export type ArtistImageMode = "off" | "server" | "auto";
+export type EqFilterType = "peak" | "low-shelf" | "high-shelf";
+
+export interface EqBand {
+  freq: number;
+  gain: number;
+  q: number;
+  filterType: EqFilterType;
+  enabled: boolean;
+}
+
+export interface EqProfile {
+  id: string;
+  name: string;
+  preamp: number;
+  bands: EqBand[];
+}
+
+export interface EqConfig {
+  enabled: boolean;
+  activeProfileId: string;
+  profiles: EqProfile[];
+  /** Map of audio device ID (`""` = System default) -> EqProfile ID. */
+  deviceProfiles: Record<string, string>;
+}
 
 export interface ArtistImageInfo {
   source: string;
@@ -16,6 +41,41 @@ export interface ArtistImageInfo {
 export interface ArtistImageCacheInfo {
   bytes: number;
   count: number;
+}
+
+export interface ReplayGainTags {
+  trackGain?: number;
+  albumGain?: number;
+  trackPeak?: number;
+  albumPeak?: number;
+  baseGain?: number;
+  fallbackGain?: number;
+}
+
+export interface ContributorArtist {
+  id?: string;
+  name: string;
+}
+
+export interface Contributor {
+  role: string;
+  subRole?: string;
+  artist: ContributorArtist;
+}
+
+export interface RecordLabel {
+  name: string;
+}
+
+export interface ItemDate {
+  year?: number;
+  month?: number;
+  day?: number;
+}
+
+export interface DiscTitle {
+  disc: number;
+  title: string;
 }
 
 export interface Song {
@@ -43,8 +103,102 @@ export interface Song {
   playCount?: number;
   /** OpenSubsonic/Navidrome explicit content status: "explicit" | "clean" | "". */
   explicitStatus?: string;
+  replayGain?: ReplayGainTags;
+  contributors?: Contributor[];
+  displayComposer?: string;
+  bpm?: number;
+  comment?: string;
+  musicBrainzId?: string;
+  isrc?: string[];
+  path?: string;
+  mediaType?: string;
   /** Stable identity for one occurrence in the play queue. */
   queueId?: string;
+}
+
+export interface ListeningEvent {
+  songId: string;
+  title: string;
+  artist: string;
+  album: string;
+  albumId: string;
+  artistId: string;
+  coverArt: string;
+  genre: string;
+  playedMs: number;
+  at: number;
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  weekday: number;
+}
+
+export interface RewindTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  albumId: string;
+  artistId: string;
+  coverArt: string;
+  genre: string;
+  plays: number;
+  ms: number;
+}
+
+export interface RewindArtist {
+  name: string;
+  id: string;
+  coverArt: string;
+  plays: number;
+  ms: number;
+}
+
+export interface RewindAlbum {
+  id: string;
+  name: string;
+  artist: string;
+  coverArt: string;
+  plays: number;
+  ms: number;
+}
+
+export interface RewindGenre {
+  name: string;
+  plays: number;
+  ms: number;
+}
+
+export interface RewindDay {
+  date: string;
+  ms: number;
+  plays: number;
+}
+
+export interface RewindStats {
+  year: number;
+  availableYears: number[];
+  totalMs: number;
+  totalPlays: number;
+  uniqueTracks: number;
+  uniqueArtists: number;
+  uniqueAlbums: number;
+  newArtists: number;
+  hasPriorHistory: boolean;
+  topTracks: RewindTrack[];
+  topArtists: RewindArtist[];
+  topAlbums: RewindAlbum[];
+  topGenres: RewindGenre[];
+  genreTotalMs: number;
+  months: number[];
+  hours: number[];
+  weekdays: number[];
+  busiestDay: RewindDay | null;
+  longestStreak: number;
+  daysListened: number;
+  firstPlayAt: number | null;
+  lastPlayAt: number | null;
 }
 
 export interface Album {
@@ -60,6 +214,16 @@ export interface Album {
   created?: string;
   starred?: string;
   explicitStatus?: string;
+  version?: string;
+  releaseTypes?: string[];
+  recordLabels?: RecordLabel[];
+  catalogNumber?: string;
+  musicBrainzId?: string;
+  releaseDate?: ItemDate;
+  originalReleaseDate?: ItemDate;
+  isCompilation?: boolean;
+  discTitles?: DiscTitle[];
+  moods?: string[];
 }
 
 export interface Genre {
@@ -211,11 +375,13 @@ export interface Settings {
   replaygainPreamp: number;
   volume: number;
   muted: boolean;
+  volumeReadout: VolumeReadout;
   resumePlayback: boolean;
   transitionMode: TransitionMode;
   fadeSeconds: number;
   timelineStyle: TimelineStyle;
   audioDevice?: string | null;
+  eq?: EqConfig;
   discordEnabled: boolean;
   discordClientId: string;
   discordDetails: string;
@@ -322,6 +488,7 @@ export interface PositionEvent {
 export interface GainEvent {
   applied: number | null;
   mode: ReplayGainMode;
+  effective?: ReplayGainMode;
 }
 
 export interface WaveformData {
@@ -343,6 +510,7 @@ export interface WaveformEvent {
 export interface SpectrumEvent {
   bands: number[];
   detailed?: number[];
+  analyzer?: number[];
 }
 
 export interface AdvancedEvent {
