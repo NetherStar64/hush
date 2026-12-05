@@ -232,6 +232,10 @@ pub struct Settings {
     pub ambient_speed: f64,
     /// Subtle noise dithering overlay on the ambient backdrop to reduce gradient banding.
     pub ambient_dither: bool,
+    /// Strength of the ambient backdrop dither overlay (0.0–1.0).
+    pub ambient_dither_strength: f64,
+    /// Shadow-weighted monochrome film grain overlay on the ambient backdrop (0.0–1.0).
+    pub ambient_grain: f64,
 
     // --- updates ---
     /// Check for a new release shortly after launch.
@@ -286,6 +290,8 @@ impl Default for Settings {
             ambient_vividness: 1.25,
             ambient_speed: 1.5,
             ambient_dither: true,
+            ambient_dither_strength: 0.35,
+            ambient_grain: 0.15,
 
             auto_update: true,
 
@@ -337,6 +343,8 @@ pub struct PublicSettings {
     pub ambient_vividness: f64,
     pub ambient_speed: f64,
     pub ambient_dither: bool,
+    pub ambient_dither_strength: f64,
+    pub ambient_grain: f64,
     pub auto_update: bool,
 
     pub session_name: String,
@@ -389,6 +397,8 @@ impl PublicSettings {
             ambient_vividness: settings.ambient_vividness,
             ambient_speed: settings.ambient_speed,
             ambient_dither: settings.ambient_dither,
+            ambient_dither_strength: settings.ambient_dither_strength,
+            ambient_grain: settings.ambient_grain,
             auto_update: settings.auto_update,
             session_name: settings.session_name.clone(),
             session_relay_url: settings.session_relay_url.clone(),
@@ -433,6 +443,8 @@ impl PublicSettings {
         settings.ambient_vividness = self.ambient_vividness.clamp(0.5, 2.0);
         settings.ambient_speed = self.ambient_speed.clamp(0.25, 3.0);
         settings.ambient_dither = self.ambient_dither;
+        settings.ambient_dither_strength = self.ambient_dither_strength.clamp(0.0, 1.0);
+        settings.ambient_grain = self.ambient_grain.clamp(0.0, 1.0);
         settings.auto_update = self.auto_update;
         settings.session_name = self.session_name.clone();
         settings.session_relay_url = self.session_relay_url.clone();

@@ -398,6 +398,8 @@ export interface Settings {
   ambientVividness: number;
   ambientSpeed: number;
   ambientDither: boolean;
+  ambientDitherStrength: number;
+  ambientGrain: number;
   autoUpdate: boolean;
   sessionName: string;
   sessionRelayUrl: string;
