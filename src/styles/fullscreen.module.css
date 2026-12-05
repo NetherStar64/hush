@@ -245,15 +245,55 @@
 }
 
 /* Organic monochrome film grain using screen blend (C + G*(1-C)), which
-   naturally concentrates grain in darker shadows and fades in highlights. */
+   naturally concentrates grain in darker shadows and fades in highlights.
+   Animated at ~24fps via GPU-composited `steps(1)` transform jitter so it
+   behaves like real moving 35mm film grain without JS or repaints. */
 .ambientGrain {
   position: absolute;
-  inset: 0;
+  inset: -140px;
   pointer-events: none;
   opacity: var(--ambient-grain-opacity, 0.033);
   mix-blend-mode: screen;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.62' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncR type='linear' slope='1.7' intercept='-0.38'/%3E%3CfeFuncG type='linear' slope='1.7' intercept='-0.38'/%3E%3CfeFuncB type='linear' slope='1.7' intercept='-0.38'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.68' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncR type='linear' slope='1.7' intercept='-0.38'/%3E%3CfeFuncG type='linear' slope='1.7' intercept='-0.38'/%3E%3CfeFuncB type='linear' slope='1.7' intercept='-0.38'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
   background-size: 220px 220px;
+  will-change: transform;
+  animation: ambientGrainJitter 0.42s steps(1) infinite;
+}
+
+@keyframes ambientGrainJitter {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  10% {
+    transform: translate3d(-53px, 37px, 0);
+  }
+  20% {
+    transform: translate3d(79px, -61px, 0);
+  }
+  30% {
+    transform: translate3d(-97px, -29px, 0);
+  }
+  40% {
+    transform: translate3d(41px, 89px, 0);
+  }
+  50% {
+    transform: translate3d(-31px, -103px, 0);
+  }
+  60% {
+    transform: translate3d(107px, 19px, 0);
+  }
+  70% {
+    transform: translate3d(-71px, 67px, 0);
+  }
+  80% {
+    transform: translate3d(23px, -83px, 0);
+  }
+  90% {
+    transform: translate3d(-113px, 13px, 0);
+  }
+  100% {
+    transform: translate3d(59px, 47px, 0);
+  }
 }
 
 .ambientGlowEnter {
@@ -291,13 +331,15 @@
   }
 }
 
-/* Paused playback freezes the drift, matching the old fluid behaviour. */
-.ambientGlowPaused .ambientBlob {
+/* Paused playback freezes the drift and film grain, matching the old fluid behaviour. */
+.ambientGlowPaused .ambientBlob,
+.ambientGlowPaused .ambientGrain {
   animation-play-state: paused;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ambientBlob {
+  .ambientBlob,
+  .ambientGrain {
     animation: none;
   }
   .ambientGlowLayerInner {
