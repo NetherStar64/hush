@@ -294,7 +294,7 @@ export interface LyricLine {
 export type LyricsSource = "none" | "local" | "lyricsplus" | "lrclib" | "server";
 
 /** Which lyrics provider to request. `auto` follows the app preference order. */
-export type LyricsProvider = "auto" | "lyricsplus" | "server" | "lrclib";
+export type LyricsProvider = "auto" | "local" | "lyricsplus" | "server" | "lrclib";
 
 export interface LyricsMeta {
   title?: string | null;
@@ -311,6 +311,8 @@ export interface Lyrics {
   album: string | null;
   source: LyricsSource;
   songWriters?: string[];
+  /** True when timestamps were generated locally by the ML forced aligner. */
+  mlSynced?: boolean;
 }
 
 export interface LrcLine {
@@ -499,6 +501,95 @@ export interface WaveformData {
 export interface EditorWaveform {
   hopMs: number;
   peaks: number[];
+}
+
+export type AlignModelId = "whisper-base" | "whisper-small";
+export type AlignGranularity = "syllables" | "words";
+export type AlignSyncMode = "lines" | "words" | "syllables";
+
+export interface AlignModelStatus {
+  modelId: AlignModelId;
+  ready: boolean;
+  sizeBytes: number;
+  modelName: string;
+}
+
+export interface AlignModelProgress {
+  modelId: AlignModelId;
+  downloaded: number;
+  total: number | null;
+  stage: string;
+  detail?: string | null;
+}
+
+export interface AlignBlockTrace {
+  blockIndex: number;
+  lineStart: number;
+  lineEnd: number;
+  preview: string;
+  assignedChunk: number;
+  chunkStartMs: number;
+  chunkEndMs: number;
+  score: number;
+  runnerUpChunk?: number | null;
+  runnerUpScore?: number | null;
+  skippedChunksBefore: number;
+}
+
+export interface AlignDiagnostics {
+  algorithm: string;
+  numChunks: number;
+  numBlocks: number;
+  encodeMs: number;
+  dpMs: number;
+  dtwMs: number;
+  chunkLineCounts: number[];
+  blocks: AlignBlockTrace[];
+  scoreMatrix?: (number | null)[][];
+}
+
+export interface AlignPartialLines {
+  trackId: string;
+  modelId: AlignModelId;
+  lines: LyricLine[];
+  committedCount: number;
+}
+
+export interface AlignedSyllableDebug {
+  text: string;
+  startMs: number;
+  endMs: number;
+  confidence: number;
+  regularized: boolean;
+}
+
+export interface AlignedLineDebug {
+  lineIndex: number;
+  text: string;
+  startMs: number;
+  endMs: number;
+  windowStartMs: number;
+  windowEndMs: number;
+  greedyTranscript: string;
+  meanConfidence: number;
+  vocalActivity: number[];
+  syllables: AlignedSyllableDebug[];
+}
+
+export interface SyllableAlignDebugResult {
+  modelId: AlignModelId;
+  modelName: string;
+  vocalFilter: boolean;
+  nwRefine: boolean;
+  granularity: AlignGranularity;
+  hopMs: number;
+  durationMs: number;
+  elapsedMs: number;
+  meanConfidence: number;
+  regularizedCount: number;
+  lines: AlignedLineDebug[];
+  alignedLines: LyricLine[];
+  diagnostics?: AlignDiagnostics | null;
 }
 
 export interface WaveformEvent {

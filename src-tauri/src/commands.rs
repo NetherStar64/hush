@@ -244,7 +244,7 @@ pub async fn get_lyrics(
 
     // hush's editable local layer wins in automatic mode. Explicitly choosing
     // a provider lets the fullscreen switcher compare providers instead.
-    if provider == LyricsProvider::Auto {
+    if provider == LyricsProvider::Auto || provider == LyricsProvider::Local {
         if let Some(ttml) = state.lyrics.get_ttml(&id) {
             return Ok(ttml);
         }
@@ -266,9 +266,13 @@ pub async fn get_lyrics(
                 crate::server::types::LyricsSource::Local,
             ));
         }
+        if provider == LyricsProvider::Local {
+            return Ok(Lyrics::default());
+        }
     }
 
     match provider {
+        LyricsProvider::Local => Ok(Lyrics::default()),
         LyricsProvider::LyricsPlus => Ok(lyricsplus_lyrics(&state, meta.as_ref())
             .await
             .unwrap_or_default()),
@@ -742,6 +746,145 @@ pub async fn get_editor_waveform(state: State<'_, AppState>, id: String) -> Resu
         guard.insert(id_key, result.clone());
     }
     Ok(result)
+}
+
+#[tauri::command]
+pub fn get_align_model_status(
+    state: State<'_, AppState>,
+    model_id: Option<crate::align::AlignModelId>,
+) -> crate::align::AlignModelStatus {
+    state.align.status(model_id.unwrap_or_default())
+}
+
+#[tauri::command]
+pub async fn download_align_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model_id: Option<crate::align::AlignModelId>,
+) -> Result<crate::align::AlignModelStatus> {
+    let id = model_id.unwrap_or_default();
+    state.align.ensure_whisper_models(&app, id).await?;
+    Ok(state.align.status(id))
+}
+
+#[tauri::command]
+pub fn cancel_alignment(state: State<'_, AppState>) {
+    state.align.cancel();
+}
+
+#[tauri::command]
+pub async fn auto_align_lyrics_lines(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    track_id: String,
+    plain_lines: Vec<String>,
+    model_id: Option<crate::align::AlignModelId>,
+    nw_refine: Option<bool>,
+) -> Result<Vec<crate::server::types::LyricLine>> {
+    let model = model_id.unwrap_or_default();
+    let use_nw_refine = nw_refine.unwrap_or(true);
+    if let Some(hit) = state
+        .align
+        .get_cached_lines(&track_id, model, use_nw_refine, &plain_lines)
+    {
+        return Ok(hit);
+    }
+
+    let cancel = state.align.begin_run();
+
+    let whisper_paths = state.align.ensure_whisper_models(&app, model).await?;
+    let url = if let Some(local) = state.offline.local_url(&track_id) {
+        local
+    } else {
+        build_server(&state)?.stream_url(&track_id)
+    };
+    if url.is_empty() {
+        return Err(HushError::Playback(
+            "Could not resolve stream URL for lyrics alignment.".into(),
+        ));
+    }
+
+    let engine = state.align.clone();
+    let lines_for_task = plain_lines.clone();
+    let app_for_task = app.clone();
+    let track_id_for_task = track_id.clone();
+    let cancel_for_task = cancel.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.align_lines_blocking(
+            Some(&app_for_task),
+            &track_id_for_task,
+            model,
+            &whisper_paths,
+            &url,
+            &lines_for_task,
+            use_nw_refine,
+            &cancel_for_task,
+        )
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))?
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn auto_align_lyrics_syllables_debug(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    track_id: String,
+    lines: Vec<crate::server::types::LyricLine>,
+    model_id: Option<crate::align::AlignModelId>,
+    granularity: Option<crate::align::AlignGranularity>,
+    vocal_filter: Option<bool>,
+    nw_refine: Option<bool>,
+) -> Result<crate::align::SyllableAlignDebugResult> {
+    let model = model_id.unwrap_or_default();
+    let gran = granularity.unwrap_or_default();
+    let use_nw_refine = nw_refine.unwrap_or(true);
+    let filter = vocal_filter.unwrap_or(false);
+
+    let plain_lines: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
+    if let Some(hit) =
+        state
+            .align
+            .get_cached_result(&track_id, model, use_nw_refine, filter, &plain_lines)
+    {
+        return Ok(crate::align::project_debug_result(&hit, gran));
+    }
+
+    let cancel = state.align.begin_run();
+
+    let whisper_paths = state.align.ensure_whisper_models(&app, model).await?;
+    let url = if let Some(local) = state.offline.local_url(&track_id) {
+        local
+    } else {
+        build_server(&state)?.stream_url(&track_id)
+    };
+    if url.is_empty() {
+        return Err(HushError::Playback(
+            "Could not resolve stream URL for syllable alignment.".into(),
+        ));
+    }
+
+    let engine = state.align.clone();
+    let app_for_task = app.clone();
+    let track_id_for_task = track_id.clone();
+    let cancel_for_task = cancel.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.align_syllables_blocking(
+            Some(&app_for_task),
+            &track_id_for_task,
+            model,
+            &whisper_paths,
+            &url,
+            &lines,
+            gran,
+            filter,
+            use_nw_refine,
+            &cancel_for_task,
+        )
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))?
 }
 
 #[tauri::command]

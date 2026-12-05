@@ -395,6 +395,7 @@ pub enum LyricsProvider {
     /// Word-synced LyricsPlus, then synced Server, then LRCLIB.
     #[default]
     Auto,
+    Local,
     LyricsPlus,
     Server,
     Lrclib,

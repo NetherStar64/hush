@@ -10,6 +10,7 @@ import {
   Pause,
   Play,
   Plus,
+  Sparkles,
   Trash2,
   Undo2,
   Upload,
@@ -18,6 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { LyricsSourceMenu } from "../components/lyrics/LyricsSourceMenu";
+import { SyllableAlignDebugModal } from "../components/lyrics/SyllableAlignDebugModal";
 import {
   type EditableWordLine,
   lyricLinesToWordLines,
@@ -166,6 +168,8 @@ export function LyricsEditorView() {
   const [reloadKey, setReloadKey] = useState(0);
   const [undoCount, setUndoCount] = useState(0);
   const [lineRate, setLineRate] = useState<number>(1);
+  const [alignStatus, setAlignStatus] = useState<string | null>(null);
+  const [syllableDebugOpen, setSyllableDebugOpen] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -185,6 +189,10 @@ export function LyricsEditorView() {
 
   const currentTrack = usePlayer((state) => state.track);
   const lyricsProvider = useLyricsProvider((state) => state.provider);
+  const mlLyricsEnabled = useLyricsProvider((state) => state.mlLyricsEnabled);
+  const mlDebugTools = useLyricsProvider((state) => state.mlDebugTools);
+  const alignModelId = useLyricsProvider((state) => state.alignModelId);
+  const alignNwRefine = useLyricsProvider((state) => state.alignNwRefine);
   const setResolvedLyrics = useLyricsProvider((state) => state.setResolved);
   const playerStatus = usePlayer((state) => state.status);
   const playerPosition = usePlayer((state) => state.position);
@@ -306,6 +314,7 @@ export function LyricsEditorView() {
         trackId,
         source: resolvedSource,
         syncKind: detectSyncKind(loadedLyrics),
+        mlSynced: Boolean(loadedLyrics?.mlSynced),
       });
       if (!songResult && !hasContent) {
         setError("Could not load this track. The server may be unreachable.");
@@ -775,6 +784,70 @@ export function LyricsEditorView() {
     else toggle();
   };
 
+  const handleAutoAlignLines = useCallback(async () => {
+    if (!trackId || alignStatus) return;
+    const nonEmpty = linesRef.current.filter((l) => l.text.trim().length > 0);
+    if (!nonEmpty.length) {
+      toast("Add some lyric lines first before auto-syncing.");
+      return;
+    }
+
+    setAlignStatus("Aligning…");
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await api.onAlignModelProgress((progress) => {
+        if (progress.stage === "downloading") {
+          const pct =
+            progress.total && progress.total > 0
+              ? ` ${Math.min(100, Math.round((progress.downloaded / progress.total) * 100))}%`
+              : "";
+          setAlignStatus(`Downloading model…${pct}`);
+        } else if (progress.stage === "ready") {
+          setAlignStatus("Aligning…");
+        }
+      });
+    } catch {
+      // Ignore listener errors outside Tauri.
+    }
+
+    try {
+      const aligned = await api.autoAlignLyricsLines(
+        trackId,
+        nonEmpty.map((l) => l.text),
+        alignModelId,
+        alignNwRefine,
+      );
+      if (!aligned.length) {
+        toast("Auto-sync did not produce any timestamps.");
+        return;
+      }
+      undoStack.current.push(linesRef.current.map((l) => ({ ...l })));
+      if (undoStack.current.length > 100) undoStack.current.shift();
+      setUndoCount(undoStack.current.length);
+
+      let cursor = 0;
+      const updated = linesRef.current.map((line) => {
+        if (!line.text.trim()) return line;
+        const hit = aligned[cursor++];
+        return hit ? { ...line, startMs: hit.startMs } : line;
+      });
+      setLines(updated);
+      setDirty(true);
+      setResolvedLyrics({
+        trackId,
+        source,
+        syncKind: "line",
+        mlSynced: true,
+      });
+      toast(`Auto-synced ${aligned.length} lines with Whisper.`);
+    } catch (err) {
+      usePlayer.getState().reportError(String(err));
+    } finally {
+      unlisten?.();
+      setAlignStatus(null);
+    }
+  }, [trackId, alignStatus, toast, source, setResolvedLyrics, alignModelId, alignNwRefine]);
+
   const requestBack = () => {
     if (dirty) {
       setLeaveOpen(true);
@@ -928,6 +1001,18 @@ export function LyricsEditorView() {
             ? `${wordLines.length} lines · saves as .ttml`
             : `${lines.length} lines · saves as .lrc`}
         </span>
+        {mlLyricsEnabled && mlDebugTools ? (
+          <button
+            type="button"
+            className={styles.toolButton}
+            onClick={() => setSyllableDebugOpen(true)}
+            disabled={!timedLines.length && !wordLines.length}
+            title="Align syllables/words with Whisper Cross-Attention DTW and inspect alignment diagnostics"
+          >
+            <Sparkles size={12} />
+            ML Syllable Sync &amp; Debug
+          </button>
+        ) : null}
       </div>
 
       {editorMode === "lines" ? (
@@ -978,6 +1063,18 @@ export function LyricsEditorView() {
           </button>
         </div>
         <div className={styles.toolGroup}>
+          {mlLyricsEnabled ? (
+            <button
+              type="button"
+              className={styles.toolButton}
+              onClick={() => void handleAutoAlignLines()}
+              disabled={Boolean(alignStatus) || !lines.length}
+              title="Auto-sync all lines to the audio using local Whisper ONNX model"
+            >
+              <Sparkles size={12} />
+              {alignStatus ?? "Auto-sync lines (ML)"}
+            </button>
+          ) : null}
           <button
             type="button"
             className={styles.toolButton}
@@ -1201,6 +1298,73 @@ export function LyricsEditorView() {
         </>
       )}
 
+      {mlLyricsEnabled && mlDebugTools ? (
+        <SyllableAlignDebugModal
+          open={syllableDebugOpen}
+        trackId={trackId}
+        lines={
+          editorMode === "words" && wordLines.length > 0
+            ? wordLinesToLyricLines(wordLines)
+            : timedLines
+                .filter((l) => l.text.trim().length > 0)
+                .map((l) => ({
+                  startMs: l.startMs ?? 0,
+                  text: l.text,
+                }))
+        }
+        isCurrent={isCurrent}
+        onClose={() => setSyllableDebugOpen(false)}
+        onSeek={(sec) => {
+          if (isCurrent) {
+            void seek(sec);
+            if (usePlayer.getState().status !== "playing") {
+              void toggle();
+            }
+          } else if (song) {
+            playSongs([song], 0);
+            window.setTimeout(() => void seek(sec), 250);
+          }
+        }}
+        onTogglePlay={() => {
+          if (isCurrent) {
+            void toggle();
+          } else if (song) {
+            void playSongs([song], 0);
+          }
+        }}
+        onApply={(alignedLines) => {
+          const hasSyllables = alignedLines.some(
+            (l) => l.syllables && l.syllables.length > 0,
+          );
+          setLines(
+            alignedLines.map((l, idx) => ({
+              id: `ml-${idx}-${l.startMs}`,
+              startMs: l.startMs,
+              text: l.text,
+            })),
+          );
+          if (hasSyllables) {
+            const durMs = duration > 0 ? Math.round(duration * 1000) : null;
+            setWordLines(lyricLinesToWordLines(alignedLines, durMs));
+            setEditorMode("words");
+          } else {
+            setEditorMode("lines");
+          }
+          setDirty(true);
+          setResolvedLyrics({
+            trackId,
+            source,
+            syncKind: hasSyllables ? "word" : "line",
+            mlSynced: true,
+          });
+          toast(
+            hasSyllables
+              ? `Applied ML syllable timings to ${alignedLines.length} lines.`
+              : `Applied ML line timings to ${alignedLines.length} lines.`,
+          );
+        }}
+        />
+      ) : null}
       <ConfirmDialog
         open={deleteOpen}
         title="Delete local lyrics?"

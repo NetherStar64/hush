@@ -2,6 +2,7 @@ import {
   ChevronRight,
   Disc3,
   Download,
+  FlaskConical,
   Handshake,
   Radio,
   RefreshCw,
@@ -28,9 +29,8 @@ import { useToast } from "../store/toast";
 import { useUpdater } from "../store/updater";
 import styles from "../styles/settings.module.css";
 import ui from "../styles/ui.module.css";
-import {
-  ArtistImagesSection,
-} from "./settings/ArtistImagesSection";
+import { ArtistImagesSection } from "./settings/ArtistImagesSection";
+import { BetaSection } from "./settings/BetaSection";
 import { DiscordSection } from "./settings/DiscordSection";
 import { OfflineSection } from "./settings/OfflineSection";
 import { PlaybackSection } from "./settings/PlaybackSection";
@@ -46,7 +46,8 @@ type SectionKey =
   | "together"
   | "artistImages"
   | "offline"
-  | "updates";
+  | "updates"
+  | "beta";
 
 interface SectionMeta {
   key: SectionKey;
@@ -97,6 +98,12 @@ const SECTIONS: SectionMeta[] = [
     title: "Updates",
     description: "Keep hush up to date.",
     icon: <RefreshCw size={18} />,
+  },
+  {
+    key: "beta",
+    title: "Beta & debug",
+    description: "Experimental ML lyrics auto-sync and developer debug tools.",
+    icon: <FlaskConical size={18} />,
   },
 ];
 
@@ -241,7 +248,7 @@ export function SettingsView() {
   };
 
   const handleSave = async (key: SectionKey) => {
-    if (key === "offline") {
+    if (key === "offline" || key === "beta") {
       closeSection();
       return;
     }
@@ -474,6 +481,17 @@ export function SettingsView() {
             onOpenReleases={openReleases}
           />
         )}
+      </SettingsModal>
+
+      <SettingsModal
+        open={activeSection === "beta"}
+        title="Beta & debug"
+        icon={<FlaskConical size={18} />}
+        onClose={closeSection}
+        onSave={() => closeSection()}
+        saveLabel="Done"
+      >
+        <BetaSection />
       </SettingsModal>
     </div>
   );

@@ -220,7 +220,7 @@
 .editorHead {
   position: sticky;
   top: 0;
-  z-index: 4;
+  z-index: 40;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -1543,6 +1543,94 @@
   white-space: nowrap;
 }
 
+.sourceMlBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: rgba(167, 139, 250, 0.22);
+  border: 1px solid rgba(196, 181, 253, 0.32);
+  color: rgba(233, 224, 255, 0.96);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.3;
+}
+
+.sourceProgressWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+.sourceRingSvg {
+  width: 14px;
+  height: 14px;
+  transform: rotate(-90deg);
+}
+
+.sourceRingTrack {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.18);
+  stroke-width: 2;
+}
+
+.sourceRingFill {
+  fill: none;
+  stroke: rgba(196, 181, 253, 0.95);
+  stroke-width: 2;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 180ms ease;
+}
+
+.sourceSpinner {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.8px solid rgba(255, 255, 255, 0.2);
+  border-top-color: rgba(196, 181, 253, 0.95);
+  animation: sourceSpin 750ms linear infinite;
+}
+
+@keyframes sourceSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.sourceModelRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px 6px 2px;
+}
+
+.sourceModelPill {
+  padding: 5px 6px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--t), color var(--t), border-color var(--t);
+}
+
+.sourceModelPill:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.sourceModelPillActive {
+  background: rgba(167, 139, 250, 0.2);
+  border-color: rgba(196, 181, 253, 0.42);
+  color: #fff;
+}
+
 .sourceChevron {
   opacity: 0.7;
   transition: transform 180ms ease;
@@ -1556,7 +1644,7 @@
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  z-index: 80;
+  z-index: 200;
   width: 248px;
   padding: 6px;
   border-radius: 14px;
@@ -1605,6 +1693,11 @@
   color: rgba(168, 240, 206, 0.92);
 }
 
+.sourceSyncPillMl {
+  background: rgba(167, 139, 250, 0.22);
+  color: rgba(226, 214, 255, 0.96);
+}
+
 .sourceSection {
   display: flex;
   flex-direction: column;
@@ -1625,6 +1718,49 @@
   text-transform: uppercase;
   color: rgba(255, 255, 255, 0.42);
   padding: 2px 8px 4px;
+}
+
+.sourceSectionToggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.5);
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.sourceSectionToggle:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.sourceSectionToggleMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.sourceSectionChevron {
+  transition: transform 160ms ease;
+}
+
+.sourceSectionChevronCollapsed {
+  transform: rotate(-90deg);
 }
 
 .sourceOption {
@@ -1719,4 +1855,725 @@
 .sourceActionItem:hover {
   background: rgba(255, 255, 255, 0.08);
   color: #fff;
+}
+
+.sourceToggleItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.86);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--t), color var(--t);
+}
+
+.sourceToggleItem:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.sourceSwitch {
+  flex-shrink: 0;
+  position: relative;
+  width: 32px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  transition: background 180ms ease;
+}
+
+.sourceSwitchOn {
+  background: var(--accent, #7c9eff);
+}
+
+.sourceSwitchThumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 180ms ease;
+}
+
+.sourceSwitchOn .sourceSwitchThumb {
+  transform: translateX(14px);
+}
+
+/* ---------- ML Syllable Sync & Acoustic Debug Modal ---------- */
+.debugModalPanel {
+  width: min(960px, 94vw) !important;
+  max-width: 960px !important;
+}
+
+.debugModal {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 82vh;
+}
+
+.debugControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.debugControlGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.debugLabel {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.55);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.debugSelect {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(16, 18, 24, 0.9);
+  color: #fff;
+  font-size: 12px;
+}
+
+.debugCheckbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.8);
+  cursor: pointer;
+}
+
+.debugControlActions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.debugProgressWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.debugProgressMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.78);
+  font-variant-numeric: tabular-nums;
+}
+
+.debugProgressTrack {
+  height: 6px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.debugProgressFill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(130, 175, 255, 0.9), rgba(167, 243, 208, 0.95));
+  transition: width 0.25s ease;
+}
+
+.debugProgressIndeterminate {
+  width: 35%;
+  animation: debugProgressSlide 1.2s ease-in-out infinite;
+}
+
+@keyframes debugProgressSlide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(310%);
+  }
+}
+
+.debugError {
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+  font-size: 12px;
+}
+
+.debugStatsBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 0 2px;
+}
+
+.debugStats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.debugStats span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.debugStatDotGood::before,
+.debugStatDotMid::before,
+.debugStatDotLow::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.debugStatDotGood::before {
+  background: #4ade80;
+}
+
+.debugStatDotMid::before {
+  background: #fbbf24;
+}
+
+.debugStatDotLow::before {
+  background: #f87171;
+}
+
+.debugOverview {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 12px 7px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.debugOverviewHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11px;
+}
+
+.debugOverviewTitle {
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.65);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.debugOverviewHover {
+  color: rgba(255, 255, 255, 0.75);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.debugGraphCanvas {
+  position: relative;
+  height: 58px;
+  width: 100%;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.debugGraphGuide {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed rgba(255, 255, 255, 0.1);
+  pointer-events: none;
+}
+
+.debugGraphGuide span {
+  position: absolute;
+  right: 4px;
+  top: -13px;
+  font-size: 9px;
+  color: rgba(255, 255, 255, 0.32);
+}
+
+.debugGraphBar {
+  position: absolute;
+  bottom: 0;
+  border: none;
+  padding: 0;
+  border-radius: 2px 2px 0 0;
+  cursor: pointer;
+  opacity: 0.85;
+  transition: opacity 0.1s ease, filter 0.1s ease;
+}
+
+.debugGraphBar:hover,
+.debugGraphBarSelected {
+  opacity: 1;
+  filter: brightness(1.25);
+  outline: 1px solid rgba(255, 255, 255, 0.85);
+  z-index: 2;
+}
+
+.debugGraphBarHigh {
+  background: rgba(74, 222, 128, 0.75);
+}
+
+.debugGraphBarMid {
+  background: rgba(251, 191, 36, 0.78);
+}
+
+.debugGraphBarLow {
+  background: rgba(248, 113, 113, 0.82);
+}
+
+.debugGraphBarIssue {
+  box-shadow: inset 0 2px 0 #fef08a;
+}
+
+.debugPlayhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #ffffff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+  z-index: 4;
+  transform: translateX(-1px);
+}
+
+.debugGraphAxis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.4);
+}
+
+.debugTracePanel {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.debugTraceToggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 11px;
+  background: transparent;
+  border: none;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.debugTraceToggle:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.debugTraceTimings {
+  color: rgba(255, 255, 255, 0.55);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.debugTraceBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 11px 9px;
+  max-height: 230px;
+  overflow-y: auto;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.debugNwWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow-x: auto;
+}
+
+.debugNwLabel {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.debugNwGrid {
+  display: grid;
+  gap: 2px;
+  align-items: center;
+}
+
+.debugNwRowFrag {
+  display: contents;
+}
+
+.debugNwCorner,
+.debugNwColHead {
+  font-size: 9.5px;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.45);
+  font-variant-numeric: tabular-nums;
+}
+
+.debugNwRowHead {
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.debugNwCell {
+  height: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 3px;
+  font-size: 8.5px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.85);
+  padding: 0;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.debugNwCellPath {
+  border-color: #4ade80;
+  box-shadow: 0 0 0 1px rgba(74, 222, 128, 0.6);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.debugChunkChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 8px;
+}
+
+.debugChunkChip {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(74, 222, 128, 0.14);
+  border: 1px solid rgba(74, 222, 128, 0.3);
+  color: #bbf7d0;
+}
+
+.debugChunkChipEmpty {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.debugTraceList {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.debugTraceRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.025);
+  border: none;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  text-align: left;
+}
+
+.debugTraceRow:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.debugTraceColId {
+  color: rgba(255, 255, 255, 0.52);
+  min-width: 78px;
+  flex-shrink: 0;
+}
+
+.debugTraceColChunk {
+  color: #93c5fd;
+  min-width: 96px;
+  flex-shrink: 0;
+}
+
+.debugTraceColScore {
+  color: #bbf7d0;
+  min-width: 118px;
+  flex-shrink: 0;
+}
+
+.debugTraceGapTag {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde68a;
+  font-size: 9.5px;
+  flex-shrink: 0;
+}
+
+.debugTraceColText {
+  color: rgba(255, 255, 255, 0.65);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.debugLineCardActive {
+  border-color: rgba(255, 255, 255, 0.42) !important;
+  background: rgba(255, 255, 255, 0.075) !important;
+}
+
+.debugLineNum {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.42);
+  min-width: 24px;
+}
+
+.debugDurTag {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.45);
+  flex-shrink: 0;
+}
+
+.debugIssueBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(251, 191, 36, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  color: #fde68a;
+  flex-shrink: 0;
+}
+
+.debugList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding-right: 4px;
+  min-height: 220px;
+}
+
+.debugLineCard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.debugLineHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.debugPlayBtn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.debugPlayBtn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+.debugTargetText {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.debugConfBadge {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-variant-numeric: tabular-nums;
+}
+
+.debugConfHigh {
+  background: rgba(34, 197, 94, 0.18);
+  color: #86efac;
+}
+
+.debugConfMid {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+}
+
+.debugConfLow {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+
+.debugGreedyRow {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.debugGreedyLabel {
+  flex-shrink: 0;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.debugGreedyText {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: rgba(186, 214, 255, 0.85);
+  word-break: break-all;
+}
+
+.debugTimeline {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.24);
+}
+
+.debugWaveCanvas {
+  width: 100%;
+  height: 30px;
+  display: block;
+}
+
+.debugSylTrack {
+  position: relative;
+  height: 24px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.debugSylPill {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.debugSylHigh {
+  background: rgba(34, 197, 94, 0.24);
+  border-color: rgba(74, 222, 128, 0.45);
+  color: #dcfce7;
+}
+
+.debugSylMid {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fef3c7;
+}
+
+.debugSylLow {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fee2e2;
+}
+
+.debugSylReg {
+  background: rgba(167, 139, 250, 0.18);
+  border: 1px dashed rgba(196, 181, 253, 0.55);
+  color: #ede9fe;
+}
+
+.debugEmpty {
+  padding: 24px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.6);
 }

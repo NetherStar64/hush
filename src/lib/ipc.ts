@@ -4,6 +4,11 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AdvancedEvent,
   Album,
+  AlignGranularity,
+  AlignModelId,
+  AlignModelProgress,
+  AlignModelStatus,
+  AlignPartialLines,
   CredentialsUpdate,
   AlbumDetail,
   Artist,
@@ -117,6 +122,56 @@ export const api = {
     invoke<Lyrics>("save_local_ttml_lyrics", { trackId, lines, meta }),
   exportTtmlFile: (trackId: string, path: string) =>
     invoke<void>("export_ttml_file", { trackId, path }),
+  getAlignModelStatus: (modelId?: AlignModelId) =>
+    invoke<AlignModelStatus>("get_align_model_status", {
+      modelId: modelId ?? null,
+    }),
+  downloadAlignModel: (modelId?: AlignModelId) =>
+    invoke<AlignModelStatus>("download_align_model", {
+      modelId: modelId ?? null,
+    }),
+  autoAlignLyricsLines: (
+    trackId: string,
+    plainLines: string[],
+    modelId?: AlignModelId,
+    nwRefine?: boolean,
+  ) =>
+    invoke<LyricLine[]>("auto_align_lyrics_lines", {
+      trackId,
+      plainLines,
+      modelId: modelId ?? null,
+      nwRefine: nwRefine ?? null,
+    }),
+  autoAlignLyricsSyllablesDebug: (
+    trackId: string,
+    lines: LyricLine[],
+    options?: {
+      modelId?: AlignModelId;
+      granularity?: AlignGranularity;
+      vocalFilter?: boolean;
+      nwRefine?: boolean;
+    },
+  ) =>
+    invoke<import("./types").SyllableAlignDebugResult>(
+      "auto_align_lyrics_syllables_debug",
+      {
+        trackId,
+        lines,
+        modelId: options?.modelId ?? null,
+        granularity: options?.granularity ?? null,
+        vocalFilter: options?.vocalFilter ?? null,
+        nwRefine: options?.nwRefine ?? null,
+      },
+    ),
+  onAlignModelProgress: (handler: (progress: AlignModelProgress) => void) =>
+    listen<AlignModelProgress>("align://model-progress", (event) =>
+      handler(event.payload),
+    ),
+  onAlignPartialLines: (handler: (partial: AlignPartialLines) => void) =>
+    listen<AlignPartialLines>("align://partial-lines", (event) =>
+      handler(event.payload),
+    ),
+  cancelAlignment: () => invoke<void>("cancel_alignment"),
   playerPositionNow: () => invoke<number>("player_position_now"),
   getGenres: () => invoke<Genre[]>("get_genres"),
   getSongsByGenre: (genre: string, size = 200, offset = 0) =>
