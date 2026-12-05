@@ -41,6 +41,8 @@ const WRAP_WINDOW: f64 = 3.0;
 const ADVANCE_DEADLINE_MARGIN: f64 = 0.75;
 /// After an advance, ignore pipeline position updates while things settle.
 const POSITION_SETTLE: Duration = Duration::from_millis(1500);
+const NORMAL_PLAYBACK_RATE: f64 = 1.0;
+const PLAYBACK_RATE_EPSILON: f64 = 1e-4;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -408,7 +410,7 @@ impl Engine {
                 self.transition_mode = mode;
                 self.fade_seconds = seconds.clamp(1.0, 8.0);
                 self.gapless_enabled
-                    .store(mode == TransitionMode::Gapless, Ordering::Relaxed);
+                    .store(gapless_allowed(mode, self.playback_rate), Ordering::Relaxed);
             }
             Command::FadeOut {
                 seconds,
@@ -649,19 +651,24 @@ impl Engine {
         };
 
         let mut elements: Vec<gst::Element> = Vec::new();
-        // Pitch-preserving time-stretcher for slow-motion lyric editing (passthrough at 1.0x).
-        if let (Ok(st_conv), Ok(scaletempo), Ok(st_post)) = (
-            gst::ElementFactory::make("audioconvert").build(),
-            gst::ElementFactory::make("scaletempo").build(),
-            gst::ElementFactory::make("audioconvert").build(),
-        ) {
-            if chain.add(&st_conv).is_ok()
-                && chain.add(&scaletempo).is_ok()
-                && chain.add(&st_post).is_ok()
-            {
-                elements.push(st_conv);
-                elements.push(scaletempo);
-                elements.push(st_post);
+        // Avoid carrying the stateful time-stretcher across playbin's gapless
+        // stream boundary. Keep it out of the common 1x path; rebuild the
+        // pipeline when entering/leaving non-1x playback so it is only present
+        // while pitch-preserving rate changes are needed.
+        if needs_time_stretch(self.playback_rate) {
+            if let (Ok(st_conv), Ok(scaletempo), Ok(st_post)) = (
+                gst::ElementFactory::make("audioconvert").build(),
+                gst::ElementFactory::make("scaletempo").build(),
+                gst::ElementFactory::make("audioconvert").build(),
+            ) {
+                if chain.add(&st_conv).is_ok()
+                    && chain.add(&scaletempo).is_ok()
+                    && chain.add(&st_post).is_ok()
+                {
+                    elements.push(st_conv);
+                    elements.push(scaletempo);
+                    elements.push(st_post);
+                }
             }
         }
         if let Some(rg) = &rg_el {
@@ -850,10 +857,14 @@ impl Engine {
         self.resolve_audio_sink();
         self.resolve_sink_volume();
 
-        if position > 0.5 && position.is_finite() {
-            let _ = pipeline.seek_simple(
+        if position.is_finite() && (position > 0.5 || needs_time_stretch(self.playback_rate)) {
+            let _ = pipeline.seek(
+                self.playback_rate,
                 gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+                gst::SeekType::Set,
                 gst::ClockTime::from_seconds_f64(position),
+                gst::SeekType::None,
+                gst::ClockTime::NONE,
             );
         }
 
@@ -989,11 +1000,33 @@ impl Engine {
             return;
         }
         let clamped = rate.clamp(0.25, 2.0);
-        if (self.playback_rate - clamped).abs() < 1e-4 {
+        if (self.playback_rate - clamped).abs() < PLAYBACK_RATE_EPSILON {
             return;
         }
+        let rebuild_filter_chain =
+            needs_time_stretch(self.playback_rate) != needs_time_stretch(clamped);
         self.playback_rate = clamped;
-        if let Some(pipeline) = self.pipeline.clone() {
+        self.gapless_enabled.store(
+            gapless_allowed(self.transition_mode, clamped),
+            Ordering::Relaxed,
+        );
+
+        if rebuild_filter_chain {
+            let Some(uri) = self.uri.clone() else {
+                return;
+            };
+            let snapshot = self.snap();
+            let position = self
+                .playback_position()
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .unwrap_or(snapshot.position);
+            let was_playing = snapshot.status == PlaybackStatus::Playing;
+            self.teardown();
+            match self.build(&uri) {
+                Ok(()) => self.start_playback(position, was_playing),
+                Err(err) => self.fail(&err),
+            }
+        } else if let Some(pipeline) = self.pipeline.clone() {
             let pos = self
                 .playback_position()
                 .unwrap_or_else(|| self.snap().position)
@@ -2334,6 +2367,14 @@ pub(crate) fn volume_to_linear_gain(volume: f64) -> f64 {
     10.0_f64.powf(db / 20.0)
 }
 
+fn needs_time_stretch(rate: f64) -> bool {
+    (rate - NORMAL_PLAYBACK_RATE).abs() >= PLAYBACK_RATE_EPSILON
+}
+
+fn gapless_allowed(mode: TransitionMode, rate: f64) -> bool {
+    mode == TransitionMode::Gapless && !needs_time_stretch(rate)
+}
+
 fn effective_replaygain_mode(mode: ReplayGainMode, auto_album: bool) -> ReplayGainMode {
     match mode {
         ReplayGainMode::Off => ReplayGainMode::Off,
@@ -2372,6 +2413,26 @@ mod tests {
         file.write_all(b"data").unwrap();
         file.write_all(&data_len.to_le_bytes()).unwrap();
         file.write_all(&vec![0u8; data_len as usize]).unwrap();
+    }
+
+    #[test]
+    fn time_stretch_is_only_used_off_normal_rate() {
+        assert!(!needs_time_stretch(NORMAL_PLAYBACK_RATE));
+        assert!(!needs_time_stretch(
+            NORMAL_PLAYBACK_RATE + PLAYBACK_RATE_EPSILON / 2.0
+        ));
+        assert!(needs_time_stretch(0.75));
+        assert!(needs_time_stretch(1.25));
+    }
+
+    #[test]
+    fn gapless_mode_is_disabled_while_time_stretch_is_active() {
+        assert!(gapless_allowed(
+            TransitionMode::Gapless,
+            NORMAL_PLAYBACK_RATE
+        ));
+        assert!(!gapless_allowed(TransitionMode::Gapless, 0.75));
+        assert!(!gapless_allowed(TransitionMode::Fade, NORMAL_PLAYBACK_RATE));
     }
 
     /// Needs a working audio device. Run with `cargo test engine::tests -- --ignored`.
