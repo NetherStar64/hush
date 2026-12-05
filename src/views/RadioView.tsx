@@ -1,4 +1,4 @@
-import { Play, Radio, RefreshCw } from "lucide-react";
+import { Play, Radio, RefreshCw, Shuffle } from "lucide-react";
 import { useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 
@@ -101,11 +101,11 @@ function RadioBody({
   const { songs } = data;
   const total = songs.reduce((sum, song) => sum + (song.duration ?? 0), 0);
 
-  const play = async (index = 0) => {
+  const play = async (options: { startIndex?: number; shuffle?: boolean } = {}) => {
     if (starting || !songs.length) return;
     setStarting(true);
     try {
-      const started = await startRadio(songs[0], songs.slice(1), index);
+      const started = await startRadio(songs[0], songs.slice(1), options);
       if (!started) {
         useToast.getState().show("No similar tracks were found.");
       }
@@ -164,11 +164,20 @@ function RadioBody({
             <button
               type="button"
               className={`${ui.button} ${ui.primary}`}
-              onClick={() => void play(0)}
+              onClick={() => void play()}
               disabled={!songs.length || starting}
             >
               <Play size={15} fill="currentColor" strokeWidth={0} />
               Play
+            </button>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.ghost}`}
+              onClick={() => void play({ shuffle: true })}
+              disabled={!songs.length || starting}
+            >
+              <Shuffle size={15} />
+              Shuffle
             </button>
             <button
               type="button"
@@ -188,7 +197,7 @@ function RadioBody({
           songs={songs}
           showAlbum
           showArtwork
-          onPlay={(index) => void play(index)}
+          onPlay={(index) => void play({ startIndex: index })}
         />
       ) : (
         <EmptyState
