@@ -19,10 +19,10 @@ import ui from "../styles/ui.module.css";
 
 function ArtistBody({ detail }: { detail: ArtistDetail }) {
   const { artist, albums } = detail;
-  const playSongs = usePlayer((state) => state.playSongs);
+  const startRadioQueue = usePlayer((state) => state.startRadio);
   const [startingRadio, setStartingRadio] = useState(false);
 
-  const startRadio = async () => {
+  const startArtistRadio = async () => {
     if (startingRadio) return;
     setStartingRadio(true);
     try {
@@ -31,8 +31,12 @@ function ArtistBody({ detail }: { detail: ArtistDetail }) {
         useToast.getState().show("No similar songs found.");
         return;
       }
-      playSongs(mix, 0);
-      useToast.getState().show(`Started ${artist.name} radio`);
+      const started = await startRadioQueue(mix[0], mix.slice(1));
+      if (started) {
+        useToast.getState().show(`Started ${artist.name} radio`);
+      } else {
+        useToast.getState().show("No similar tracks found for this artist.");
+      }
     } catch (err) {
       usePlayer.getState().reportError(String(err));
     } finally {
@@ -61,7 +65,7 @@ function ArtistBody({ detail }: { detail: ArtistDetail }) {
             <button
               type="button"
               className={`${ui.button} ${ui.primary}`}
-              onClick={() => void startRadio()}
+              onClick={() => void startArtistRadio()}
               disabled={startingRadio}
             >
               <Radio size={15} />

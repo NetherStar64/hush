@@ -72,6 +72,8 @@ export const api = {
     }),
 
   getArtists: () => invoke<Artist[]>("get_artists"),
+  getArtistsPage: (query: string, size = 100, offset = 0) =>
+    invoke<Artist[]>("get_artists_page", { query, size, offset }),
   getAlbums: (sort = "newest", size = 100, offset = 0) =>
     invoke<Album[]>("get_albums", { sort, size, offset }),
   getAlbum: (id: string) => invoke<AlbumDetail>("get_album", { id }),

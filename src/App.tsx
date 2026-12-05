@@ -62,6 +62,9 @@ const ArtistView = lazy(() =>
 const AlbumsView = lazy(() =>
   import("./views/AlbumsView").then((module) => ({ default: module.AlbumsView })),
 );
+const OfflineView = lazy(() =>
+  import("./views/OfflineView").then((module) => ({ default: module.OfflineView })),
+);
 const AlbumView = lazy(() =>
   import("./views/AlbumView").then((module) => ({ default: module.AlbumView })),
 );
@@ -199,10 +202,10 @@ function useAppBootstrap() {
           .then((data) => dataCache.set("artists:list", data))
           .catch(() => {});
       }
-      if (!dataCache.has("albums:list:newest")) {
+      if (!dataCache.has("albums:list:newest:0")) {
         void api
-          .getAlbums("newest", 120)
-          .then((data) => dataCache.set("albums:list:newest", data))
+          .getAlbums("newest", 120, 0)
+          .then((data) => dataCache.set("albums:list:newest:0", data))
           .catch(() => {});
       }
       if (!dataCache.has("songs:page::0")) {
@@ -504,6 +507,7 @@ function AppShell() {
                 <Route path="/artists/:id" element={<ArtistView />} />
                 <Route path="/albums" element={<AlbumsView />} />
                 <Route path="/albums/:id" element={<AlbumView />} />
+                <Route path="/offline" element={<OfflineView />} />
                 <Route path="/genres/:name" element={<GenreView />} />
                 <Route path="/playlists" element={<PlaylistsView />} />
                 <Route path="/playlists/:id" element={<PlaylistView />} />

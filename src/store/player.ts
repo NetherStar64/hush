@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { api } from "../lib/ipc";
 import { findQueueIndex, hydrateQueue, withQueueId } from "../lib/queue";
 import { resolveAutoReplayGain } from "../lib/replaygain";
+import { selectRadioTracks, shouldExtendRadio } from "../lib/radio";
 import { ScrobbleClock } from "../lib/scrobble";
 import { songToTrack } from "../lib/track";
 import type {
@@ -62,6 +63,12 @@ const requestedWaveforms = new Set<string>();
 
 // Last Smart ReplayGain auto-album decision pushed to Rust (not reactive).
 let lastAutoReplayGainAlbum: boolean | null = null;
+
+const RADIO_BATCH_SIZE = 30;
+const RADIO_REMAINING_THRESHOLD = 3;
+let radioRequestToken = 0;
+let radioFetchToken: number | null = null;
+let radioSeenIds = new Set<string>();
 
 function syncAutoReplayGain(get: () => PlayerStore, force = false): void {
   const { queue, currentIndex, shuffle } = get();
@@ -218,6 +225,8 @@ interface PlayerStore {
   queueOpen: boolean;
   /** Set when a queue was restored from disk and playback has not started yet. */
   restoredPosition: number | null;
+  radioActive: boolean;
+  radioLoading: boolean;
 
   restoreSession: () => Promise<void>;
   resumeRestored: () => void;
@@ -249,6 +258,8 @@ interface PlayerStore {
   setRepeat: (repeat: RepeatMode) => void;
 
   playSongs: (songs: Song[], startIndex?: number) => void;
+  startRadio: (seed: Song, initialCandidates?: Song[]) => Promise<boolean>;
+  stopRadio: () => void;
   playShuffled: (songs: Song[], startIndex?: number) => void;
   playIndex: (index: number) => void;
   playNext: (song: Song) => void;
@@ -267,6 +278,56 @@ interface PlayerStore {
 
 export const usePlayer = create<PlayerStore>((set, get) => {
   let loadToken = 0;
+
+  const stopRadio = () => {
+    radioRequestToken += 1;
+    radioFetchToken = null;
+    radioSeenIds = new Set();
+    set({ radioActive: false, radioLoading: false });
+  };
+
+  const maybeExtendRadio = () => {
+    const state = get();
+    if (
+      !state.radioActive ||
+      state.radioLoading ||
+      state.status !== "playing" ||
+      state.repeat === "one" ||
+      radioFetchToken === radioRequestToken ||
+      !shouldExtendRadio(
+        state.queue.length,
+        state.currentIndex,
+        RADIO_REMAINING_THRESHOLD,
+      )
+    ) {
+      return;
+    }
+
+    const seed = state.queue[state.queue.length - 1] ?? state.queue[state.currentIndex];
+    if (!seed) return;
+    const token = radioRequestToken;
+    radioFetchToken = token;
+    set({ radioLoading: true });
+    void api
+      .getSimilarSongs(seed.id, RADIO_BATCH_SIZE)
+      .then((candidates) => {
+        if (token !== radioRequestToken || !get().radioActive) return;
+        const additions = selectRadioTracks(candidates, radioSeenIds, RADIO_BATCH_SIZE);
+        if (!additions.length) {
+          set({ radioActive: false, radioLoading: false });
+          return;
+        }
+        for (const song of additions) radioSeenIds.add(song.id);
+        for (const song of additions) get().addToQueue(song);
+      })
+      .catch(() => {
+        if (token === radioRequestToken) set({ radioActive: false });
+      })
+      .finally(() => {
+        if (radioFetchToken === token) radioFetchToken = null;
+        if (token === radioRequestToken) set({ radioLoading: false });
+      });
+  };
 
   const loadIndex = (index: number) => {
     const { queue } = get();
@@ -338,6 +399,8 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     nowPlayingOpen: false,
     queueOpen: false,
     restoredPosition: null,
+    radioActive: false,
+    radioLoading: false,
 
     restoreSession: async () => {
       if (sessionRestored) return;
@@ -591,7 +654,10 @@ export const usePlayer = create<PlayerStore>((set, get) => {
           duration: duration > 0 ? duration : state.duration,
         };
       });
-      if (get().status === "playing") heartbeatSessionSave(get);
+      if (get().status === "playing") {
+        heartbeatSessionSave(get);
+        maybeExtendRadio();
+      }
     },
 
     onTrack: (track) => {
@@ -862,6 +928,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
 
     playSongs: (songs, startIndex = 0) => {
       if (!songs.length) return;
+      stopRadio();
       const { shuffle } = get();
       const entries = songs.map(withQueueId);
       let queue = [...entries];
@@ -883,8 +950,47 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       loadIndex(index);
     },
 
+    startRadio: async (seed, initialCandidates) => {
+      stopRadio();
+      const token = radioRequestToken;
+      radioSeenIds = new Set([seed.id]);
+      radioFetchToken = token;
+      set({ radioActive: true, radioLoading: true });
+      try {
+        const candidates =
+          initialCandidates ??
+          (await api.getSimilarSongs(seed.id, RADIO_BATCH_SIZE));
+        if (token !== radioRequestToken) return false;
+        const additions = selectRadioTracks(
+          candidates,
+          radioSeenIds,
+          RADIO_BATCH_SIZE,
+        );
+        if (!additions.length) {
+          set({ radioActive: false, radioLoading: false });
+          return false;
+        }
+        const mix = [seed, ...additions];
+        for (const song of mix) radioSeenIds.add(song.id);
+        get().playSongs(mix, 0);
+        radioSeenIds = new Set(mix.map((song) => song.id));
+        set({ radioActive: true, radioLoading: false });
+        return true;
+      } catch {
+        if (token === radioRequestToken) {
+          set({ radioActive: false, radioLoading: false });
+        }
+        return false;
+      } finally {
+        if (radioFetchToken === token) radioFetchToken = null;
+      }
+    },
+
+    stopRadio: () => stopRadio(),
+
     playShuffled: (songs, startIndex) => {
       if (!songs.length) return;
+      stopRadio();
       const entries = songs.map(withQueueId);
       let queue: Song[];
       if (startIndex == null) {
@@ -1027,6 +1133,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     },
 
     clearQueue: () => {
+      stopRadio();
       loadToken += 1;
       maybeSubmitScrobble();
       cancelScheduledSessionSave();

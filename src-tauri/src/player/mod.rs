@@ -249,6 +249,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subsonic_artist_search_sends_paging_parameters() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock server");
+        let address = listener.local_addr().expect("mock server address");
+        let response_body = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","searchResult3":{"artist":[{"id":"artist-2","name":"Radiohead"}],"album":[],"song":[]}}}"#;
+        let response_body = response_body.to_string();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept request");
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).await.expect("read request");
+                assert_ne!(read, 0, "client closed before sending request headers");
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write response");
+            String::from_utf8(request).expect("HTTP request is UTF-8")
+        });
+
+        let settings = Settings {
+            server_url: format!("http://{address}/music"),
+            username: "test".into(),
+            token: "token".into(),
+            salt: "salt".into(),
+            ..Settings::default()
+        };
+        let client = SubsonicClient::new(&settings, reqwest::Client::new()).expect("client");
+        let artists = client
+            .artists_page("radiohead", 100, 100)
+            .await
+            .expect("artist page");
+        let request = server.await.expect("mock server task");
+        let request_target = request
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .expect("request target");
+        let request_url = Url::parse(&format!("http://mock{request_target}")).expect("request URL");
+        let query: std::collections::HashMap<_, _> =
+            request_url.query_pairs().into_owned().collect();
+
+        assert_eq!(request_url.path(), "/music/rest/search3");
+        assert_eq!(query.get("query").map(String::as_str), Some("radiohead"));
+        assert_eq!(query.get("artistCount").map(String::as_str), Some("100"));
+        assert_eq!(query.get("artistOffset").map(String::as_str), Some("100"));
+        assert_eq!(query.get("albumCount").map(String::as_str), Some("0"));
+        assert_eq!(query.get("songCount").map(String::as_str), Some("0"));
+        assert_eq!(
+            artists.first().map(|artist| artist.name.as_str()),
+            Some("Radiohead")
+        );
+    }
+
+    #[tokio::test]
     async fn subsonic_song_flows_to_authenticated_player_load() {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await

@@ -10,6 +10,7 @@ import { ViewSearchBar } from "../components/ui/ViewSearchBar";
 import { useConfigured } from "../lib/hooks";
 import { api } from "../lib/ipc";
 import { dataCache } from "../lib/cache";
+import { nextPageOffset, pageHasMore } from "../lib/pagination";
 import type { Song } from "../lib/types";
 import { useDebounced } from "../lib/useAsync";
 import { usePlayer } from "../store/player";
@@ -54,7 +55,7 @@ export function SongsView() {
     const cached = dataCache.get<Song[]>(cacheKey);
     if (cached) {
       setSongs(cached);
-      setDone(cached.length < PAGE_SIZE);
+      setDone(!pageHasMore(cached, PAGE_SIZE));
       setLoading(false);
     }
 
@@ -64,7 +65,7 @@ export function SongsView() {
         if (cancelled) return;
         dataCache.set(cacheKey, page);
         setSongs(page);
-        setDone(page.length < PAGE_SIZE);
+        setDone(!pageHasMore(page, PAGE_SIZE));
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(String(err));
@@ -83,10 +84,14 @@ export function SongsView() {
     const requestId = requestIdRef.current;
     setLoadingMore(true);
     try {
-      const page = await api.getSongsPage(term, PAGE_SIZE, songs.length);
+      const page = await api.getSongsPage(
+        term,
+        PAGE_SIZE,
+        nextPageOffset(songs.length),
+      );
       if (requestIdRef.current !== requestId) return;
       setSongs((current) => [...current, ...page]);
-      setDone(page.length < PAGE_SIZE);
+      setDone(!pageHasMore(page, PAGE_SIZE));
     } catch (err) {
       if (requestIdRef.current !== requestId) return;
       usePlayer.getState().reportError(String(err));

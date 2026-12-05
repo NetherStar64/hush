@@ -1,4 +1,4 @@
-import { ListPlus, Pause, Play, Trash2, X } from "lucide-react";
+import { ListPlus, Pause, Play, Radio, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { DragEvent } from "react";
 
@@ -24,6 +24,9 @@ export function QueuePanel() {
   const removeFromQueue = usePlayer((state) => state.removeFromQueue);
   const moveInQueue = usePlayer((state) => state.moveInQueue);
   const clearQueue = usePlayer((state) => state.clearQueue);
+  const radioActive = usePlayer((state) => state.radioActive);
+  const radioLoading = usePlayer((state) => state.radioLoading);
+  const stopRadio = usePlayer((state) => state.stopRadio);
   const toggle = usePlayer((state) => state.toggle);
 
   const toast = useToast((state) => state.show);
@@ -84,9 +87,21 @@ export function QueuePanel() {
           <div className={styles.queueTitle}>Queue</div>
           <div className={styles.queueSub}>
             {queue.length} {queue.length === 1 ? "track" : "tracks"}
+            {radioActive ? ` · Radio${radioLoading ? " loading" : " on"}` : ""}
           </div>
         </div>
         <div style={{ display: "flex", gap: 4 }}>
+          {radioActive ? (
+            <button
+              type="button"
+              className={ui.iconBtn}
+              onClick={stopRadio}
+              aria-label="Stop radio"
+              title="Stop radio"
+            >
+              <Radio size={16} />
+            </button>
+          ) : null}
           <button
             type="button"
             className={ui.iconBtn}

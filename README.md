@@ -6,8 +6,9 @@ A minimal desktop music player for Navidrome and other Subsonic-compatible serve
 
 ## Features
 
-- Browse artists, albums, songs, playlists, favorites and listening history.
-- Queue, shuffle, repeat, gapless playback, ReplayGain and offline downloads.
+- Browse artists, albums, songs, playlists, favorites and listening history, with paged library views and server-backed artist search.
+- Queue, shuffle, repeat, gapless playback, ReplayGain, and similar-track radio that keeps the queue going.
+- Offline downloads with a dedicated library for playing and managing saved tracks.
 - Synced lyrics, fullscreen player and local lyrics editor.
 - Mini player, system media controls, tray controls and Discord Rich Presence.
 - Optional Listen Together sessions through the self-hosted `hush-sync` relay.

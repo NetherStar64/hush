@@ -408,6 +408,22 @@ impl MusicServer for SubsonicClient {
         Ok(artists)
     }
 
+    async fn artists_page(&self, query: &str, size: u32, offset: u32) -> Result<Vec<Artist>> {
+        let response = self
+            .call::<SearchPayload>(
+                "search3",
+                &[
+                    ("query", query.to_string()),
+                    ("artistCount", size.to_string()),
+                    ("artistOffset", offset.to_string()),
+                    ("albumCount", "0".to_string()),
+                    ("songCount", "0".to_string()),
+                ],
+            )
+            .await?;
+        Ok(response.payload.search_result3.artist)
+    }
+
     async fn album_list(&self, sort: AlbumSort, size: u32, offset: u32) -> Result<Vec<Album>> {
         let mut extra = vec![
             ("type", sort.as_str().to_string()),

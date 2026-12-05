@@ -7,7 +7,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { api, subscribePlayerEvents } from "./ipc";
-import type { Song, TrackInfo } from "./types";
+import { offlineTrackToSong } from "./offline";
+import type { OfflineTrack, Song, TrackInfo } from "./types";
 import { usePlayer } from "../store/player";
 
 const firstSong: Song = {
@@ -58,6 +59,7 @@ describe("frontend player IPC flow", () => {
       setTimeout: vi.fn(() => 1),
       clearTimeout: vi.fn(),
     });
+    usePlayer.getState().stopRadio();
     usePlayer.setState({
       status: "stopped",
       position: 0,
@@ -71,11 +73,68 @@ describe("frontend player IPC flow", () => {
       repeat: "off",
       error: null,
       restoredPosition: null,
+      radioActive: false,
+      radioLoading: false,
     });
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("passes page sizes and offsets through the library IPC", async () => {
+    await api.getAlbums("newest", 120, 120);
+    await api.searchAlbums("ambient", 120, 240);
+    await api.getSongsPage("live", 200, 400);
+    await api.getArtistsPage("radiohead", 100, 100);
+
+    expect(invokeMock).toHaveBeenCalledWith("get_albums", {
+      sort: "newest",
+      size: 120,
+      offset: 120,
+    });
+    expect(invokeMock).toHaveBeenCalledWith("search_albums", {
+      query: "ambient",
+      size: 120,
+      offset: 240,
+    });
+    expect(invokeMock).toHaveBeenCalledWith("get_songs", {
+      query: "live",
+      size: 200,
+      offset: 400,
+    });
+    expect(invokeMock).toHaveBeenCalledWith("get_artists_page", {
+      query: "radiohead",
+      size: 100,
+      offset: 100,
+    });
+  });
+
+  it("queues a downloaded track through the native player IPC", () => {
+    const offline: OfflineTrack = {
+      id: "offline-1",
+      title: "Offline Signal",
+      artist: "Demo Artist",
+      album: "Local Album",
+      coverArt: "cover-local",
+      duration: 183,
+      format: "flac",
+      bytes: 1024,
+      downloadedAt: 1,
+    };
+
+    usePlayer.getState().playSongs([offlineTrackToSong(offline)]);
+    expect(invokeMock).toHaveBeenCalledWith(
+      "player_load",
+      expect.objectContaining({
+        track: expect.objectContaining({
+          id: "offline-1",
+          title: "Offline Signal",
+          format: "flac",
+        }),
+        startPosition: 0,
+      }),
+    );
   });
 
   it("loads a server song, starts playback, and applies Rust player events", async () => {
@@ -169,5 +228,48 @@ describe("frontend player IPC flow", () => {
     await Promise.resolve();
     for (const unlisten of unlisteners) expect(unlisten).toHaveBeenCalledOnce();
     expect(eventHandlers.size).toBe(0);
+  });
+
+  it("extends a radio queue with unseen similar tracks as it runs low", async () => {
+    const fourthSong: Song = { ...firstSong, id: "track-4", title: "Fourth" };
+    const fifthSong: Song = { ...firstSong, id: "track-5", title: "Fifth" };
+    invokeMock.mockImplementation((command: string, args?: { id?: string }) => {
+      if (command === "get_similar_songs") {
+        return Promise.resolve(
+          args?.id === "track-1"
+            ? [secondSong, thirdSong]
+            : [thirdSong, fourthSong, fifthSong],
+        );
+      }
+      return Promise.resolve(undefined);
+    });
+
+    const started = await usePlayer.getState().startRadio(firstSong);
+    expect(started).toBe(true);
+    expect(usePlayer.getState().radioActive).toBe(true);
+    expect(usePlayer.getState().queue.map((song) => song.id)).toEqual([
+      "track-1",
+      "track-2",
+      "track-3",
+    ]);
+
+    usePlayer.getState().applyPosition(150, 183);
+    await vi.waitFor(() => {
+      expect(usePlayer.getState().queue.map((song) => song.id)).toEqual([
+        "track-1",
+        "track-2",
+        "track-3",
+        "track-4",
+        "track-5",
+      ]);
+    });
+    expect(invokeMock).toHaveBeenCalledWith("get_similar_songs", {
+      id: "track-3",
+      count: 30,
+    });
+    expect(usePlayer.getState().radioActive).toBe(true);
+
+    usePlayer.getState().stopRadio();
+    expect(usePlayer.getState().radioActive).toBe(false);
   });
 });

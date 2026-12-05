@@ -42,6 +42,7 @@ export function SongContextMenu() {
   const playSongs = usePlayer((state) => state.playSongs);
   const playNext = usePlayer((state) => state.playNext);
   const addToQueue = usePlayer((state) => state.addToQueue);
+  const startRadio = usePlayer((state) => state.startRadio);
   const session = useSession((state) => state.snapshot);
   const sessionQueueAdd = useSession((state) => state.queueAdd);
   const isJamGuest =
@@ -271,21 +272,15 @@ export function SongContextMenu() {
               onClick={() => {
                 const seed = song;
                 close();
-                api
-                  .getSimilarSongs(seed.id, 30)
-                  .then((similar) => {
-                    const mix = [
-                      seed,
-                      ...similar.filter((item) => item.id !== seed.id),
-                    ];
-                    playSongs(mix, 0);
+                void startRadio(seed).then((started) => {
+                  if (started) {
                     useToast
                       .getState()
                       .show(`Started radio from ${seed.title || "track"}`);
-                  })
-                  .catch((err: unknown) => {
-                    usePlayer.getState().reportError(String(err));
-                  });
+                  } else {
+                    useToast.getState().show("No similar tracks were found.");
+                  }
+                });
               }}
             >
               <Radio size={15} />

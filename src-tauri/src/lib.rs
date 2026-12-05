@@ -259,6 +259,7 @@ pub fn run() {
             commands::update_settings,
             commands::test_connection,
             commands::get_artists,
+            commands::get_artists_page,
             commands::get_albums,
             commands::get_album,
             commands::get_artist,

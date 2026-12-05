@@ -3,6 +3,7 @@ import {
   FileText,
   Heart,
   Home,
+  HardDrive,
   ListMusic,
   Mic2,
   Maximize2,
@@ -292,6 +293,14 @@ export function CommandPalette() {
         title: "Artists",
         icon: <Mic2 size={15} />,
         run: go("/artists"),
+      },
+      {
+        id: "nav:offline",
+        section: "Navigate",
+        title: "Offline downloads",
+        keywords: "downloads local music no network",
+        icon: <HardDrive size={15} />,
+        run: go("/offline"),
       },
       {
         id: "nav:playlists",

@@ -135,6 +135,26 @@ pub async fn get_artists(state: State<'_, AppState>) -> Result<Vec<Artist>> {
 }
 
 #[tauri::command]
+pub async fn get_artists_page(
+    state: State<'_, AppState>,
+    query: String,
+    size: Option<u32>,
+    offset: Option<u32>,
+) -> Result<Vec<Artist>> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    build_server(&state)?
+        .artists_page(
+            query,
+            size.unwrap_or(100).clamp(1, 500),
+            offset.unwrap_or(0),
+        )
+        .await
+}
+
+#[tauri::command]
 pub async fn get_albums(
     state: State<'_, AppState>,
     sort: Option<String>,

@@ -1,17 +1,20 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { AlbumCard } from "../components/library/AlbumCard";
-import { AsyncContent } from "../components/ui/AsyncContent";
 import { EmptyState } from "../components/ui/EmptyState";
 import { CardSkeletonGrid } from "../components/ui/States";
 import { ViewSearchBar } from "../components/ui/ViewSearchBar";
-import { useConfigured } from "../lib/hooks";
+import { NotConfigured } from "../components/ui/NotConfigured";
 import { api } from "../lib/ipc";
+import { dataCache } from "../lib/cache";
+import { nextPageOffset, pageHasMore } from "../lib/pagination";
 import type { Album } from "../lib/types";
-import { useCachedAsync, useDebounced } from "../lib/useAsync";
+import { useDebounced } from "../lib/useAsync";
+import { useConfigured } from "../lib/hooks";
 import styles from "../styles/library.module.css";
 import ui from "../styles/ui.module.css";
-import { NotConfigured } from "../components/ui/NotConfigured";
+
+const PAGE_SIZE = 120;
 
 const SORTS = [
   { value: "newest", label: "Recently added" },
@@ -26,26 +29,87 @@ export function AlbumsView() {
   const configured = useConfigured();
   const [sort, setSort] = useState("newest");
   const [query, setQuery] = useState("");
-  const debounced = useDebounced(query, 300);
-  const term = debounced.trim();
+  const term = useDebounced(query, 300).trim();
+  const [albums, setAlbums] = useState<Album[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const requestIdRef = useRef(0);
 
-  const cacheKey = configured
-    ? term
-      ? `albums:search:${term}`
-      : `albums:list:${sort}`
-    : null;
+  const cacheKey = term ? `albums:search:${term}` : `albums:list:${sort}`;
+  const fetchPage = (offset: number) =>
+    term
+      ? api.searchAlbums(term, PAGE_SIZE, offset)
+      : api.getAlbums(sort, PAGE_SIZE, offset);
 
-  const state = useCachedAsync<Album[]>(
-    cacheKey,
-    () => {
-      if (!configured) return Promise.resolve([]);
-      if (term) return api.searchAlbums(term, 120);
-      return api.getAlbums(sort, 120);
-    },
-    [sort, term, configured],
-  );
+  useEffect(() => {
+    const requestId = ++requestIdRef.current;
+    let cancelled = false;
+    setError(null);
+    setLoadingMore(false);
+
+    if (!configured) {
+      setAlbums([]);
+      setDone(true);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    setAlbums([]);
+    setDone(false);
+    const cached = dataCache.get<Album[]>(`${cacheKey}:0`);
+    if (cached) {
+      setAlbums(cached);
+      setDone(!pageHasMore(cached, PAGE_SIZE));
+      setLoading(false);
+    }
+
+    fetchPage(0)
+      .then((page) => {
+        if (cancelled) return;
+        dataCache.set(`${cacheKey}:0`, page);
+        setAlbums(page);
+        setDone(!pageHasMore(page, PAGE_SIZE));
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+      if (requestIdRef.current === requestId) requestIdRef.current += 1;
+    };
+    // `fetchPage` closes over the current sort/query, represented by cacheKey.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cacheKey, configured, reloadKey]);
+
+  const loadMore = async () => {
+    if (loading || loadingMore || done) return;
+    const requestId = requestIdRef.current;
+    setLoadingMore(true);
+    try {
+      const page = await fetchPage(nextPageOffset(albums.length));
+      if (requestIdRef.current !== requestId) return;
+      setAlbums((current) => [...current, ...page]);
+      setDone(!pageHasMore(page, PAGE_SIZE));
+    } catch (err) {
+      if (requestIdRef.current === requestId) setError(String(err));
+    } finally {
+      if (requestIdRef.current === requestId) setLoadingMore(false);
+    }
+  };
 
   if (!configured) return <NotConfigured />;
+
+  const subtitle = loading
+    ? "Loading albums…"
+    : `${albums.length}${done ? "" : "+"} ${albums.length === 1 ? "album" : "albums"}`;
 
   return (
     <div className={styles.page}>
@@ -53,7 +117,7 @@ export function AlbumsView() {
         <div>
           <h1 className={styles.pageTitle}>Albums</h1>
           <div className={styles.pageSubtitle}>
-            {term ? `Results for “${term}”` : "Browse your collection"}
+            {term ? `Results for “${term}” · ${subtitle}` : subtitle}
           </div>
         </div>
         {term ? null : (
@@ -82,35 +146,57 @@ export function AlbumsView() {
         ariaLabel="Search albums"
       />
 
-      <AsyncContent state={state} skeleton={<CardSkeletonGrid count={12} />}>
-        {(albums) =>
-          albums.length ? (
-            <div className={`${styles.grid} ${styles.gridWide}`}>
-              {albums.map((album, index) => (
-                <div
-                  key={album.id}
-                  className={styles.gridItem}
-                  style={{
-                    animationDelay: `${Math.min(index * 25, 420)}ms`,
-                  }}
-                >
-                  <AlbumCard album={album} />
-                </div>
-              ))}
+      {error && !albums.length ? (
+        <div className={styles.loadMore}>
+          <p role="alert">{error}</p>
+          <button
+            type="button"
+            className={`${ui.button} ${ui.ghost}`}
+            onClick={() => setReloadKey((key) => key + 1)}
+          >
+            Retry
+          </button>
+        </div>
+      ) : loading && !albums.length ? (
+        <CardSkeletonGrid count={12} />
+      ) : albums.length ? (
+        <>
+          {error ? <p role="alert">Could not load more albums: {error}</p> : null}
+          <div className={`${styles.grid} ${styles.gridWide}`}>
+            {albums.map((album, index) => (
+              <div
+                key={album.id}
+                className={styles.gridItem}
+                style={{ animationDelay: `${Math.min(index * 25, 420)}ms` }}
+              >
+                <AlbumCard album={album} />
+              </div>
+            ))}
+          </div>
+          {!done ? (
+            <div className={styles.loadMore}>
+              <button
+                type="button"
+                className={`${ui.button} ${ui.ghost}`}
+                onClick={() => void loadMore()}
+                disabled={loadingMore}
+              >
+                {loadingMore ? "Loading…" : "Load more albums"}
+              </button>
             </div>
-          ) : term ? (
-            <EmptyState
-              title="No albums match"
-              text={`Nothing found for “${term}”.`}
-            />
-          ) : (
-            <EmptyState
-              title="No albums"
-              text="Your server did not return any albums for this view."
-            />
-          )
-        }
-      </AsyncContent>
+          ) : null}
+        </>
+      ) : term ? (
+        <EmptyState
+          title="No albums match"
+          text={`Nothing found for “${term}”.`}
+        />
+      ) : (
+        <EmptyState
+          title="No albums"
+          text="Your server did not return any albums for this view."
+        />
+      )}
     </div>
   );
 }

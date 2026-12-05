@@ -61,6 +61,7 @@ pub enum StarKind {
 pub trait MusicServer: Send + Sync {
     async fn ping(&self) -> Result<ServerInfo>;
     async fn artists(&self) -> Result<Vec<Artist>>;
+    async fn artists_page(&self, query: &str, size: u32, offset: u32) -> Result<Vec<Artist>>;
     async fn album_list(&self, sort: AlbumSort, size: u32, offset: u32) -> Result<Vec<Album>>;
     async fn album(&self, id: &str) -> Result<AlbumDetail>;
     async fn artist(&self, id: &str) -> Result<ArtistDetail>;
