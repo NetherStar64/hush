@@ -57,7 +57,7 @@ jobs:
         run: cargo test --manifest-path hush-sync/Cargo.toml
 
   rust-app:
-    name: Rust app (src-tauri)
+    name: Rust app (Linux)
     runs-on: ubuntu-24.04
     env:
       RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
@@ -89,4 +89,77 @@ jobs:
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+  windows-app:
+    name: Windows app
+    runs-on: windows-latest
+    env:
+      WINDOWS_GSTREAMER_VERSION: "1.28.9"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Cache GStreamer installation
+        id: gstreamer-cache
+        uses: actions/cache@v4
+        with:
+          path: C:\gstreamer
+          key: windows-gstreamer-${{ env.WINDOWS_GSTREAMER_VERSION }}
+
+      - name: Install GStreamer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:WINDOWS_GSTREAMER_VERSION
+          $root = "C:\gstreamer"
+          $core = Join-Path $root "bin\gstreamer-1.0-0.dll"
+          if (-not (Test-Path $core)) {
+            $url = "https://gstreamer.freedesktop.org/data/pkg/windows/$version/msvc/gstreamer-1.0-msvc-x86_64-$version.exe"
+            $installer = Join-Path $env:RUNNER_TEMP "gstreamer-$version.exe"
+            Invoke-WebRequest -Uri $url -OutFile $installer
+            $process = Start-Process -FilePath $installer -Wait -PassThru -NoNewWindow -ArgumentList @(
+              "/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES", "/TYPE=devel", "/ALLUSERS", "/DIR=$root"
+            )
+            if ($process.ExitCode -ne 0) { throw "GStreamer installer exited with code $($process.ExitCode)" }
+          }
+          if (-not (Test-Path $core)) { throw "GStreamer install is missing $core" }
+          $bin = Join-Path $root "bin"
+          $pkgConfigPath = Join-Path $root "lib\pkgconfig"
+          $pluginPath = Join-Path $root "lib\gstreamer-1.0"
+          @"
+          PKG_CONFIG_PATH=$pkgConfigPath
+          GSTREAMER_1_0_ROOT_MSVC_X86_64=$root
+          GST_PLUGIN_PATH=$pluginPath
+          "@ | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:Path = "$bin;$env:Path"
+          $env:PKG_CONFIG_PATH = $pkgConfigPath
+          if (-not (Get-Command pkg-config -ErrorAction SilentlyContinue)) {
+            choco install pkgconfiglite -y --no-progress
+            "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:Path = "C:\ProgramData\chocolatey\bin;$env:Path"
+          }
+          pkg-config --modversion gstreamer-1.0
+          if ($LASTEXITCODE -ne 0) { throw "pkg-config cannot find GStreamer" }
+
+      - run: npm ci
+
+      - name: Frontend tests
+        run: npm test
+
+      - name: Frontend build
+        run: npm run build
+
+      - name: Windows Rust app tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib

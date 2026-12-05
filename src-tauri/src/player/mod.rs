@@ -210,7 +210,14 @@ impl PlayerHandle {
 
 #[cfg(test)]
 mod tests {
-    use super::TrackInfo;
+    use super::{Command, PlayerHandle, PlayerSnapshot, TrackInfo};
+    use crate::config::Settings;
+    use crate::server::subsonic::SubsonicClient;
+    use crate::server::MusicServer;
+    use std::sync::{mpsc, Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use url::Url;
 
     /// The player bar links to the album/artist pages, so the IDs must survive
     /// the frontend → Rust → `hush://track` round trip.
@@ -239,5 +246,118 @@ mod tests {
             serde_json::from_str(r#"{"id":"track","title":"Song"}"#).expect("track");
         assert!(track.album_id.is_none());
         assert!(track.artist_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn subsonic_song_flows_to_authenticated_player_load() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock server");
+        let address = listener.local_addr().expect("mock server address");
+        let response_body = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","song":{"id":"track/42","title":"Signal","artist":"Demo Artist","artistId":"artist/1","album":"First Album","albumId":"album/2","coverArt":"cover/3","duration":183,"suffix":"flac","bitRate":1411,"bitDepth":16,"samplingRate":44100,"channelCount":2}}}"#;
+        let response_body = response_body.to_string();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept request");
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).await.expect("read request");
+                assert_ne!(read, 0, "client closed before sending request headers");
+                request.extend_from_slice(&buffer[..read]);
+            }
+
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write response");
+            String::from_utf8(request).expect("HTTP request is UTF-8")
+        });
+
+        let settings = Settings {
+            server_url: format!("http://{address}/music"),
+            username: "test user".into(),
+            token: "token-hash".into(),
+            salt: "test salt".into(),
+            server_name: "Test library".into(),
+            ..Settings::default()
+        };
+        let http = reqwest::Client::new();
+        let server_client = SubsonicClient::new(&settings, http.clone()).expect("client config");
+        let song = server_client.song("track/42").await.expect("get song");
+        let request = server.await.expect("mock server task");
+        let request_target = request
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .expect("request target");
+        let request_url = Url::parse(&format!("http://mock{request_target}")).expect("request URL");
+
+        assert_eq!(request_url.path(), "/music/rest/getSong");
+        let query: std::collections::HashMap<_, _> =
+            request_url.query_pairs().into_owned().collect();
+        assert_eq!(query.get("u").map(String::as_str), Some("test user"));
+        assert_eq!(query.get("t").map(String::as_str), Some("token-hash"));
+        assert_eq!(query.get("s").map(String::as_str), Some("test salt"));
+        assert_eq!(query.get("id").map(String::as_str), Some("track/42"));
+        assert_eq!(song.title, "Signal");
+        assert_eq!(song.artist_id.as_deref(), Some("artist/1"));
+
+        let track = TrackInfo {
+            id: song.id,
+            title: song.title,
+            artist: song.artist,
+            artist_id: song.artist_id,
+            album: song.album,
+            album_id: song.album_id,
+            cover_art: song.cover_art,
+            duration: song.duration,
+            format: song.suffix,
+            bit_rate: song.bit_rate,
+            bit_depth: song.bit_depth,
+            sampling_rate: song.sampling_rate,
+            channel_count: song.channel_count,
+            ..TrackInfo::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        let player = PlayerHandle {
+            tx,
+            snapshot: Arc::new(Mutex::new(PlayerSnapshot::default())),
+        };
+        crate::playback::load_track(&player, &settings, &http, track, 0.0, None)
+            .expect("enqueue playback load");
+
+        let Command::Load {
+            url,
+            track,
+            start_position,
+            play,
+        } = rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("load command")
+        else {
+            panic!("expected player load command");
+        };
+        let stream_url = Url::parse(&url).expect("stream URL");
+        let stream_query: std::collections::HashMap<_, _> =
+            stream_url.query_pairs().into_owned().collect();
+        assert_eq!(stream_url.path(), "/music/rest/stream");
+        assert_eq!(stream_query.get("id").map(String::as_str), Some("track/42"));
+        assert_eq!(
+            stream_query.get("t").map(String::as_str),
+            Some("token-hash")
+        );
+        assert_eq!(track.title, "Signal");
+        assert_eq!(track.server.as_deref(), Some("Test library"));
+        assert!(track.cover_url.as_deref().is_some_and(|url| {
+            url.contains("/cover/600/636f7665722f33")
+                && (url.starts_with("hushimg://") || url.starts_with("http://hushimg.localhost/"))
+        }));
+        assert_eq!(start_position, 0.0);
+        assert!(play);
     }
 }
