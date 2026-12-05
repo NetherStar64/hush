@@ -272,7 +272,6 @@
 .ambientBlob {
   position: absolute;
   aspect-ratio: 1;
-  border-radius: 50%;
   mix-blend-mode: screen;
   transform: translate3d(0, 0, 0);
   will-change: transform;

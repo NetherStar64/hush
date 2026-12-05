@@ -100,15 +100,17 @@ describe("extractPaletteFromPixels", () => {
 });
 
 describe("buildGammaSmoothBlobGradient", () => {
-  it("builds a 10-stop C2-smooth gamma-corrected gradient from 0% to 100%", () => {
+  it("builds a 10-stop closest-side C2-smooth gamma-corrected gradient ending before the edge", () => {
     const gradient = buildGammaSmoothBlobGradient([1, 0.5, 0], 0.6);
-    expect(gradient.startsWith("radial-gradient(circle at center, ")).toBe(true);
-    const alphas = [...gradient.matchAll(/rgba\(255, 128, 0, ([0-9.]+)\) (\d+)%/g)].map(
-      (m) => ({ alpha: Number(m[1]), pct: Number(m[2]) }),
-    );
+    expect(
+      gradient.startsWith("radial-gradient(circle closest-side at center, "),
+    ).toBe(true);
+    const alphas = [
+      ...gradient.matchAll(/rgba\(255, 128, 0, ([0-9.]+)\) (\d+)%/g),
+    ].map((m) => ({ alpha: Number(m[1]), pct: Number(m[2]) }));
     expect(alphas).toHaveLength(10);
     expect(alphas[0]).toEqual({ alpha: 0.6, pct: 0 });
-    expect(alphas[alphas.length - 1]).toEqual({ alpha: 0, pct: 100 });
+    expect(alphas[alphas.length - 1]).toEqual({ alpha: 0, pct: 96 });
     for (let i = 1; i < alphas.length; i += 1) {
       expect(alphas[i].alpha).toBeLessThan(alphas[i - 1].alpha);
       expect(alphas[i].pct).toBeGreaterThan(alphas[i - 1].pct);

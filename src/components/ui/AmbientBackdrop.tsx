@@ -101,8 +101,9 @@ function linearToSrgb(c: number): number {
 
 /**
  * Build a 10-stop C2-smooth radial gradient (`(1 - t^2)^3` in linear light,
- * gamma-compensated to sRGB via `^(1/2.2)`). Both the center (`0%`) and outer
- * edge (`100%`) have zero radial slope, eliminating circular Mach-band rings.
+ * gamma-compensated to sRGB via `^(1/2.2)`). Uses `closest-side` ending at 96%
+ * so the gradient reaches exact zero alpha strictly inside the element bounds
+ * with zero radial slope at both center and edge (no clipping or Mach bands).
  */
 export function buildGammaSmoothBlobGradient(
   color: RGB,
@@ -117,10 +118,10 @@ export function buildGammaSmoothBlobGradient(
     const linearWeight = Math.pow(1 - t * t, 3);
     const srgbAlpha =
       t >= 1 ? 0 : clampedPeak * Math.pow(linearWeight, 1 / GAMMA);
-    const pct = Math.round(t * 100);
+    const pct = Math.round(t * 96);
     return `rgba(${r}, ${g}, ${b}, ${srgbAlpha.toFixed(4)}) ${pct}%`;
   });
-  return `radial-gradient(circle at center, ${stops.join(", ")})`;
+  return `radial-gradient(circle closest-side at center, ${stops.join(", ")})`;
 }
 
 function clonePalette(palette: Palette): Palette {
