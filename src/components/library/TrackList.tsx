@@ -374,6 +374,8 @@ interface TrackListProps {
   onMove?: (from: number, to: number) => void;
   /** Override the context-menu handler (defaults to the global song menu). */
   onMore?: (song: Song, x: number, y: number, index: number) => void;
+  /** Override what happens when a row is played (defaults to playing the list). */
+  onPlay?: (index: number) => void;
 }
 
 export function TrackList({
@@ -388,6 +390,7 @@ export function TrackList({
   highlightId = null,
   onMove,
   onMore,
+  onPlay,
 }: TrackListProps) {
   const playSongs = usePlayer((state) => state.playSongs);
   const openMenu = useContextMenu((state) => state.open);
@@ -430,7 +433,7 @@ export function TrackList({
         dragOver={overIndex === index && dragIndex !== index}
         animate={animate}
         marked={highlightId != null && song.id === highlightId}
-        onPlay={() => playSongs(songs, index)}
+        onPlay={() => (onPlay ? onPlay(index) : playSongs(songs, index))}
         onMore={(x, y) =>
           onMore ? onMore(song, x, y, index) : openMenu(song, x, y)
         }

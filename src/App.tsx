@@ -84,6 +84,9 @@ const PlaylistView = lazy(() =>
 const LikedView = lazy(() =>
   import("./views/LikedView").then((module) => ({ default: module.LikedView })),
 );
+const RadioView = lazy(() =>
+  import("./views/RadioView").then((module) => ({ default: module.RadioView })),
+);
 const LyricsView = lazy(() =>
   import("./views/LyricsView").then((module) => ({ default: module.LyricsView })),
 );
@@ -512,6 +515,7 @@ function AppShell() {
                 <Route path="/playlists" element={<PlaylistsView />} />
                 <Route path="/playlists/:id" element={<PlaylistView />} />
                 <Route path="/liked" element={<LikedView />} />
+                <Route path="/radio/:kind/:id" element={<RadioView />} />
                 <Route path="/lyrics" element={<LyricsView />} />
                 <Route path="/lyrics/:trackId" element={<LyricsEditorView />} />
                 <Route path="/settings" element={<SettingsView />} />
