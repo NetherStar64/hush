@@ -367,18 +367,66 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
         />
       </div>
 
-      <div className={styles.rowBetween}>
-        <div>
-          <div className={styles.rowLabel}>Backdrop dithering</div>
-          <div className={styles.rowHint}>
-            Add fine grain over the ambient gradients to reduce visible color
-            banding.
+      <div>
+        <div className={styles.rowBetween}>
+          <div>
+            <div className={styles.rowLabel}>Backdrop dithering</div>
+            <div className={styles.rowHint}>
+              Fine monochrome noise over ambient gradients to break up 8-bit
+              color banding.
+            </div>
           </div>
+          <span className={styles.preampValue}>
+            {(form.ambientDither ?? true) &&
+            (form.ambientDitherStrength ?? 0.35) > 0
+              ? `${Math.round((form.ambientDitherStrength ?? 0.35) * 100)}%`
+              : "Off"}
+          </span>
         </div>
-        <Switch
-          checked={form.ambientDither ?? true}
-          onChange={(value) => update({ ambientDither: value })}
-          label="Backdrop dithering"
+        <Slider
+          value={
+            (form.ambientDither ?? true)
+              ? Math.round((form.ambientDitherStrength ?? 0.35) * 20)
+              : 0
+          }
+          max={20}
+          step={1}
+          ariaLabel="Backdrop dithering strength"
+          onChange={(value) => {
+            const strength = Math.round((value / 20) * 100) / 100;
+            update({
+              ambientDither: strength > 0,
+              ambientDitherStrength: strength,
+            });
+          }}
+        />
+      </div>
+
+      <div>
+        <div className={styles.rowBetween}>
+          <div>
+            <div className={styles.rowLabel}>Backdrop film grain</div>
+            <div className={styles.rowHint}>
+              Organic monochrome film grain that is stronger in darker shadows
+              and fades in bright highlights.
+            </div>
+          </div>
+          <span className={styles.preampValue}>
+            {(form.ambientGrain ?? 0.15) > 0
+              ? `${Math.round((form.ambientGrain ?? 0.15) * 100)}%`
+              : "Off"}
+          </span>
+        </div>
+        <Slider
+          value={Math.round((form.ambientGrain ?? 0.15) * 20)}
+          max={20}
+          step={1}
+          ariaLabel="Backdrop film grain"
+          onChange={(value) =>
+            update({
+              ambientGrain: Math.round((value / 20) * 100) / 100,
+            })
+          }
         />
       </div>
     </div>

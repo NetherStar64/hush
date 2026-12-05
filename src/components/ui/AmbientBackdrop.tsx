@@ -41,10 +41,10 @@ interface BlobSpec {
 const BLOBS: BlobSpec[] = [
   {
     color: 0,
-    left: "-20%",
-    top: "14%",
-    size: 86,
-    opacity: 0.72,
+    left: "-28%",
+    top: "6%",
+    size: 110,
+    opacity: 0.62,
     durationSec: 32,
     delaySec: 0,
     from: ["-12%", "9%"],
@@ -52,10 +52,10 @@ const BLOBS: BlobSpec[] = [
   },
   {
     color: 1,
-    left: "36%",
-    top: "-22%",
-    size: 90,
-    opacity: 0.64,
+    left: "26%",
+    top: "-30%",
+    size: 116,
+    opacity: 0.56,
     durationSec: 38,
     delaySec: -9,
     from: ["11%", "-10%"],
@@ -63,10 +63,10 @@ const BLOBS: BlobSpec[] = [
   },
   {
     color: 2,
-    left: "-14%",
-    top: "-26%",
-    size: 78,
-    opacity: 0.68,
+    left: "-22%",
+    top: "-34%",
+    size: 104,
+    opacity: 0.58,
     durationSec: 29,
     delaySec: -17,
     from: ["9%", "11%"],
@@ -74,16 +74,55 @@ const BLOBS: BlobSpec[] = [
   },
   {
     color: 3,
-    left: "40%",
-    top: "28%",
-    size: 84,
-    opacity: 0.68,
+    left: "30%",
+    top: "18%",
+    size: 108,
+    opacity: 0.58,
     durationSec: 35,
     delaySec: -5,
     from: ["-13%", "-9%"],
     to: ["12%", "11%"],
   },
 ];
+
+const BLOB_FALLOFF_STOPS = [0, 0.15, 0.3, 0.45, 0.58, 0.7, 0.8, 0.88, 0.94, 1];
+const GAMMA = 2.2;
+
+function srgbToLinear(c: number): number {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgb(c: number): number {
+  const clamped = Math.min(1, Math.max(0, c));
+  return clamped <= 0.0031308
+    ? clamped * 12.92
+    : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+}
+
+/**
+ * Build a 10-stop C2-smooth radial gradient (`(1 - t^2)^3` in linear light,
+ * gamma-compensated to sRGB via `^(1/2.2)`). Uses `closest-side` ending at 96%
+ * so the gradient reaches exact zero alpha strictly inside the element bounds
+ * with zero radial slope at both center and edge (no clipping or Mach bands).
+ */
+export function buildGammaSmoothBlobGradient(
+  color: RGB,
+  peakOpacity: number,
+): string {
+  const r = Math.round(color[0] * 255);
+  const g = Math.round(color[1] * 255);
+  const b = Math.round(color[2] * 255);
+  const clampedPeak = Math.min(1, Math.max(0, peakOpacity));
+
+  const stops = BLOB_FALLOFF_STOPS.map((t) => {
+    const linearWeight = Math.pow(1 - t * t, 3);
+    const srgbAlpha =
+      t >= 1 ? 0 : clampedPeak * Math.pow(linearWeight, 1 / GAMMA);
+    const pct = Math.round(t * 96);
+    return `rgba(${r}, ${g}, ${b}, ${srgbAlpha.toFixed(4)}) ${pct}%`;
+  });
+  return `radial-gradient(circle closest-side at center, ${stops.join(", ")})`;
+}
 
 function clonePalette(palette: Palette): Palette {
   return [[...palette[0]], [...palette[1]], [...palette[2]], [...palette[3]]];
@@ -109,12 +148,6 @@ function palettesEqual(a: Palette, b: Palette): boolean {
     }
   }
   return true;
-}
-
-function rgba(color: RGB, alpha: number): string {
-  return `rgba(${Math.round(color[0] * 255)}, ${Math.round(
-    color[1] * 255,
-  )}, ${Math.round(color[2] * 255)}, ${alpha})`;
 }
 
 function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
@@ -199,9 +232,10 @@ export function extractPaletteFromPixels(data: Uint8ClampedArray): Palette {
     const idx = Math.min(15, Math.floor(h * 16));
     const chromaWeight = (0.25 + s * 2.4) * (1 - Math.abs(l - 0.52) * 1.1);
     const bucket = hueBuckets[idx];
-    bucket.r += r * chromaWeight;
-    bucket.g += g * chromaWeight;
-    bucket.b += b * chromaWeight;
+    // Accumulate in linear light so averaged bucket colors don't darken in sRGB.
+    bucket.r += srgbToLinear(r) * chromaWeight;
+    bucket.g += srgbToLinear(g) * chromaWeight;
+    bucket.b += srgbToLinear(b) * chromaWeight;
     bucket.weight += chromaWeight;
     bucket.count += 1;
   }
@@ -230,9 +264,9 @@ export function extractPaletteFromPixels(data: Uint8ClampedArray): Palette {
 
   for (const bucket of ranked) {
     if (picked.length >= 4) break;
-    const r = bucket.r / bucket.weight;
-    const g = bucket.g / bucket.weight;
-    const b = bucket.b / bucket.weight;
+    const r = linearToSrgb(bucket.r / bucket.weight);
+    const g = linearToSrgb(bucket.g / bucket.weight);
+    const b = linearToSrgb(bucket.b / bucket.weight);
     const [h, s, l] = rgbToHsl(r, g, b);
     // Prefer distinct hues so green/pink/orange stay separate
     const tooClose = pickedHues.some((ph) => {
@@ -325,9 +359,15 @@ export function AmbientBackdrop({
   );
   const speed = useSettings((state) => state.settings?.ambientSpeed ?? 1.5);
   const dither = useSettings((state) => state.settings?.ambientDither ?? true);
+  const ditherStrength = useSettings(
+    (state) => state.settings?.ambientDitherStrength ?? 0.35,
+  );
+  const grain = useSettings((state) => state.settings?.ambientGrain ?? 0.15);
 
   const clampedVividness = Math.min(2, Math.max(0.5, vividness));
   const clampedSpeed = Math.min(3, Math.max(0.25, speed));
+  const effectiveDither = dither ? Math.min(1, Math.max(0, ditherStrength)) : 0;
+  const clampedGrain = Math.min(1, Math.max(0, grain));
   const crossfadeMs = Math.round(
     Math.min(2200, Math.max(450, BASE_CROSSFADE_MS / clampedSpeed)),
   );
@@ -387,6 +427,8 @@ export function AmbientBackdrop({
   const rootStyle = {
     "--ambient-saturate": (0.85 + clampedVividness * 0.45).toFixed(3),
     "--ambient-brightness": (0.82 + clampedVividness * 0.22).toFixed(3),
+    "--ambient-dither-opacity": (effectiveDither * 0.14).toFixed(4),
+    "--ambient-grain-opacity": (clampedGrain * 0.22).toFixed(4),
   } as CSSProperties;
 
   return (
@@ -401,8 +443,8 @@ export function AmbientBackdrop({
         >
           {BLOBS.map((blob, index) => {
             const opacity = Math.min(
-              0.92,
-              blob.opacity * (0.62 + clampedVividness * 0.34),
+              0.8,
+              blob.opacity * (0.62 + clampedVividness * 0.32),
             );
             const duration = `${(blob.durationSec / clampedSpeed).toFixed(2)}s`;
             const delay = `${(blob.delaySec / clampedSpeed).toFixed(2)}s`;
@@ -415,8 +457,10 @@ export function AmbientBackdrop({
                     left: blob.left,
                     top: blob.top,
                     width: `${blob.size}%`,
-                    "--blob-color": rgba(layer.palette[blob.color], opacity),
-                    "--blob-fade": rgba(layer.palette[blob.color], 0),
+                    background: buildGammaSmoothBlobGradient(
+                      layer.palette[blob.color],
+                      opacity,
+                    ),
                     "--blob-duration": duration,
                     "--blob-delay": delay,
                     "--blob-from-x": blob.from[0],
@@ -430,7 +474,8 @@ export function AmbientBackdrop({
           })}
         </div>
       ))}
-      {dither ? <div className={styles.ambientDither} /> : null}
+      {effectiveDither > 0 ? <div className={styles.ambientDither} /> : null}
+      {clampedGrain > 0 ? <div className={styles.ambientGrain} /> : null}
     </div>
   );
 }

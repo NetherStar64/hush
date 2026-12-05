@@ -148,6 +148,8 @@ function sectionPatch(key: SectionKey, form: Settings): Partial<Settings> {
         ambientVividness: form.ambientVividness,
         ambientSpeed: form.ambientSpeed,
         ambientDither: form.ambientDither,
+        ambientDitherStrength: form.ambientDitherStrength,
+        ambientGrain: form.ambientGrain,
         audioDevice: form.audioDevice ?? null,
         resumePlayback: form.resumePlayback,
       };
