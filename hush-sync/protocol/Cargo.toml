@@ -1,6 +1,6 @@
 [package]
 name = "hush-session-protocol"
-version = "0.4.0"
+version = "0.4.8"
 edition = "2021"
 description = "Shared wire protocol for hush Listen Together"
 license = "MIT"

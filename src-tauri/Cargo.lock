@@ -1878,7 +1878,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hush"
-version = "0.4.0"
+version = "0.4.8"
 dependencies = [
  "async-trait",
  "discord-rich-presence",
@@ -1907,7 +1907,7 @@ dependencies = [
 
 [[package]]
 name = "hush-session-protocol"
-version = "0.4.0"
+version = "0.4.8"
 dependencies = [
  "serde",
 ]
