@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { useWindowInFocus } from "../../lib/hooks";
 import { api } from "../../lib/ipc";
 import {
   cachedLyrics,
@@ -90,6 +91,8 @@ interface LineRuntime {
 interface LyricsPanelProps {
   trackId: string;
   className?: string;
+  /** False while the host view is closing or hidden, pausing background work. */
+  active?: boolean;
 }
 
 function AlignStatusBanner({ trackId }: { trackId: string }) {
@@ -104,7 +107,13 @@ function AlignStatusBanner({ trackId }: { trackId: string }) {
  *  analytic spring lift with monotonic floatCap, center-outward letter emphasis
  *  waves, breathing 3-dot interludes, text-shadow depth blur, duet alignment,
  *  independent overlapping background vocals, and songwriter credits. */
-export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
+export function LyricsPanel({
+  trackId,
+  className = "",
+  active = true,
+}: LyricsPanelProps) {
+  const windowInFocus = useWindowInFocus();
+  const lyricsInFocus = active && windowInFocus;
   const duration = usePlayer((state) => state.duration);
   const track = usePlayer((state) => state.track);
   const status = usePlayer((state) => state.status);
@@ -141,7 +150,11 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
   const [lyrics, setLyrics] = useState<Lyrics | null>(
     () => cachedLyrics(trackId, provider) ?? null,
   );
-  const [mlAlignedLines, setMlAlignedLines] = useState<Lyrics["synced"]>(null);
+  const [mlAligned, setMlAligned] = useState<{
+    key: string;
+    lines: LyricLine[];
+  } | null>(null);
+  const mlAlignedCompleteKeyRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(!cachedLyrics(trackId, provider));
   const [error, setError] = useState<string | null>(null);
 
@@ -239,6 +252,39 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
     return { ...lyrics, synced: null, plain };
   }, [lyrics, mlLyricsEnabled, stripLyricsTiming]);
 
+  const alignRequestKey = useMemo(() => {
+    if (
+      !mlLyricsEnabled ||
+      !autoAlignUnsynced ||
+      loading ||
+      !sourceLyrics?.plain ||
+      sourceLyrics.synced?.length
+    ) {
+      return null;
+    }
+    return [
+      trackId,
+      provider,
+      alignModelId,
+      alignNwRefine ? "1" : "0",
+      alignSyncMode,
+      sourceLyrics.plain,
+    ].join("\0");
+  }, [
+    mlLyricsEnabled,
+    autoAlignUnsynced,
+    loading,
+    sourceLyrics,
+    trackId,
+    provider,
+    alignModelId,
+    alignNwRefine,
+    alignSyncMode,
+  ]);
+
+  const mlAlignedLines =
+    alignRequestKey && mlAligned?.key === alignRequestKey ? mlAligned.lines : null;
+
   const effectiveLyrics = useMemo(() => {
     if (!sourceLyrics) return null;
     if (
@@ -268,24 +314,22 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
     });
   }, [trackId, effectiveLyrics, loading, setResolved]);
 
-  // Live ML auto-sync when enabled and only plain unsynced lyrics are available
+  // Live ML auto-sync when enabled, plain unsynced lyrics are available, and
+  // the lyrics panel is actually visible and in focus (never in the background).
   useEffect(() => {
-    setMlAlignedLines(null);
-    if (
-      !mlLyricsEnabled ||
-      !autoAlignUnsynced ||
-      loading ||
-      !sourceLyrics?.plain ||
-      sourceLyrics.synced?.length
-    ) {
+    if (!alignRequestKey || !lyricsInFocus) {
       return;
     }
-    const plainLines = sourceLyrics.plain
+    if (mlAlignedCompleteKeyRef.current === alignRequestKey) {
+      return;
+    }
+    const plainLines = (sourceLyrics?.plain ?? "")
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
     if (!plainLines.length) return;
 
+    mlAlignedCompleteKeyRef.current = null;
     let cancelled = false;
     let inFlight = true;
     let unlisten: (() => void) | null = null;
@@ -314,7 +358,7 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
         ) {
           return;
         }
-        setMlAlignedLines(partial.lines);
+        setMlAligned({ key: alignRequestKey, lines: partial.lines });
       })
       .then((fn) => {
         if (cancelled) fn();
@@ -374,7 +418,8 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
     void run()
       .then((aligned) => {
         if (cancelled || !aligned.length) return;
-        setMlAlignedLines(aligned);
+        mlAlignedCompleteKeyRef.current = alignRequestKey;
+        setMlAligned({ key: alignRequestKey, lines: aligned });
       })
       .catch(() => {})
       .finally(() => {
@@ -396,15 +441,13 @@ export function LyricsPanel({ trackId, className = "" }: LyricsPanelProps) {
       setAligning(null, null, null);
     };
   }, [
-    mlLyricsEnabled,
-    autoAlignUnsynced,
+    alignRequestKey,
+    lyricsInFocus,
     alignModelId,
     alignNwRefine,
     alignSyncMode,
-    loading,
     sourceLyrics,
     trackId,
-    provider,
     setAligning,
   ]);
   const { items, isSyllableMode, hasDuetLines } = useMemo(

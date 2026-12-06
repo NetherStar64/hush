@@ -377,7 +377,7 @@ export function NowPlaying() {
             </div>
             <div className={fullscreen.ambientLyricsBody}>
               {track ? (
-                <LyricsPanel trackId={track.id} />
+                <LyricsPanel trackId={track.id} active={open && !closing} />
               ) : (
                 <div className={fullscreen.queueEmpty}>
                   Play a track to see synced lyrics.
