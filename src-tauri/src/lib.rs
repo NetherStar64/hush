@@ -326,7 +326,7 @@ pub fn run() {
             commands::delete_embedding_model,
             commands::clear_embeddings,
             commands::embed_track,
-            commands::embed_played_tracks,
+            commands::embed_batch_tracks,
             commands::cancel_batch_embed,
             commands::set_star,
             commands::player_load,

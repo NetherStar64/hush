@@ -2,7 +2,7 @@ import { Download, FlaskConical, Play, Square, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Switch } from "../../components/ui/Switch";
-import type { AlignModelId, AlignSyncMode } from "../../lib/types";
+import type { AlignModelId, AlignSyncMode, EmbedBatchScope } from "../../lib/types";
 import { useEmbeddings } from "../../store/embeddings";
 import { useLyricsProvider } from "../../store/lyrics";
 import { useToast } from "../../store/toast";
@@ -18,6 +18,12 @@ const SYNC_MODES: { id: AlignSyncMode; label: string }[] = [
   { id: "lines", label: "Lines" },
   { id: "words", label: "Words" },
   { id: "syllables", label: "Syllables" },
+];
+
+const EMBED_SCOPES: { id: EmbedBatchScope; label: string }[] = [
+  { id: "played", label: "Played (≥ 1)" },
+  { id: "smartSample", label: "Smart +50" },
+  { id: "offline", label: "Offline" },
 ];
 
 export function BetaSection() {
@@ -48,10 +54,12 @@ export function BetaSection() {
   const downloadEmbModel = useEmbeddings((s) => s.downloadModel);
   const deleteEmbModel = useEmbeddings((s) => s.deleteModel);
   const clearEmbCache = useEmbeddings((s) => s.clearEmbeddings);
-  const embedPlayedTracks = useEmbeddings((s) => s.embedPlayedTracks);
+  const embedBatchTracks = useEmbeddings((s) => s.embedBatchTracks);
   const cancelBatch = useEmbeddings((s) => s.cancelBatch);
   const subscribeEmbEvents = useEmbeddings((s) => s.subscribeEvents);
   const [startingBatch, setStartingBatch] = useState(false);
+  const [embedScope, setEmbedScope] = useState<EmbedBatchScope>("played");
+  const [embedOfflineOnly, setEmbedOfflineOnly] = useState(false);
 
   useEffect(() => {
     if (!mlEmbeddingsEnabled) return;
@@ -87,15 +95,19 @@ export function BetaSection() {
       if (!embStatus?.modelReady) {
         await downloadEmbModel();
       }
-      const queued = await embedPlayedTracks(1);
+      const queued = await embedBatchTracks(
+        embedScope,
+        50,
+        embedScope === "offline" ? true : embedOfflineOnly,
+      );
       if (queued === 0) {
         useToast
           .getState()
-          .show("All played & starred tracks are already embedded.");
+          .show("No unembedded tracks matched that selection.");
       } else {
         useToast
           .getState()
-          .show(`Embedding ${queued.toLocaleString()} played tracks in the background…`);
+          .show(`Embedding ${queued.toLocaleString()} tracks in the background…`);
       }
     } catch (err) {
       useToast
@@ -322,9 +334,51 @@ export function BetaSection() {
 
           <div className={styles.rowBetween}>
             <div>
-              <div className={styles.rowLabel}>
-                Embed played tracks (≥ 1 listen)
+              <div className={styles.rowLabel}>Pre-embed batch scope</div>
+              <div className={styles.rowHint}>
+                Played embeds tracks with ≥ 1 listen or starred; Smart +50 picks
+                top unplayed For You/Discovery candidates plus 1 track per
+                unrepresented album spread by loudness; Offline scans local
+                downloads only.
               </div>
+            </div>
+            <div className={ui.segmented}>
+              {EMBED_SCOPES.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`${ui.segment} ${embedScope === s.id ? ui.segmentActive : ""}`}
+                  disabled={batchActive}
+                  onClick={() => setEmbedScope(s.id)}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {embedScope !== "offline" ? (
+            <div className={styles.rowBetween}>
+              <div>
+                <div className={styles.rowLabel}>
+                  Offline downloads only (filter)
+                </div>
+                <div className={styles.rowHint}>
+                  Restrict batch pre-embedding to locally downloaded tracks so
+                  it uses zero server bandwidth.
+                </div>
+              </div>
+              <Switch
+                checked={embedOfflineOnly}
+                onChange={setEmbedOfflineOnly}
+                label="Offline downloads only"
+              />
+            </div>
+          ) : null}
+
+          <div className={styles.rowBetween}>
+            <div>
+              <div className={styles.rowLabel}>Batch embed (Cold start / Debug)</div>
               <div className={styles.rowHint}>
                 {batchActive && embBatchProgress
                   ? `Embedding ${embBatchProgress.done}/${embBatchProgress.total}${
@@ -332,7 +386,7 @@ export function BetaSection() {
                         ? ` · ${embBatchProgress.currentTitle}`
                         : ""
                     } (${embBatchProgress.embedded} new, ${embBatchProgress.failed} failed)`
-                  : `${(embStatus?.embeddedCount ?? 0).toLocaleString()} tracks embedded · run over every song with at least 1 listen (or starred) for testing.`}
+                  : `${(embStatus?.embeddedCount ?? 0).toLocaleString()} tracks embedded on disk.`}
               </div>
             </div>
             <div style={{ display: "flex", gap: 8 }}>
@@ -353,7 +407,7 @@ export function BetaSection() {
                   onClick={() => void handleBatchEmbed()}
                 >
                   <Play size={13} fill="currentColor" strokeWidth={0} />
-                  {startingBatch ? "Starting…" : "Run on played songs"}
+                  {startingBatch ? "Starting…" : "Run batch"}
                 </button>
               )}
               {(embStatus?.embeddedCount ?? 0) > 0 && !batchActive ? (

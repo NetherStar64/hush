@@ -18,6 +18,7 @@ import type {
   AudioDevice,
   CatalogStatus,
   EditorWaveform,
+  EmbedBatchScope,
   EmbeddingBatchProgress,
   EmbeddingModelProgress,
   EmbeddingStatus,
@@ -241,8 +242,11 @@ export const api = {
     invoke<EmbeddingStatus>("delete_embedding_model"),
   clearEmbeddings: () => invoke<EmbeddingStatus>("clear_embeddings"),
   embedTrack: (songId: string) => invoke<boolean>("embed_track", { songId }),
-  embedPlayedTracks: (minPlays = 1, includeStarred = true) =>
-    invoke<number>("embed_played_tracks", { minPlays, includeStarred }),
+  embedBatchTracks: (
+    scope: EmbedBatchScope,
+    limit = 50,
+    offlineOnly = false,
+  ) => invoke<number>("embed_batch_tracks", { scope, limit, offlineOnly }),
   cancelBatchEmbed: () => invoke<void>("cancel_batch_embed"),
   setStar: (kind: StarKind, id: string, starred: boolean) =>
     invoke<void>("set_star", { kind, id, starred }),

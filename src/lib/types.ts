@@ -169,6 +169,8 @@ export interface CatalogStatus {
   stale: boolean;
 }
 
+export type EmbedBatchScope = "played" | "smartSample" | "offline";
+
 export interface EmbeddingStatus {
   modelReady: boolean;
   modelSizeBytes: number;

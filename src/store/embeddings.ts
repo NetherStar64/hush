@@ -3,6 +3,7 @@ import { create } from "zustand";
 
 import { api } from "../lib/ipc";
 import type {
+  EmbedBatchScope,
   EmbeddingBatchProgress,
   EmbeddingModelProgress,
   EmbeddingStatus,
@@ -46,7 +47,11 @@ interface EmbeddingsStore {
   downloadModel: () => Promise<void>;
   deleteModel: () => Promise<void>;
   clearEmbeddings: () => Promise<void>;
-  embedPlayedTracks: (minPlays?: number) => Promise<number>;
+  embedBatchTracks: (
+    scope: EmbedBatchScope,
+    limit?: number,
+    offlineOnly?: boolean,
+  ) => Promise<number>;
   cancelBatch: () => Promise<void>;
   subscribeEvents: () => Promise<UnlistenFn>;
 }
@@ -103,8 +108,8 @@ export const useEmbeddings = create<EmbeddingsStore>((set, get) => ({
     set({ status });
   },
 
-  embedPlayedTracks: async (minPlays = 1) => {
-    const count = await api.embedPlayedTracks(minPlays, true);
+  embedBatchTracks: async (scope, limit = 50, offlineOnly = false) => {
+    const count = await api.embedBatchTracks(scope, limit, offlineOnly);
     await get().refreshStatus();
     return count;
   },

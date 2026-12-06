@@ -1561,6 +1561,162 @@ pub fn generate_recommendations(
     }
 }
 
+/// Select a high-coverage batch of unembedded songs for cold-start / debug
+/// pre-embedding:
+///
+/// 1. Up to half the budget from top unembedded `For You` + `Discovery`
+///    candidates (tracks the recommender already wants to surface next).
+/// 2. The remainder via stratified sampling: 1 representative track per
+///    unrepresented album (skipping < 60s intros/skits), spread across
+///    ReplayGain loudness (`track_gain`) so quiet and loud eras are both covered.
+pub fn select_smart_unplayed_sample(
+    cache: &CatalogCache,
+    events: &[PlayEvent],
+    already_embedded: &HashSet<String>,
+    allowed_ids: Option<&HashSet<String>>,
+    limit: usize,
+    now: u64,
+) -> Vec<Song> {
+    if limit == 0 || cache.songs.is_empty() {
+        return Vec::new();
+    }
+
+    let is_eligible = |song: &Song| -> bool {
+        if song.id.is_empty() || already_embedded.contains(&song.id) {
+            return false;
+        }
+        if let Some(allowed) = allowed_ids {
+            if !allowed.contains(&song.id) {
+                return false;
+            }
+        }
+        true
+    };
+
+    let mut chosen: Vec<Song> = Vec::with_capacity(limit);
+    let mut chosen_ids: HashSet<String> = HashSet::new();
+    let mut covered_albums: HashSet<String> = HashSet::new();
+
+    for song in &cache.songs {
+        if already_embedded.contains(&song.id) {
+            if let Some(alb) = song.album_id.as_deref().filter(|s| !s.is_empty()) {
+                covered_albums.insert(alb.to_string());
+            }
+        }
+    }
+
+    // Part 1: Top unembedded candidates from For You + Discovery (up to 50% of budget).
+    let rec_budget = limit / 2;
+    if rec_budget > 0 {
+        let exclude: Vec<String> = already_embedded.iter().cloned().collect();
+        let empty_set = HashSet::new();
+        let empty_emb = HashMap::new();
+        for mode in [ForYouMode::ForYou, ForYouMode::Discovery] {
+            let ctx = SessionContext {
+                mode,
+                limit: Some(rec_budget.max(15)),
+                exclude_song_ids: exclude.clone(),
+                seed_offset: Some(now / 1000),
+                ..Default::default()
+            };
+            let res = generate_recommendations(cache, events, &ctx, &empty_set, &empty_emb, now);
+            for item in res.tracks {
+                if chosen.len() >= rec_budget {
+                    break;
+                }
+                if is_eligible(&item.song) && chosen_ids.insert(item.song.id.clone()) {
+                    if let Some(alb) = item.song.album_id.as_deref().filter(|s| !s.is_empty()) {
+                        covered_albums.insert(alb.to_string());
+                    }
+                    chosen.push(item.song);
+                }
+            }
+        }
+    }
+
+    // Part 2: Stratified album + loudness-diverse sampling across the rest of the library.
+    let mut pool: Vec<&Song> = cache
+        .songs
+        .iter()
+        .filter(|s| is_eligible(s) && !chosen_ids.contains(&s.id))
+        .collect();
+
+    pool.sort_by(|a, b| {
+        let a_skit = a.duration.is_some_and(|d| d < 60);
+        let b_skit = b.duration.is_some_and(|d| d < 60);
+        let a_cov = a
+            .album_id
+            .as_deref()
+            .is_some_and(|id| covered_albums.contains(id));
+        let b_cov = b
+            .album_id
+            .as_deref()
+            .is_some_and(|id| covered_albums.contains(id));
+        let a_gain = a
+            .replay_gain
+            .as_ref()
+            .and_then(|rg| rg.track_gain)
+            .unwrap_or(-8.0);
+        let b_gain = b
+            .replay_gain
+            .as_ref()
+            .and_then(|rg| rg.track_gain)
+            .unwrap_or(-8.0);
+        a_skit
+            .cmp(&b_skit)
+            .then_with(|| a_cov.cmp(&b_cov))
+            .then_with(|| a_gain.total_cmp(&b_gain))
+    });
+
+    let mut unrepresented_by_album: Vec<&Song> = Vec::new();
+    let mut seen_albums_pass: HashSet<String> = HashSet::new();
+    for &song in &pool {
+        let alb = song
+            .album_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| song.id.clone());
+        if !covered_albums.contains(&alb) && seen_albums_pass.insert(alb) {
+            unrepresented_by_album.push(song);
+        }
+    }
+
+    let remaining = limit.saturating_sub(chosen.len());
+    if !unrepresented_by_album.is_empty() && remaining > 0 {
+        let take_n = remaining.min(unrepresented_by_album.len());
+        let step = unrepresented_by_album.len() as f64 / take_n as f64;
+        for i in 0..take_n {
+            let idx = ((i as f64 * step).floor() as usize).min(unrepresented_by_album.len() - 1);
+            let song = unrepresented_by_album[idx];
+            if chosen_ids.insert(song.id.clone()) {
+                chosen.push(song.clone());
+            }
+        }
+    }
+
+    let remaining = limit.saturating_sub(chosen.len());
+    if remaining > 0 {
+        let leftovers: Vec<&Song> = pool
+            .into_iter()
+            .filter(|s| !chosen_ids.contains(&s.id))
+            .collect();
+        if !leftovers.is_empty() {
+            let take_n = remaining.min(leftovers.len());
+            let step = leftovers.len() as f64 / take_n as f64;
+            for i in 0..take_n {
+                let idx = ((i as f64 * step).floor() as usize).min(leftovers.len() - 1);
+                let song = leftovers[idx];
+                if chosen_ids.insert(song.id.clone()) {
+                    chosen.push(song.clone());
+                }
+            }
+        }
+    }
+
+    chosen
+}
+
 fn transition_flow(
     prev: &TrackFeatures,
     cand: &TrackFeatures,
@@ -2173,5 +2329,38 @@ mod tests {
         let res = generate_recommendations(&cache, &[], &ctx, &HashSet::new(), &embeddings, now);
         let ids: Vec<&str> = res.tracks.iter().map(|t| t.song.id.as_str()).collect();
         assert_eq!(ids, vec!["emb_match", "unembedded", "emb_clash"]);
+    }
+
+    #[test]
+    fn smart_unplayed_sample_covers_unrepresented_albums_and_respects_filter() {
+        let now = 1_800_000_000_000u64;
+        let cache = CatalogCache {
+            server_key: "test".to_string(),
+            synced_at: now,
+            songs: vec![
+                make_song("a1", "Track 1", "Artist A", "Alb1", "Rap", 2020, 0, &[]),
+                make_song("a2", "Track 2", "Artist A", "Alb1", "Rap", 2020, 0, &[]),
+                make_song("b1", "Track 3", "Artist B", "Alb2", "Soul", 1970, 0, &[]),
+                make_song(
+                    "c1",
+                    "Track 4",
+                    "Artist C",
+                    "Alb3",
+                    "Electronic",
+                    2025,
+                    0,
+                    &[],
+                ),
+            ],
+            ..Default::default()
+        };
+        let already: HashSet<String> = ["a1".to_string()].into_iter().collect();
+        let allowed: HashSet<String> = ["a2".to_string(), "b1".to_string(), "c1".to_string()]
+            .into_iter()
+            .collect();
+        let picked = select_smart_unplayed_sample(&cache, &[], &already, Some(&allowed), 2, now);
+        assert_eq!(picked.len(), 2);
+        assert!(picked.iter().all(|s| s.id != "a1"));
+        assert!(picked.iter().all(|s| allowed.contains(&s.id)));
     }
 }
