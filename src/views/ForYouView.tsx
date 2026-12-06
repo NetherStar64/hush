@@ -23,6 +23,7 @@ import { api } from "../lib/ipc";
 import type { ForYouMode, ForYouResponse } from "../lib/types";
 import { useAsync } from "../lib/useAsync";
 import { useContextMenu } from "../store/contextMenu";
+import { useEmbeddings } from "../store/embeddings";
 import { usePlayer } from "../store/player";
 import { useToast } from "../store/toast";
 import forYouStyles from "../styles/foryou.module.css";
@@ -119,6 +120,8 @@ export function ForYouView() {
   const currentTrackId = usePlayer((state) => state.track?.id ?? null);
   const openContextMenu = useContextMenu((state) => state.open);
 
+  const mlEmbeddingsEnabled = useEmbeddings((s) => s.mlEmbeddingsEnabled);
+
   const modeMeta =
     FOR_YOU_MODES.find((item) => item.id === mode) ?? FOR_YOU_MODES[0];
 
@@ -140,10 +143,11 @@ export function ForYouView() {
         seedOffset: Date.now(),
       },
       forceSync,
+      mlEmbeddingsEnabled,
     );
     modeCache.set(mode, res);
     return res;
-  }, [configured, mode, refreshNonce]);
+  }, [configured, mode, refreshNonce, mlEmbeddingsEnabled]);
 
   if (!configured) return <NotConfigured />;
 

@@ -510,6 +510,7 @@ struct TrackFeatures {
     album_key: String,
     canon_key: (String, String),
     year: Option<u32>,
+    track_gain: Option<f64>,
     starred: bool,
     server_plays: u32,
 }
@@ -599,6 +600,7 @@ fn build_features(cache: &CatalogCache) -> Vec<TrackFeatures> {
                 album_key,
                 canon_key,
                 year: song.year.filter(|&y| (1900..=2100).contains(&y)),
+                track_gain: song.replay_gain.as_ref().and_then(|rg| rg.track_gain),
                 starred,
                 server_plays: song.play_count.unwrap_or(0),
             }
@@ -968,6 +970,7 @@ pub fn generate_recommendations(
     events: &[PlayEvent],
     ctx: &SessionContext,
     server_similar_ids: &HashSet<String>,
+    embeddings: &HashMap<String, Vec<f32>>,
     now: u64,
 ) -> ForYouResponse {
     let limit = ctx.limit.unwrap_or(25).clamp(1, 60);
@@ -1054,6 +1057,60 @@ pub fn generate_recommendations(
             }
         }
     }
+
+    // Build weighted sonic taste centroid from any active anchors that have
+    // cached Discogs-EffNet audio embeddings.
+    let sonic_centroid: Option<Vec<f32>> = if embeddings.is_empty() {
+        None
+    } else {
+        let mut acc: Option<Vec<f32>> = None;
+        for (id, w) in &active_anchors {
+            if let Some(vec) = embeddings.get(id) {
+                let target = acc.get_or_insert_with(|| vec![0.0_f32; vec.len()]);
+                if target.len() == vec.len() {
+                    let wf = *w as f32;
+                    for (dst, &val) in target.iter_mut().zip(vec.iter()) {
+                        *dst += val * wf;
+                    }
+                }
+            }
+        }
+        acc.map(|mut v| {
+            let norm = v.iter().map(|&x| x * x).sum::<f32>().sqrt();
+            if norm > 1e-8 {
+                for x in &mut v {
+                    *x /= norm;
+                }
+            }
+            v
+        })
+    };
+
+    // Compute baseline sonic similarity across embedded candidates so the sonic
+    // signal is zero-centered: embedded songs that match your vibe get boosted,
+    // embedded songs that clash get pushed down, and unembedded songs stay neutral
+    // (0.0) instead of being unfairly crowded out.
+    let sonic_baseline: f64 = if let Some(centroid) = &sonic_centroid {
+        let mut sum = 0.0_f64;
+        let mut count = 0usize;
+        for f in &features {
+            let song = &cache.songs[f.idx];
+            if exclude_ids.contains(song.id.as_str()) || skipped_ids.contains(song.id.as_str()) {
+                continue;
+            }
+            if let Some(vec) = embeddings.get(&song.id) {
+                sum += crate::embeddings::cosine_similarity(centroid, vec).max(0.0);
+                count += 1;
+            }
+        }
+        if count >= 4 {
+            (sum / count as f64).clamp(0.35, 0.80)
+        } else {
+            0.55
+        }
+    } else {
+        0.55
+    };
 
     // Score every eligible candidate track in the library.
     struct ScoredCandidate {
@@ -1177,6 +1234,15 @@ pub fn generate_recommendations(
             0.0
         };
 
+        let (sonic_sim, sonic_delta) = match (&sonic_centroid, embeddings.get(&song.id)) {
+            (Some(centroid), Some(vec)) => {
+                let sim = crate::embeddings::cosine_similarity(centroid, vec).max(0.0);
+                let delta = (sim - sonic_baseline).clamp(-0.35, 0.35);
+                (sim, delta)
+            }
+            _ => (0.0, 0.0),
+        };
+
         let starred_score = if f.starred || liked_ids.contains(song.id.as_str()) {
             1.0
         } else {
@@ -1255,6 +1321,7 @@ pub fn generate_recommendations(
                     + 0.14 * hour_aff
                     + 0.26 * cooccur_norm
                     + 0.24 * server_sim
+                    + 0.65 * sonic_delta
                     + 0.18 * starred_score
                     + 0.12 * familiarity
                     + 0.14 * novelty * (0.35 + 0.65 * artist_aff.max(genre_aff).max(contrib_aff))
@@ -1269,6 +1336,7 @@ pub fn generate_recommendations(
                     + 0.12 * hour_aff
                     + 0.30 * cooccur_norm
                     + 0.18 * server_sim
+                    + 0.75 * sonic_delta
                     + 0.32 * starred_score
                     + 0.30 * familiarity
                     + 0.08 * rediscovery
@@ -1285,6 +1353,7 @@ pub fn generate_recommendations(
                 let underrep_bonus = (1.0 - (artist_share * 2.5).min(0.85)) * 0.22;
                 0.48 * novelty
                     + 0.24 * server_sim
+                    + 0.55 * sonic_delta
                     + 0.22 * contrib_aff
                     + 0.20 * genre_aff
                     + 0.18 * cooccur_norm
@@ -1297,6 +1366,7 @@ pub fn generate_recommendations(
             ForYouMode::Rediscover => {
                 0.55 * rediscovery
                     + 0.24 * artist_aff
+                    + 0.50 * sonic_delta
                     + 0.16 * starred_score
                     + 0.16 * familiarity
                     + 0.14 * album_aff
@@ -1317,6 +1387,7 @@ pub fn generate_recommendations(
                 novelty,
                 cooccur: cooccur_norm,
                 server_sim,
+                sonic_sim,
                 contrib_aff,
                 starred: starred_score > 0.0,
                 artist_aff,
@@ -1437,9 +1508,17 @@ pub fn generate_recommendations(
             }
             val -= artist_pen + album_pen;
 
-            // 2. Transition flow from previous track (genre, producer, collab, era coherence).
+            // 2. Transition flow from previous track (genre, producer, collab, era, loudness, sonic embedding).
             if let Some(prev) = prev_feat {
-                val += transition_flow(prev, f, &profile);
+                let prev_id = &cache.songs[prev.idx].id;
+                let cand_id = &cache.songs[f.idx].id;
+                val += transition_flow(
+                    prev,
+                    f,
+                    &profile,
+                    embeddings.get(prev_id).map(|v| v.as_slice()),
+                    embeddings.get(cand_id).map(|v| v.as_slice()),
+                );
             }
 
             // 3. Controlled jitter for variety across refreshes.
@@ -1482,8 +1561,31 @@ pub fn generate_recommendations(
     }
 }
 
-fn transition_flow(prev: &TrackFeatures, cand: &TrackFeatures, profile: &TasteProfile) -> f64 {
+fn transition_flow(
+    prev: &TrackFeatures,
+    cand: &TrackFeatures,
+    profile: &TasteProfile,
+    prev_emb: Option<&[f32]>,
+    cand_emb: Option<&[f32]>,
+) -> f64 {
     let mut flow = 0.0_f64;
+
+    // Centered sonic embedding flow: smooth transitions get boosted, clashes get
+    // penalized, and pairs where either track is unembedded stay neutral (0.0).
+    if let (Some(a), Some(b)) = (prev_emb, cand_emb) {
+        let sim = crate::embeddings::cosine_similarity(a, b);
+        flow += ((sim - 0.55) * 0.36).clamp(-0.18, 0.22);
+    }
+
+    // Loudness / energy smoothness via ReplayGain trackGain (free acoustic proxy).
+    if let (Some(g1), Some(g2)) = (prev.track_gain, cand.track_gain) {
+        let diff_db = (g1 - g2).abs();
+        if diff_db <= 3.0 {
+            flow += 0.06;
+        } else if diff_db >= 8.0 {
+            flow -= 0.05;
+        }
+    }
 
     // Genre coherence: prevents jarring jumps (e.g. Rage Rap -> Skyrim OST).
     if !prev.genres.is_empty() && !cand.genres.is_empty() {
@@ -1535,6 +1637,7 @@ struct ExplainSignals {
     novelty: f64,
     cooccur: f64,
     server_sim: f64,
+    sonic_sim: f64,
     contrib_aff: f64,
     starred: bool,
     artist_aff: f64,
@@ -1553,6 +1656,9 @@ fn explain_pick(mode: ForYouMode, song: &Song, s: &ExplainSignals) -> String {
     }
     if s.cooccur >= 0.45 {
         return "Often played together".to_string();
+    }
+    if s.sonic_sim >= 0.72 {
+        return "Sonically similar".to_string();
     }
     if s.novelty >= 0.9 && s.artist_aff >= 0.35 {
         return format!("Deep cut by {artist}");
@@ -1802,7 +1908,8 @@ mod tests {
             seed_offset: Some(42),
             ..Default::default()
         };
-        let res = generate_recommendations(&cache, &[], &ctx, &HashSet::new(), now);
+        let res =
+            generate_recommendations(&cache, &[], &ctx, &HashSet::new(), &HashMap::new(), now);
         let lucid_count = res
             .tracks
             .iter()
@@ -1876,7 +1983,8 @@ mod tests {
             seed_offset: Some(7),
             ..Default::default()
         };
-        let res = generate_recommendations(&cache, &events, &ctx, &HashSet::new(), now);
+        let res =
+            generate_recommendations(&cache, &events, &ctx, &HashSet::new(), &HashMap::new(), now);
         assert_eq!(res.tracks.len(), 3);
         // The heavily played track should be ranked last in Discovery mode.
         assert_eq!(res.tracks.last().unwrap().song.id, "played1");
@@ -1929,7 +2037,8 @@ mod tests {
             seed_offset: Some(1),
             ..Default::default()
         };
-        let res = generate_recommendations(&cache, &[], &ctx, &HashSet::new(), now);
+        let res =
+            generate_recommendations(&cache, &[], &ctx, &HashSet::new(), &HashMap::new(), now);
         assert_eq!(res.tracks[0].song.id, "keep1");
     }
 
@@ -2021,7 +2130,48 @@ mod tests {
             seed_offset: Some(11),
             ..Default::default()
         };
-        let res = generate_recommendations(&cache, &events, &ctx, &HashSet::new(), now);
+        let res =
+            generate_recommendations(&cache, &events, &ctx, &HashSet::new(), &HashMap::new(), now);
         assert_eq!(res.tracks[0].song.id, "solo2");
+    }
+
+    #[test]
+    fn centered_embeddings_boost_matches_penalize_clashes_and_keep_unembedded_neutral() {
+        let now = 1_800_000_000_000u64;
+        let cache = CatalogCache {
+            server_key: "test".to_string(),
+            synced_at: now,
+            songs: vec![
+                make_song("anchor", "Anchor", "Artist A", "A1", "Rap", 2020, 5, &[]),
+                make_song("emb_match", "Match", "Artist B", "B1", "Rap", 2020, 5, &[]),
+                make_song(
+                    "unembedded",
+                    "Neutral",
+                    "Artist C",
+                    "C1",
+                    "Rap",
+                    2020,
+                    5,
+                    &[],
+                ),
+                make_song("emb_clash", "Clash", "Artist D", "D1", "Rap", 2020, 5, &[]),
+            ],
+            ..Default::default()
+        };
+        let mut embeddings = HashMap::new();
+        embeddings.insert("anchor".to_string(), vec![1.0, 0.0, 0.0, 0.0]);
+        embeddings.insert("emb_match".to_string(), vec![0.98, 0.2, 0.0, 0.0]);
+        embeddings.insert("emb_clash".to_string(), vec![0.0, 1.0, 0.0, 0.0]);
+        let ctx = SessionContext {
+            mode: ForYouMode::ForYou,
+            limit: Some(3),
+            exclude_song_ids: vec!["anchor".to_string()],
+            liked_song_ids: vec!["anchor".to_string()],
+            seed_offset: Some(1),
+            ..Default::default()
+        };
+        let res = generate_recommendations(&cache, &[], &ctx, &HashSet::new(), &embeddings, now);
+        let ids: Vec<&str> = res.tracks.iter().map(|t| t.song.id.as_str()).collect();
+        assert_eq!(ids, vec!["emb_match", "unembedded", "emb_clash"]);
     }
 }

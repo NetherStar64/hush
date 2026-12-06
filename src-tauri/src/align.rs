@@ -742,7 +742,7 @@ impl AlignEngine {
 static ORT_ENV: OnceLock<std::result::Result<ort::environment::Environment, String>> =
     OnceLock::new();
 
-fn shared_ort_env() -> Result<&'static ort::environment::Environment> {
+pub(crate) fn shared_ort_env() -> Result<&'static ort::environment::Environment> {
     let res = ORT_ENV.get_or_init(|| ort::init().build().map_err(|e| e.to_string()));
     res.as_ref()
         .map_err(|e| HushError::Other(format!("ONNX environment init failed: {e}")))
@@ -1009,7 +1009,7 @@ fn apply_biquad(samples: &mut [f32], q: Biquad) {
 }
 
 /// Decode any GStreamer-readable URI (local file or HTTP stream) into 16 kHz mono f32 PCM.
-fn decode_pcm_16k(uri: &str) -> Result<Vec<f32>> {
+pub(crate) fn decode_pcm_16k(uri: &str) -> Result<Vec<f32>> {
     let _ = gst::init();
     let pipeline = gst::Pipeline::new();
     let decode = gst::ElementFactory::make("uridecodebin")

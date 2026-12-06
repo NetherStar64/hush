@@ -18,6 +18,9 @@ import type {
   AudioDevice,
   CatalogStatus,
   EditorWaveform,
+  EmbeddingBatchProgress,
+  EmbeddingModelProgress,
+  EmbeddingStatus,
   EqConfig,
   ForYouResponse,
   ForYouSessionContext,
@@ -222,9 +225,25 @@ export const api = {
   getForYouRadio: (
     context: ForYouSessionContext,
     forceSync = false,
-  ) => invoke<ForYouResponse>("get_for_you_radio", { context, forceSync }),
+    useEmbeddings = false,
+  ) =>
+    invoke<ForYouResponse>("get_for_you_radio", {
+      context,
+      forceSync,
+      useEmbeddings,
+    }),
   syncCatalogCache: () => invoke<CatalogStatus>("sync_catalog_cache"),
   catalogCacheStatus: () => invoke<CatalogStatus>("catalog_cache_status"),
+  embeddingStatus: () => invoke<EmbeddingStatus>("embedding_status"),
+  downloadEmbeddingModel: () =>
+    invoke<EmbeddingStatus>("download_embedding_model"),
+  deleteEmbeddingModel: () =>
+    invoke<EmbeddingStatus>("delete_embedding_model"),
+  clearEmbeddings: () => invoke<EmbeddingStatus>("clear_embeddings"),
+  embedTrack: (songId: string) => invoke<boolean>("embed_track", { songId }),
+  embedPlayedTracks: (minPlays = 1, includeStarred = true) =>
+    invoke<number>("embed_played_tracks", { minPlays, includeStarred }),
+  cancelBatchEmbed: () => invoke<void>("cancel_batch_embed"),
   setStar: (kind: StarKind, id: string, starred: boolean) =>
     invoke<void>("set_star", { kind, id, starred }),
 

@@ -3,6 +3,7 @@ pub mod artist_images;
 pub mod commands;
 pub mod config;
 pub mod discord;
+pub mod embeddings;
 pub mod error;
 pub mod events;
 pub mod lrclib;
@@ -47,6 +48,7 @@ pub struct AppState {
     pub offline: offline::OfflineStore,
     pub rewind: Arc<rewind::RewindStore>,
     pub catalog: Arc<recommend::CatalogStore>,
+    pub embeddings: Arc<embeddings::EmbeddingEngine>,
     pub lyrics: Arc<lyrics::LyricsStore>,
     pub lrclib: lrclib::Lrclib,
     pub lyricsplus: lyricsplus::LyricsPlus,
@@ -182,6 +184,10 @@ pub fn run() {
             let offline = offline::OfflineStore::new(app_data_dir.join("offline"));
             let rewind = Arc::new(rewind::RewindStore::load(app_data_dir.clone()));
             let catalog = Arc::new(recommend::CatalogStore::load(app_data_dir.clone()));
+            let embeddings = Arc::new(embeddings::EmbeddingEngine::load(
+                app_data_dir.clone(),
+                http.clone(),
+            ));
             let lrclib = lrclib::Lrclib::new(http.clone());
             let lyricsplus = lyricsplus::LyricsPlus::new(http.clone());
             let align = align::AlignEngine::new(app_data_dir.clone(), http.clone());
@@ -234,6 +240,7 @@ pub fn run() {
                 offline,
                 rewind,
                 catalog,
+                embeddings,
                 lyrics,
                 lrclib,
                 lyricsplus,
@@ -314,6 +321,13 @@ pub fn run() {
             commands::get_for_you_radio,
             commands::sync_catalog_cache,
             commands::catalog_cache_status,
+            commands::embedding_status,
+            commands::download_embedding_model,
+            commands::delete_embedding_model,
+            commands::clear_embeddings,
+            commands::embed_track,
+            commands::embed_played_tracks,
+            commands::cancel_batch_embed,
             commands::set_star,
             commands::player_load,
             commands::player_play,

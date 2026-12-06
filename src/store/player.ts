@@ -18,6 +18,7 @@ import type {
   TrackInfo,
   WaveformData,
 } from "../lib/types";
+import { useEmbeddings } from "./embeddings";
 import { useSettings } from "./settings";
 
 const SCROBBLE_THRESHOLD_MS = 30_000;
@@ -46,9 +47,28 @@ let currentListen: ListenMeta | null = null;
 let currentListenStartedAt: number | null = null;
 let currentListenAsGuest = false;
 let listenTogetherGuestActive = false;
+let embedTrackTimer: ReturnType<typeof setTimeout> | null = null;
+const embedAttemptedIds = new Set<string>();
 
 export function setListenTogetherGuest(active: boolean): void {
   listenTogetherGuestActive = active;
+}
+
+function scheduleBackgroundEmbed(songId: string | null): void {
+  if (embedTrackTimer !== null) {
+    clearTimeout(embedTrackTimer);
+    embedTrackTimer = null;
+  }
+  if (!songId || embedAttemptedIds.has(songId)) return;
+  const { mlEmbeddingsEnabled, autoEmbedPlaying } = useEmbeddings.getState();
+  if (!mlEmbeddingsEnabled || !autoEmbedPlaying) return;
+  embedTrackTimer = setTimeout(() => {
+    embedTrackTimer = null;
+    const latest = useEmbeddings.getState();
+    if (!latest.mlEmbeddingsEnabled || !latest.autoEmbedPlaying) return;
+    embedAttemptedIds.add(songId);
+    void api.embedTrack(songId).catch(() => {});
+  }, 15_000);
 }
 
 // Very short skips would only add noise to the listening-time totals.
@@ -172,6 +192,7 @@ function maybeSubmitScrobble(): void {
 
 function beginScrobble(track: ListenMeta | null): void {
   maybeSubmitScrobble();
+  scheduleBackgroundEmbed(track?.id ?? null);
   if (!track) return;
   currentListen = track;
   currentListenStartedAt = Date.now();
@@ -364,16 +385,20 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         .map((s) => s.id);
       const recentSongIds = [...radioRecentIds, ...recentQueueIds].slice(-10);
       void api
-        .getForYouRadio({
-          mode,
-          limit: FOR_YOU_BATCH_SIZE,
-          excludeSongIds: Array.from(radioSeenIds),
-          recentSongIds,
-          skippedSongIds: Array.from(radioSkippedIds),
-          likedSongIds: Array.from(radioLikedIds),
-          localHour: new Date().getHours(),
-          seedOffset: Date.now(),
-        })
+        .getForYouRadio(
+          {
+            mode,
+            limit: FOR_YOU_BATCH_SIZE,
+            excludeSongIds: Array.from(radioSeenIds),
+            recentSongIds,
+            skippedSongIds: Array.from(radioSkippedIds),
+            likedSongIds: Array.from(radioLikedIds),
+            localHour: new Date().getHours(),
+            seedOffset: Date.now(),
+          },
+          false,
+          useEmbeddings.getState().mlEmbeddingsEnabled,
+        )
         .then((res) => {
           if (token !== radioRequestToken || !get().radioActive) return;
           const additions = selectRadioTracks(
@@ -1095,12 +1120,16 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         if (initialSongs && initialSongs.length > 0) {
           mix = selectRadioTracks(initialSongs, new Set(), FOR_YOU_BATCH_SIZE);
         } else {
-          const res = await api.getForYouRadio({
-            mode,
-            limit: FOR_YOU_BATCH_SIZE,
-            localHour: new Date().getHours(),
-            seedOffset: Date.now(),
-          });
+          const res = await api.getForYouRadio(
+            {
+              mode,
+              limit: FOR_YOU_BATCH_SIZE,
+              localHour: new Date().getHours(),
+              seedOffset: Date.now(),
+            },
+            false,
+            useEmbeddings.getState().mlEmbeddingsEnabled,
+          );
           if (token !== radioRequestToken) return false;
           mix = selectRadioTracks(
             res.tracks.map((item) => item.song),

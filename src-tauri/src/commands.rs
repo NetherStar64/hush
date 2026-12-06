@@ -3,6 +3,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 
 use crate::config::{PublicSettings, RepeatMode, Settings, SettingsUpdate};
 use crate::discord::DiscordConfig;
+use crate::embeddings::{BatchEmbedItem, EmbeddingStatus};
 use crate::error::{HushError, Result};
 use crate::offline::{OfflineInfo, OfflineTrack};
 use crate::player::{Command, PlayerSnapshot, TrackInfo};
@@ -1538,6 +1539,7 @@ pub async fn get_for_you_radio(
     state: State<'_, AppState>,
     context: SessionContext,
     force_sync: Option<bool>,
+    use_embeddings: Option<bool>,
 ) -> Result<ForYouResponse> {
     let settings = state.config.get();
     let server = build_server(&state)?;
@@ -1553,13 +1555,26 @@ pub async fn get_for_you_radio(
     let server_similar =
         crate::recommend::fetch_server_similar_boost(server.as_ref(), &seeds).await;
 
+    let embeddings_map = if use_embeddings.unwrap_or(false) {
+        state.embeddings.snapshot()
+    } else {
+        std::collections::HashMap::new()
+    };
+
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
 
     tauri::async_runtime::spawn_blocking(move || {
-        crate::recommend::generate_recommendations(&cache, &events, &context, &server_similar, now)
+        crate::recommend::generate_recommendations(
+            &cache,
+            &events,
+            &context,
+            &server_similar,
+            &embeddings_map,
+            now,
+        )
     })
     .await
     .map_err(|err| HushError::Other(err.to_string()))
@@ -1582,4 +1597,110 @@ pub fn catalog_cache_status(state: State<'_, AppState>) -> Result<CatalogStatus>
     let settings = state.config.get();
     let server_key = catalog_server_key(&settings);
     state.catalog.status(&server_key)
+}
+
+// ---------------------------------------------------------------------------
+// Local ML audio embeddings (Discogs-EffNet, Beta)
+// ---------------------------------------------------------------------------
+
+fn resolve_audio_uri(state: &AppState, server: &dyn MusicServer, song_id: &str) -> String {
+    if let Some(path) = state.offline.local_path(song_id) {
+        if let Ok(url) = url::Url::from_file_path(&path) {
+            return url.to_string();
+        }
+    }
+    server.stream_url(song_id)
+}
+
+#[tauri::command]
+pub fn embedding_status(state: State<'_, AppState>) -> Result<EmbeddingStatus> {
+    state.embeddings.status()
+}
+
+#[tauri::command]
+pub async fn download_embedding_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<EmbeddingStatus> {
+    state.embeddings.download_model(&app).await
+}
+
+#[tauri::command]
+pub fn delete_embedding_model(state: State<'_, AppState>) -> Result<EmbeddingStatus> {
+    state.embeddings.delete_model()
+}
+
+#[tauri::command]
+pub fn clear_embeddings(state: State<'_, AppState>) -> Result<EmbeddingStatus> {
+    state.embeddings.clear_embeddings()
+}
+
+#[tauri::command]
+pub async fn embed_track(state: State<'_, AppState>, song_id: String) -> Result<bool> {
+    if state.embeddings.has_embedding(&song_id) {
+        return Ok(false);
+    }
+    if !state.embeddings.is_model_ready() {
+        return Ok(false);
+    }
+    let server = build_server(&state)?;
+    let uri = resolve_audio_uri(&state, server.as_ref(), &song_id);
+    let engine = state.embeddings.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.embed_track_blocking(&song_id, &uri))
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn embed_played_tracks(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    min_plays: Option<u32>,
+    include_starred: Option<bool>,
+) -> Result<usize> {
+    let settings = state.config.get();
+    let server = build_server(&state)?;
+    let server_key = catalog_server_key(&settings);
+    let cache = state
+        .catalog
+        .ensure_synced(server.clone(), &server_key, false)
+        .await?;
+    let events = state.rewind.snapshot()?;
+
+    let threshold = min_plays.unwrap_or(1).max(1);
+    let with_starred = include_starred.unwrap_or(true);
+
+    let mut local_plays: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    for ev in &events {
+        if ev.played_ms >= crate::rewind::MIN_PLAY_MS && !ev.song_id.is_empty() {
+            *local_plays.entry(ev.song_id.clone()).or_insert(0) += 1;
+        }
+    }
+
+    let mut items = Vec::new();
+    for song in &cache.songs {
+        let lp = local_plays.get(&song.id).copied().unwrap_or(0);
+        let sp = song.play_count.unwrap_or(0);
+        let starred = song.starred.is_some() || cache.starred_song_ids.contains(&song.id);
+        let eligible = (lp + sp) >= threshold || (with_starred && starred);
+        if eligible && !state.embeddings.has_embedding(&song.id) {
+            let uri = resolve_audio_uri(&state, server.as_ref(), &song.id);
+            items.push(BatchEmbedItem {
+                song_id: song.id.clone(),
+                title: song.title.clone(),
+                audio_uri: uri,
+            });
+        }
+    }
+
+    let count = items.len();
+    if count > 0 {
+        state.embeddings.start_batch_embed(app, items)?;
+    }
+    Ok(count)
+}
+
+#[tauri::command]
+pub fn cancel_batch_embed(state: State<'_, AppState>) {
+    state.embeddings.cancel_batch();
 }

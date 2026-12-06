@@ -1,8 +1,11 @@
-import { FlaskConical } from "lucide-react";
+import { Download, FlaskConical, Play, Square, Trash2 } from "lucide-react";
+import { useEffect, useState } from "react";
 
 import { Switch } from "../../components/ui/Switch";
 import type { AlignModelId, AlignSyncMode } from "../../lib/types";
+import { useEmbeddings } from "../../store/embeddings";
 import { useLyricsProvider } from "../../store/lyrics";
+import { useToast } from "../../store/toast";
 import styles from "../../styles/settings.module.css";
 import ui from "../../styles/ui.module.css";
 
@@ -32,6 +35,88 @@ export function BetaSection() {
   const setAlignNwRefine = useLyricsProvider((s) => s.setAlignNwRefine);
   const stripLyricsTiming = useLyricsProvider((s) => s.stripLyricsTiming);
   const setStripLyricsTiming = useLyricsProvider((s) => s.setStripLyricsTiming);
+
+  const mlEmbeddingsEnabled = useEmbeddings((s) => s.mlEmbeddingsEnabled);
+  const setMlEmbeddingsEnabled = useEmbeddings((s) => s.setMlEmbeddingsEnabled);
+  const autoEmbedPlaying = useEmbeddings((s) => s.autoEmbedPlaying);
+  const setAutoEmbedPlaying = useEmbeddings((s) => s.setAutoEmbedPlaying);
+  const embStatus = useEmbeddings((s) => s.status);
+  const embDownloading = useEmbeddings((s) => s.downloading);
+  const embModelProgress = useEmbeddings((s) => s.modelProgress);
+  const embBatchProgress = useEmbeddings((s) => s.batchProgress);
+  const refreshEmbStatus = useEmbeddings((s) => s.refreshStatus);
+  const downloadEmbModel = useEmbeddings((s) => s.downloadModel);
+  const deleteEmbModel = useEmbeddings((s) => s.deleteModel);
+  const clearEmbCache = useEmbeddings((s) => s.clearEmbeddings);
+  const embedPlayedTracks = useEmbeddings((s) => s.embedPlayedTracks);
+  const cancelBatch = useEmbeddings((s) => s.cancelBatch);
+  const subscribeEmbEvents = useEmbeddings((s) => s.subscribeEvents);
+  const [startingBatch, setStartingBatch] = useState(false);
+
+  useEffect(() => {
+    if (!mlEmbeddingsEnabled) return;
+    void refreshEmbStatus();
+    let unlisten: (() => void) | null = null;
+    void subscribeEmbEvents().then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [mlEmbeddingsEnabled, refreshEmbStatus, subscribeEmbEvents]);
+
+  const handleDownloadModel = async () => {
+    try {
+      await downloadEmbModel();
+      useToast.getState().show("Discogs-EffNet model downloaded.");
+    } catch (err) {
+      useToast
+        .getState()
+        .show(
+          err instanceof Error
+            ? err.message
+            : "Could not download Discogs-EffNet model.",
+        );
+    }
+  };
+
+  const handleBatchEmbed = async () => {
+    if (startingBatch) return;
+    setStartingBatch(true);
+    try {
+      if (!embStatus?.modelReady) {
+        await downloadEmbModel();
+      }
+      const queued = await embedPlayedTracks(1);
+      if (queued === 0) {
+        useToast
+          .getState()
+          .show("All played & starred tracks are already embedded.");
+      } else {
+        useToast
+          .getState()
+          .show(`Embedding ${queued.toLocaleString()} played tracks in the background…`);
+      }
+    } catch (err) {
+      useToast
+        .getState()
+        .show(
+          err instanceof Error ? err.message : "Could not start batch embedding.",
+        );
+    } finally {
+      setStartingBatch(false);
+    }
+  };
+
+  const batchActive =
+    Boolean(embBatchProgress?.running) || Boolean(embStatus?.batchRunning);
+  const downloadPct =
+    embModelProgress?.total && embModelProgress.total > 0
+      ? Math.min(
+          100,
+          Math.round((embModelProgress.downloaded / embModelProgress.total) * 100),
+        )
+      : null;
 
   return (
     <div className={styles.stack}>
@@ -156,6 +241,131 @@ export function BetaSection() {
               onChange={setStripLyricsTiming}
               label="Strip source lyrics timing (Debug)"
             />
+          </div>
+        </>
+      ) : null}
+
+      <div className={styles.rowBetween} style={{ marginTop: 14 }}>
+        <div>
+          <div className={styles.rowLabel}>
+            ML audio embeddings · Discogs-EffNet (Beta)
+          </div>
+          <div className={styles.rowHint}>
+            Compute local sonic embeddings (17.2 MB ONNX model) to blend real
+            audio similarity into For You radio. Unembedded tracks stay neutral
+            and still mix normally.
+          </div>
+        </div>
+        <Switch
+          checked={mlEmbeddingsEnabled}
+          onChange={setMlEmbeddingsEnabled}
+          label="ML audio embeddings (Beta)"
+        />
+      </div>
+
+      {mlEmbeddingsEnabled ? (
+        <>
+          <div className={styles.rowBetween}>
+            <div>
+              <div className={styles.rowLabel}>Discogs-EffNet model</div>
+              <div className={styles.rowHint}>
+                {embDownloading
+                  ? downloadPct != null
+                    ? `Downloading model… ${downloadPct}%`
+                    : "Downloading model…"
+                  : embStatus?.modelReady
+                    ? `Ready on disk (${(embStatus.modelSizeBytes / 1024 / 1024).toFixed(1)} MB)`
+                    : "Not downloaded yet · 17.2 MB official Essentia ONNX"}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              {embStatus?.modelReady ? (
+                <button
+                  type="button"
+                  className={`${ui.button} ${ui.ghost}`}
+                  disabled={batchActive}
+                  onClick={() => void deleteEmbModel()}
+                >
+                  <Trash2 size={14} />
+                  Delete model
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={`${ui.button} ${ui.primary}`}
+                  disabled={embDownloading}
+                  onClick={() => void handleDownloadModel()}
+                >
+                  <Download size={14} />
+                  {embDownloading ? "Downloading…" : "Download (17.2 MB)"}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className={styles.rowBetween}>
+            <div>
+              <div className={styles.rowLabel}>
+                Auto-embed currently playing track
+              </div>
+              <div className={styles.rowHint}>
+                Quietly analyze each track once in the background after 15
+                seconds of playback (~150 ms CPU, cached on disk).
+              </div>
+            </div>
+            <Switch
+              checked={autoEmbedPlaying}
+              onChange={setAutoEmbedPlaying}
+              label="Auto-embed currently playing track"
+            />
+          </div>
+
+          <div className={styles.rowBetween}>
+            <div>
+              <div className={styles.rowLabel}>
+                Embed played tracks (≥ 1 listen)
+              </div>
+              <div className={styles.rowHint}>
+                {batchActive && embBatchProgress
+                  ? `Embedding ${embBatchProgress.done}/${embBatchProgress.total}${
+                      embBatchProgress.currentTitle
+                        ? ` · ${embBatchProgress.currentTitle}`
+                        : ""
+                    } (${embBatchProgress.embedded} new, ${embBatchProgress.failed} failed)`
+                  : `${(embStatus?.embeddedCount ?? 0).toLocaleString()} tracks embedded · run over every song with at least 1 listen (or starred) for testing.`}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              {batchActive ? (
+                <button
+                  type="button"
+                  className={`${ui.button} ${ui.ghost}`}
+                  onClick={() => void cancelBatch()}
+                >
+                  <Square size={13} />
+                  Cancel
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={`${ui.button} ${ui.primary}`}
+                  disabled={startingBatch || embDownloading}
+                  onClick={() => void handleBatchEmbed()}
+                >
+                  <Play size={13} fill="currentColor" strokeWidth={0} />
+                  {startingBatch ? "Starting…" : "Run on played songs"}
+                </button>
+              )}
+              {(embStatus?.embeddedCount ?? 0) > 0 && !batchActive ? (
+                <button
+                  type="button"
+                  className={`${ui.button} ${ui.ghost}`}
+                  onClick={() => void clearEmbCache()}
+                >
+                  Clear cache
+                </button>
+              ) : null}
+            </div>
           </div>
         </>
       ) : null}

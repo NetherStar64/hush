@@ -169,6 +169,29 @@ export interface CatalogStatus {
   stale: boolean;
 }
 
+export interface EmbeddingStatus {
+  modelReady: boolean;
+  modelSizeBytes: number;
+  embeddedCount: number;
+  batchRunning: boolean;
+}
+
+export interface EmbeddingModelProgress {
+  downloaded: number;
+  total: number | null;
+  stage: string;
+}
+
+export interface EmbeddingBatchProgress {
+  done: number;
+  total: number;
+  embedded: number;
+  skipped: number;
+  failed: number;
+  currentTitle: string;
+  running: boolean;
+}
+
 export interface RewindTrack {
   id: string;
   title: string;
