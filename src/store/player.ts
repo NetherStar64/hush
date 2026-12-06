@@ -258,7 +258,16 @@ interface PlayerStore {
   setRepeat: (repeat: RepeatMode) => void;
 
   playSongs: (songs: Song[], startIndex?: number) => void;
-  startRadio: (seed: Song, initialCandidates?: Song[]) => Promise<boolean>;
+  /**
+   * Start radio playback from `seed`. `startIndex` picks which track of the
+   * resulting mix (seed first, then the similar tracks) starts playing;
+   * `shuffle` plays the mix in shuffled order instead.
+   */
+  startRadio: (
+    seed: Song,
+    initialCandidates?: Song[],
+    options?: { startIndex?: number; shuffle?: boolean },
+  ) => Promise<boolean>;
   stopRadio: () => void;
   playShuffled: (songs: Song[], startIndex?: number) => void;
   playIndex: (index: number) => void;
@@ -950,7 +959,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       loadIndex(index);
     },
 
-    startRadio: async (seed, initialCandidates) => {
+    startRadio: async (seed, initialCandidates, options = {}) => {
       stopRadio();
       const token = radioRequestToken;
       radioSeenIds = new Set([seed.id]);
@@ -972,7 +981,12 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         }
         const mix = [seed, ...additions];
         for (const song of mix) radioSeenIds.add(song.id);
-        get().playSongs(mix, 0);
+        if (options.shuffle) {
+          get().playShuffled(mix);
+        } else {
+          const startIndex = options.startIndex ?? 0;
+          get().playSongs(mix, Math.max(0, Math.min(startIndex, mix.length - 1)));
+        }
         radioSeenIds = new Set(mix.map((song) => song.id));
         set({ radioActive: true, radioLoading: false });
         return true;

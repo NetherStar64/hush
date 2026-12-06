@@ -10,6 +10,8 @@ import {
   Music,
   PictureInPicture2,
   Play,
+  Plus,
+  Radio,
   Repeat,
   Search,
   Settings,
@@ -17,21 +19,27 @@ import {
   Sparkles,
   SkipBack,
   SkipForward,
+  Star,
+  User,
   Users,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { formatDuration } from "../../lib/format";
 import { useConfigured } from "../../lib/hooks";
 import { api } from "../../lib/ipc";
+import { radioPath, type RadioNavState } from "../../lib/radio";
 import type { Album, Artist, Playlist, Song } from "../../lib/types";
 import { useDebounced } from "../../lib/useAsync";
+import { useContextMenu } from "../../store/contextMenu";
+import { useLibrary } from "../../store/library";
 import { usePlayer } from "../../store/player";
 import styles from "../../styles/command-palette.module.css";
+import ui from "../../styles/ui.module.css";
 import { Artwork } from "./Artwork";
 
 interface PaletteItem {
@@ -44,13 +52,163 @@ interface PaletteItem {
   coverArt?: string;
   keywords?: string;
   run: () => void;
+  /** Right-click handler (opens a context menu at the pointer). */
+  menu?: (x: number, y: number) => void;
+}
+
+/** Context menu for non-song search results (songs use the global song menu). */
+type EntityMenuState =
+  | { kind: "album"; album: Album; x: number; y: number }
+  | { kind: "artist"; artist: Artist; x: number; y: number }
+  | { kind: "playlist"; playlist: Playlist; x: number; y: number };
+
+function EntityMenu({
+  menu,
+  menuRef,
+  onClose,
+  onNavigate,
+}: {
+  menu: EntityMenuState;
+  menuRef: React.RefObject<HTMLDivElement | null>;
+  onClose: () => void;
+  onNavigate: (path: string, state?: unknown) => void;
+}) {
+  const albumStarred = useLibrary((state) =>
+    menu.kind === "album"
+      ? state.isStarred("album", menu.album.id, menu.album.starred)
+      : false,
+  );
+  const toggleStar = useLibrary((state) => state.toggleStar);
+
+  const withSongs = (load: () => Promise<Song[]>, use: (songs: Song[]) => void) => {
+    onClose();
+    void load()
+      .then((songs) => {
+        if (songs.length) use(songs);
+      })
+      .catch((err: unknown) => usePlayer.getState().reportError(String(err)));
+  };
+
+  const left = Math.max(8, Math.min(menu.x, window.innerWidth - 250));
+  const top = Math.max(8, Math.min(menu.y, window.innerHeight - 320));
+
+  const item = (
+    key: string,
+    icon: ReactNode,
+    label: string,
+    onClick: () => void,
+  ) => (
+    <button key={key} type="button" className={ui.menuItem} onClick={onClick}>
+      {icon}
+      {label}
+    </button>
+  );
+
+  let header = "";
+  let entries: ReactNode[] = [];
+
+  if (menu.kind === "album") {
+    const { album } = menu;
+    const load = () => api.getAlbum(album.id).then((detail) => detail.songs);
+    header = album.name || "Album";
+    entries = [
+      item("play", <Play size={15} />, "Play", () =>
+        withSongs(load, (songs) => usePlayer.getState().playSongs(songs, 0)),
+      ),
+      item("shuffle", <Shuffle size={15} />, "Shuffle", () =>
+        withSongs(load, (songs) => usePlayer.getState().playShuffled(songs)),
+      ),
+      item("queue", <Plus size={15} />, "Add to queue", () =>
+        withSongs(load, (songs) => {
+          const player = usePlayer.getState();
+          for (const song of songs) player.addToQueue(song);
+        }),
+      ),
+      item(
+        "star",
+        <Star size={15} fill={albumStarred ? "currentColor" : "none"} />,
+        albumStarred ? "Remove from favorites" : "Add to favorites",
+        () => {
+          toggleStar("album", album.id, albumStarred);
+          onClose();
+        },
+      ),
+      <div key="divider" className={ui.menuDivider} />,
+      item("album", <Disc3 size={15} />, "Go to album", () =>
+        onNavigate(`/albums/${encodeURIComponent(album.id)}`),
+      ),
+    ];
+    if (album.artistId) {
+      const artistId = album.artistId;
+      entries.push(
+        item("artist", <User size={15} />, "Go to artist", () =>
+          onNavigate(`/artists/${encodeURIComponent(artistId)}`),
+        ),
+      );
+    }
+  } else if (menu.kind === "artist") {
+    const { artist } = menu;
+    header = artist.name || "Artist";
+    const radioState: RadioNavState = {
+      artistName: artist.name,
+      artistImageUrl: artist.artistImageUrl ?? null,
+    };
+    entries = [
+      item("artist", <User size={15} />, "Go to artist", () =>
+        onNavigate(`/artists/${encodeURIComponent(artist.id)}`),
+      ),
+      item("radio", <Radio size={15} />, "Go to artist radio", () =>
+        onNavigate(radioPath("artist", artist.id), radioState),
+      ),
+    ];
+  } else {
+    const { playlist } = menu;
+    const load = () =>
+      api.getPlaylist(playlist.id).then((detail) => detail.songs);
+    header = playlist.name || "Playlist";
+    entries = [
+      item("play", <Play size={15} />, "Play", () =>
+        withSongs(load, (songs) => usePlayer.getState().playSongs(songs, 0)),
+      ),
+      item("shuffle", <Shuffle size={15} />, "Shuffle", () =>
+        withSongs(load, (songs) => usePlayer.getState().playShuffled(songs)),
+      ),
+      item("queue", <Plus size={15} />, "Add to queue", () =>
+        withSongs(load, (songs) => {
+          const player = usePlayer.getState();
+          for (const song of songs) player.addToQueue(song);
+        }),
+      ),
+      <div key="divider" className={ui.menuDivider} />,
+      item("open", <ListMusic size={15} />, "Go to playlist", () =>
+        onNavigate(`/playlists/${encodeURIComponent(playlist.id)}`),
+      ),
+    ];
+  }
+
+  return (
+    <div
+      ref={menuRef}
+      className={ui.menu}
+      style={{ left, top }}
+      role="menu"
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      <div className={ui.menuHeader}>{header}</div>
+      {entries}
+    </div>
+  );
 }
 
 export function CommandPalette() {
   const navigate = useNavigate();
+  const location = useLocation();
   const configured = useConfigured();
+  const songMenuOpen = useContextMenu((state) => Boolean(state.song));
 
   const [open, setOpen] = useState(false);
+  const [entityMenu, setEntityMenu] = useState<EntityMenuState | null>(null);
+  const entityMenuRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [searching, setSearching] = useState(false);
@@ -72,7 +230,31 @@ export function CommandPalette() {
     setSongs([]);
     setAlbums([]);
     setArtists([]);
+    setEntityMenu(null);
   }, []);
+
+  // Any navigation (e.g. "Go to album" from a result's context menu) dismisses
+  // the palette so the destination page is visible.
+  useEffect(() => {
+    close();
+  }, [location.pathname, close]);
+
+  // Close the result context menu on any click outside of it.
+  useEffect(() => {
+    if (!entityMenu) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!entityMenuRef.current?.contains(event.target as Node)) {
+        setEntityMenu(null);
+      }
+    };
+    const onBlur = () => setEntityMenu(null);
+    window.addEventListener("mousedown", onPointerDown, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown, true);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [entityMenu]);
 
   // Global Ctrl+K / Cmd+K shortcut.
   useEffect(() => {
@@ -360,6 +542,7 @@ export function CommandPalette() {
             usePlayer.getState().playSongs([song], 0);
             close();
           },
+          menu: (x, y) => useContextMenu.getState().open(song, x, y),
         });
       }
       for (const album of albums) {
@@ -374,6 +557,7 @@ export function CommandPalette() {
             navigate(`/albums/${encodeURIComponent(album.id)}`);
             close();
           },
+          menu: (x, y) => setEntityMenu({ kind: "album", album, x, y }),
         });
       }
       for (const artist of artists) {
@@ -390,6 +574,7 @@ export function CommandPalette() {
             navigate(`/artists/${encodeURIComponent(artist.id)}`);
             close();
           },
+          menu: (x, y) => setEntityMenu({ kind: "artist", artist, x, y }),
         });
       }
     }
@@ -411,6 +596,8 @@ export function CommandPalette() {
           navigate(`/playlists/${encodeURIComponent(pl.id)}`);
           close();
         },
+        menu: (x, y) =>
+          setEntityMenu({ kind: "playlist", playlist: pl, x, y }),
       });
     }
 
@@ -443,7 +630,16 @@ export function CommandPalette() {
   const handleKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === "Escape") {
       event.preventDefault();
-      close();
+      // Dismiss an open result menu first, then the palette itself.
+      if (entityMenu) {
+        setEntityMenu(null);
+      } else if (songMenuOpen) {
+        useContextMenu.getState().close();
+      } else {
+        close();
+      }
+    } else if (entityMenu || songMenuOpen) {
+      return;
     } else if (event.key === "ArrowDown") {
       event.preventDefault();
       if (items.length) setActiveIndex((i) => (i + 1) % items.length);
@@ -465,6 +661,8 @@ export function CommandPalette() {
       className={styles.overlay}
       role="presentation"
       onMouseDown={(event) => {
+        // A click outside while a result menu is open only dismisses the menu.
+        if (entityMenu || songMenuOpen) return;
         if (event.target === event.currentTarget) close();
       }}
     >
@@ -508,6 +706,12 @@ export function CommandPalette() {
                     className={`${styles.item} ${idx === activeIndex ? styles.itemActive : ""}`}
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={item.run}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      if (!item.menu) return;
+                      setActiveIndex(idx);
+                      item.menu(event.clientX, event.clientY);
+                    }}
                   >
                     {item.coverArt ? (
                       <Artwork
@@ -539,11 +743,25 @@ export function CommandPalette() {
           <div className={styles.footerHints}>
             <span>↑↓ Navigate</span>
             <span>↵ Select</span>
+            <span>Right-click for more</span>
             <span>Esc Close</span>
           </div>
           <span>Ctrl+K</span>
         </div>
       </div>
+
+      {entityMenu ? (
+        <EntityMenu
+          menu={entityMenu}
+          menuRef={entityMenuRef}
+          onClose={() => setEntityMenu(null)}
+          onNavigate={(path, state) => {
+            setEntityMenu(null);
+            navigate(path, state ? { state } : undefined);
+            close();
+          }}
+        />
+      ) : null}
     </div>
   );
 }

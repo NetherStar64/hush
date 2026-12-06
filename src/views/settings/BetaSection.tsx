@@ -56,8 +56,8 @@ export function BetaSection() {
             <div>
               <div className={styles.rowLabel}>Auto-sync plain lyrics</div>
               <div className={styles.rowHint}>
-                Automatically align unsynced lyrics during playback and cache
-                results on disk.
+                Automatically align unsynced lyrics when the lyrics view is
+                visible and in focus, caching results on disk.
               </div>
             </div>
             <Switch

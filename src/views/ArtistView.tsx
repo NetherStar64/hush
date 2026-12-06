@@ -1,6 +1,5 @@
 import { Radio } from "lucide-react";
-import { useState } from "react";
-import { useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 
 import { AlbumCard } from "../components/library/AlbumCard";
 import { ArtistAvatar } from "../components/ui/ArtistAvatar";
@@ -10,38 +9,22 @@ import { NotConfigured } from "../components/ui/NotConfigured";
 import { CardSkeletonGrid } from "../components/ui/States";
 import { useConfigured } from "../lib/hooks";
 import { api } from "../lib/ipc";
+import { radioPath, type RadioNavState } from "../lib/radio";
 import type { ArtistDetail } from "../lib/types";
 import { useCachedAsync } from "../lib/useAsync";
-import { usePlayer } from "../store/player";
-import { useToast } from "../store/toast";
 import styles from "../styles/library.module.css";
 import ui from "../styles/ui.module.css";
 
 function ArtistBody({ detail }: { detail: ArtistDetail }) {
   const { artist, albums } = detail;
-  const startRadioQueue = usePlayer((state) => state.startRadio);
-  const [startingRadio, setStartingRadio] = useState(false);
+  const navigate = useNavigate();
 
-  const startArtistRadio = async () => {
-    if (startingRadio) return;
-    setStartingRadio(true);
-    try {
-      const mix = await api.getSimilarSongs(artist.id, 30);
-      if (!mix.length) {
-        useToast.getState().show("No similar songs found.");
-        return;
-      }
-      const started = await startRadioQueue(mix[0], mix.slice(1));
-      if (started) {
-        useToast.getState().show(`Started ${artist.name} radio`);
-      } else {
-        useToast.getState().show("No similar tracks found for this artist.");
-      }
-    } catch (err) {
-      usePlayer.getState().reportError(String(err));
-    } finally {
-      setStartingRadio(false);
-    }
+  const openArtistRadio = () => {
+    const state: RadioNavState = {
+      artistName: artist.name,
+      artistImageUrl: artist.artistImageUrl ?? null,
+    };
+    navigate(radioPath("artist", artist.id), { state });
   };
 
   return (
@@ -65,11 +48,10 @@ function ArtistBody({ detail }: { detail: ArtistDetail }) {
             <button
               type="button"
               className={`${ui.button} ${ui.primary}`}
-              onClick={() => void startArtistRadio()}
-              disabled={startingRadio}
+              onClick={openArtistRadio}
             >
               <Radio size={15} />
-              {startingRadio ? "Starting radio…" : "Start radio"}
+              Go to artist radio
             </button>
           </div>
         </div>

@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api } from "../../lib/ipc";
+import { radioPath, type RadioNavState } from "../../lib/radio";
 import { songToTrack } from "../../lib/track";
 import type { Playlist, Song } from "../../lib/types";
 import { usePresence } from "../../lib/usePresence";
@@ -42,7 +43,6 @@ export function SongContextMenu() {
   const playSongs = usePlayer((state) => state.playSongs);
   const playNext = usePlayer((state) => state.playNext);
   const addToQueue = usePlayer((state) => state.addToQueue);
-  const startRadio = usePlayer((state) => state.startRadio);
   const session = useSession((state) => state.snapshot);
   const sessionQueueAdd = useSession((state) => state.queueAdd);
   const isJamGuest =
@@ -270,21 +270,13 @@ export function SongContextMenu() {
               type="button"
               className={ui.menuItem}
               onClick={() => {
-                const seed = song;
+                const state: RadioNavState = { seed: song };
+                navigate(radioPath("track", song.id), { state });
                 close();
-                void startRadio(seed).then((started) => {
-                  if (started) {
-                    useToast
-                      .getState()
-                      .show(`Started radio from ${seed.title || "track"}`);
-                  } else {
-                    useToast.getState().show("No similar tracks were found.");
-                  }
-                });
               }}
             >
               <Radio size={15} />
-              Start radio
+              Go to song radio
             </button>
             <button
               type="button"

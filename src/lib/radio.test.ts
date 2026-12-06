@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { selectRadioTracks, shouldExtendRadio } from "./radio";
+import { buildRadioMix, selectRadioTracks, shouldExtendRadio } from "./radio";
 import type { Song } from "./types";
 
 const song = (id: string): Song => ({ id, title: id });
@@ -13,6 +13,17 @@ describe("radio queue planning", () => {
         new Set(["seen"]),
       ).map((track) => track.id),
     ).toEqual(["next", "later"]);
+  });
+
+  it("builds a radio mix that starts with the seed and never repeats it", () => {
+    expect(
+      buildRadioMix(song("seed"), [
+        song("seed"),
+        song("a"),
+        song("a"),
+        song("b"),
+      ]).map((track) => track.id),
+    ).toEqual(["seed", "a", "b"]);
   });
 
   it("requests more recommendations near the end of the queue", () => {
