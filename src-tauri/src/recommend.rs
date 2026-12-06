@@ -1213,26 +1213,37 @@ fn fit_spherical_kmeans(samples: &[(&[f32], f64)]) -> Vec<SonicCluster> {
         .collect()
 }
 
-/// Fit an L2-regularized logistic regression probe (`P(like | embedding)`)
-/// in pure Rust via batch gradient descent.
+/// Fit a class-balanced L2-regularized logistic regression probe
+/// (`P(like | embedding)`) in pure Rust via batch gradient descent.
 fn fit_logistic_probe(train: &[(&[f32], f64, f64)]) -> Option<LinearPreferenceProbe> {
     let dim = train.first()?.0.len();
     if dim == 0 {
         return None;
     }
 
-    let total_w: f64 = train.iter().map(|&(_, _, w)| w).sum();
-    if total_w <= 0.0 {
+    // Class-balance positive and negative total weights (0.5 each) so a large
+    // positive/negative imbalance doesn't push `bias` to predict ~90% for everything.
+    let pos_w: f64 = train
+        .iter()
+        .filter(|&&(_, y, _)| y > 0.0)
+        .map(|&(_, _, w)| w)
+        .sum();
+    let neg_w: f64 = train
+        .iter()
+        .filter(|&&(_, y, _)| y < 0.0)
+        .map(|&(_, _, w)| w)
+        .sum();
+    if pos_w <= 0.0 || neg_w <= 0.0 {
         return None;
     }
 
     let mut weights = vec![0.0_f32; dim];
     let mut bias = 0.0_f32;
-    let lambda = 0.15_f64;
-    let lr = 0.65_f64;
+    let lambda = 0.03_f64;
+    let lr = 1.2_f64;
 
     let mut grad_w = vec![0.0_f64; dim];
-    for _epoch in 0..35 {
+    for _epoch in 0..45 {
         grad_w.fill(0.0);
         let mut grad_b = 0.0_f64;
 
@@ -1247,7 +1258,12 @@ fn fit_logistic_probe(train: &[(&[f32], f64, f64)]) -> Option<LinearPreferencePr
             // Derivative of log(1 + exp(-y * z)) w.r.t. z is -y * sigmoid(-y * z).
             let margin = (-y * z).clamp(-12.0, 12.0);
             let err = -y / (1.0 + (-margin).exp());
-            let coeff = (sample_w / total_w) * err;
+            let class_norm = if y > 0.0 {
+                0.5 * (sample_w / pos_w)
+            } else {
+                0.5 * (sample_w / neg_w)
+            };
+            let coeff = class_norm * err;
             grad_b += coeff;
             for (g, &v) in grad_w.iter_mut().zip(x.iter()) {
                 *g += coeff * v as f64;

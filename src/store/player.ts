@@ -321,12 +321,6 @@ interface PlayerStore {
 
   playSongs: (songs: Song[], startIndex?: number) => void;
   startRadio: (seed: Song, initialCandidates?: Song[]) => Promise<boolean>;
-  startForYouRadio: (
-    mode: ForYouMode,
-    initialSongs?: Song[],
-    options?: { startIndex?: number; shuffle?: boolean },
-  ) => Promise<boolean>;
-  noteRadioLike: (songId: string) => void;
   stopRadio: () => void;
   playShuffled: (songs: Song[], startIndex?: number) => void;
   playIndex: (index: number) => void;
@@ -335,6 +329,12 @@ interface PlayerStore {
   removeFromQueue: (index: number) => void;
   moveInQueue: (from: number, to: number) => void;
   clearQueue: () => void;
+  startForYouRadio: (
+    mode: ForYouMode,
+    initialSongs?: Song[],
+    options?: { startIndex?: number; shuffle?: boolean },
+  ) => Promise<boolean>;
+  noteRadioLike: (songId: string) => void;
 
   setNowPlayingOpen: (open: boolean) => void;
   setQueueOpen: (open: boolean) => void;
@@ -1110,70 +1110,6 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       }
     },
 
-    startForYouRadio: async (mode, initialSongs, options = {}) => {
-      stopRadio();
-      const token = radioRequestToken;
-      radioFetchToken = token;
-      set({ radioActive: true, radioLoading: true, forYouMode: mode });
-      try {
-        let mix: Song[];
-        if (initialSongs && initialSongs.length > 0) {
-          mix = selectRadioTracks(initialSongs, new Set(), FOR_YOU_BATCH_SIZE);
-        } else {
-          const res = await api.getForYouRadio(
-            {
-              mode,
-              limit: FOR_YOU_BATCH_SIZE,
-              localHour: new Date().getHours(),
-              seedOffset: Date.now(),
-            },
-            false,
-            useEmbeddings.getState().mlEmbeddingsEnabled,
-          );
-          if (token !== radioRequestToken) return false;
-          mix = selectRadioTracks(
-            res.tracks.map((item) => item.song),
-            new Set(),
-            FOR_YOU_BATCH_SIZE,
-          );
-        }
-        if (!mix.length) {
-          set({ radioActive: false, radioLoading: false, forYouMode: null });
-          return false;
-        }
-        const startIdx =
-          options.startIndex != null
-            ? Math.max(0, Math.min(options.startIndex, mix.length - 1))
-            : 0;
-        if (options.shuffle) {
-          get().playShuffled(mix, options.startIndex);
-        } else {
-          get().playSongs(mix, startIdx);
-        }
-        radioSeenIds = new Set(mix.map((song) => song.id));
-        radioSkippedIds = new Set();
-        radioLikedIds = new Set();
-        radioRecentIds = [];
-        radioForYouActive = true;
-        set({ radioActive: true, radioLoading: false, forYouMode: mode });
-        return true;
-      } catch {
-        if (token === radioRequestToken) {
-          radioForYouActive = false;
-          set({ radioActive: false, radioLoading: false, forYouMode: null });
-        }
-        return false;
-      } finally {
-        if (radioFetchToken === token) radioFetchToken = null;
-      }
-    },
-
-    noteRadioLike: (songId) => {
-      if (radioForYouActive && songId) {
-        radioLikedIds.add(songId);
-      }
-    },
-
     stopRadio: () => stopRadio(),
 
     playShuffled: (songs, startIndex) => {
@@ -1338,6 +1274,70 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         restoredPosition: null,
       });
       void api.playerStop();
+    },
+
+    startForYouRadio: async (mode, initialSongs, options = {}) => {
+      stopRadio();
+      const token = radioRequestToken;
+      radioFetchToken = token;
+      set({ radioActive: true, radioLoading: true, forYouMode: mode });
+      try {
+        let mix: Song[];
+        if (initialSongs && initialSongs.length > 0) {
+          mix = selectRadioTracks(initialSongs, new Set(), FOR_YOU_BATCH_SIZE);
+        } else {
+          const res = await api.getForYouRadio(
+            {
+              mode,
+              limit: FOR_YOU_BATCH_SIZE,
+              localHour: new Date().getHours(),
+              seedOffset: Date.now(),
+            },
+            false,
+            useEmbeddings.getState().mlEmbeddingsEnabled,
+          );
+          if (token !== radioRequestToken) return false;
+          mix = selectRadioTracks(
+            res.tracks.map((item) => item.song),
+            new Set(),
+            FOR_YOU_BATCH_SIZE,
+          );
+        }
+        if (!mix.length) {
+          set({ radioActive: false, radioLoading: false, forYouMode: null });
+          return false;
+        }
+        const startIdx =
+          options.startIndex != null
+            ? Math.max(0, Math.min(options.startIndex, mix.length - 1))
+            : 0;
+        if (options.shuffle) {
+          get().playShuffled(mix, options.startIndex);
+        } else {
+          get().playSongs(mix, startIdx);
+        }
+        radioSeenIds = new Set(mix.map((song) => song.id));
+        radioSkippedIds = new Set();
+        radioLikedIds = new Set();
+        radioRecentIds = [];
+        radioForYouActive = true;
+        set({ radioActive: true, radioLoading: false, forYouMode: mode });
+        return true;
+      } catch {
+        if (token === radioRequestToken) {
+          radioForYouActive = false;
+          set({ radioActive: false, radioLoading: false, forYouMode: null });
+        }
+        return false;
+      } finally {
+        if (radioFetchToken === token) radioFetchToken = null;
+      }
+    },
+
+    noteRadioLike: (songId) => {
+      if (radioForYouActive && songId) {
+        radioLikedIds.add(songId);
+      }
     },
 
     setNowPlayingOpen: (open) =>
