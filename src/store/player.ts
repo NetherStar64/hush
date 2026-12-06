@@ -68,7 +68,7 @@ function scheduleBackgroundEmbed(songId: string | null): void {
     if (!latest.mlEmbeddingsEnabled || !latest.autoEmbedPlaying) return;
     embedAttemptedIds.add(songId);
     void api.embedTrack(songId).catch(() => {});
-  }, 15_000);
+  }, 1_500);
 }
 
 // Very short skips would only add noise to the listening-time totals.

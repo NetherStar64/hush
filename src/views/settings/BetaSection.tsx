@@ -323,8 +323,9 @@ export function BetaSection() {
                 Auto-embed currently playing track
               </div>
               <div className={styles.rowHint}>
-                Quietly analyze each track once in the background after 15
-                seconds of playback (~150 ms CPU, cached on disk).
+                Quietly analyze each played track once in the background (~150
+                ms CPU, cached on disk) so the preference probe can learn from
+                both listens and early skips.
               </div>
             </div>
             <Switch
