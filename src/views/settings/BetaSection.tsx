@@ -20,7 +20,9 @@ const SYNC_MODES: { id: AlignSyncMode; label: string }[] = [
   { id: "syllables", label: "Syllables" },
 ];
 
-const EMBED_SCOPES: { id: EmbedBatchScope; label: string }[] = [
+const COLD_START_LIMIT = 60;
+
+const MANUAL_EMBED_SCOPES: { id: EmbedBatchScope; label: string }[] = [
   { id: "played", label: "Played (≥ 1)" },
   { id: "smartSample", label: "Smart sample" },
   { id: "offline", label: "Offline" },
@@ -58,9 +60,8 @@ export function BetaSection() {
   const cancelBatch = useEmbeddings((s) => s.cancelBatch);
   const subscribeEmbEvents = useEmbeddings((s) => s.subscribeEvents);
   const [startingBatch, setStartingBatch] = useState(false);
-  const [embedScope, setEmbedScope] = useState<EmbedBatchScope>("played");
+  const [embedScope, setEmbedScope] = useState<EmbedBatchScope>("smartSample");
   const [embedLimit, setEmbedLimit] = useState(50);
-  const [embedOfflineOnly, setEmbedOfflineOnly] = useState(false);
 
   useEffect(() => {
     if (!mlEmbeddingsEnabled) return;
@@ -89,18 +90,17 @@ export function BetaSection() {
     }
   };
 
-  const handleBatchEmbed = async () => {
+  const runBatch = async (scope: EmbedBatchScope, limit: number) => {
     if (startingBatch) return;
     setStartingBatch(true);
     try {
       if (!embStatus?.modelReady) {
         await downloadEmbModel();
       }
-      const clampedLimit = Math.max(1, Math.min(5000, Math.round(embedLimit) || 50));
       const queued = await embedBatchTracks(
-        embedScope,
-        clampedLimit,
-        embedScope === "offline" ? true : embedOfflineOnly,
+        scope,
+        limit,
+        scope === "offline",
       );
       if (queued === 0) {
         useToast
@@ -120,6 +120,13 @@ export function BetaSection() {
     } finally {
       setStartingBatch(false);
     }
+  };
+
+  const handleColdStart = () => runBatch("coldStart", COLD_START_LIMIT);
+
+  const handleManualBatch = () => {
+    const clamped = Math.max(1, Math.min(5000, Math.round(embedLimit) || 50));
+    return runBatch(embedScope, clamped);
   };
 
   const batchActive =
@@ -281,6 +288,61 @@ export function BetaSection() {
         <>
           <div className={styles.rowBetween}>
             <div>
+              <div className={styles.rowLabel}>Cold start (up to {COLD_START_LIMIT} tracks)</div>
+              <div className={styles.rowHint}>
+                {batchActive && embBatchProgress
+                  ? `Embedding ${embBatchProgress.done}/${embBatchProgress.total}${
+                      embBatchProgress.currentTitle
+                        ? ` · ${embBatchProgress.currentTitle}`
+                        : ""
+                    } (${embBatchProgress.embedded} new, ${embBatchProgress.failed} failed)`
+                  : `Embed your top liked & played tracks plus a diverse smart sample (capped at ${COLD_START_LIMIT} tracks). ${(embStatus?.embeddedCount ?? 0).toLocaleString()} embedded so far.`}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              {batchActive ? (
+                <button
+                  type="button"
+                  className={`${ui.button} ${ui.ghost}`}
+                  onClick={() => void cancelBatch()}
+                >
+                  <Square size={13} />
+                  Cancel
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={`${ui.button} ${ui.primary}`}
+                  disabled={startingBatch || embDownloading}
+                  onClick={() => void handleColdStart()}
+                >
+                  <Play size={13} fill="currentColor" strokeWidth={0} />
+                  {startingBatch ? "Starting…" : "Run cold start"}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className={styles.rowBetween}>
+            <div>
+              <div className={styles.rowLabel}>
+                Auto-embed currently playing track
+              </div>
+              <div className={styles.rowHint}>
+                Quietly analyze each played track once in the background (~150
+                ms CPU, cached on disk) so the preference probe can learn from
+                both listens and early skips.
+              </div>
+            </div>
+            <Switch
+              checked={autoEmbedPlaying}
+              onChange={setAutoEmbedPlaying}
+              label="Auto-embed currently playing track"
+            />
+          </div>
+
+          <div className={styles.rowBetween}>
+            <div>
               <div className={styles.rowLabel}>Discogs-EffNet model</div>
               <div className={styles.rowHint}>
                 {embDownloading
@@ -319,35 +381,15 @@ export function BetaSection() {
 
           <div className={styles.rowBetween}>
             <div>
-              <div className={styles.rowLabel}>
-                Auto-embed currently playing track
-              </div>
+              <div className={styles.rowLabel}>Manual additional embedding</div>
               <div className={styles.rowHint}>
-                Quietly analyze each played track once in the background (~150
-                ms CPU, cached on disk) so the preference probe can learn from
-                both listens and early skips.
+                Optionally embed more tracks beyond cold start: all played (≥ 1
+                listen), N smart-sampled unplayed tracks, or offline downloads.
               </div>
             </div>
-            <Switch
-              checked={autoEmbedPlaying}
-              onChange={setAutoEmbedPlaying}
-              label="Auto-embed currently playing track"
-            />
-          </div>
-
-          <div className={styles.rowBetween}>
-            <div>
-              <div className={styles.rowLabel}>Pre-embed batch scope</div>
-              <div className={styles.rowHint}>
-                Played embeds tracks with ≥ 1 listen or starred; Smart sample
-                picks top unplayed For You/Discovery candidates plus 1 track per
-                unrepresented album spread by loudness; Offline scans local
-                downloads only.
-              </div>
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <div className={ui.segmented}>
-                {EMBED_SCOPES.map((s) => (
+                {MANUAL_EMBED_SCOPES.map((s) => (
                   <button
                     key={s.id}
                     type="button"
@@ -386,62 +428,15 @@ export function BetaSection() {
                   }}
                 />
               ) : null}
-            </div>
-          </div>
-
-          {embedScope !== "offline" ? (
-            <div className={styles.rowBetween}>
-              <div>
-                <div className={styles.rowLabel}>
-                  Offline downloads only (filter)
-                </div>
-                <div className={styles.rowHint}>
-                  Restrict batch pre-embedding to locally downloaded tracks so
-                  it uses zero server bandwidth.
-                </div>
-              </div>
-              <Switch
-                checked={embedOfflineOnly}
-                onChange={setEmbedOfflineOnly}
-                label="Offline downloads only"
-              />
-            </div>
-          ) : null}
-
-          <div className={styles.rowBetween}>
-            <div>
-              <div className={styles.rowLabel}>Batch embed (Cold start / Debug)</div>
-              <div className={styles.rowHint}>
-                {batchActive && embBatchProgress
-                  ? `Embedding ${embBatchProgress.done}/${embBatchProgress.total}${
-                      embBatchProgress.currentTitle
-                        ? ` · ${embBatchProgress.currentTitle}`
-                        : ""
-                    } (${embBatchProgress.embedded} new, ${embBatchProgress.failed} failed)`
-                  : `${(embStatus?.embeddedCount ?? 0).toLocaleString()} tracks embedded on disk.`}
-              </div>
-            </div>
-            <div style={{ display: "flex", gap: 8 }}>
-              {batchActive ? (
-                <button
-                  type="button"
-                  className={`${ui.button} ${ui.ghost}`}
-                  onClick={() => void cancelBatch()}
-                >
-                  <Square size={13} />
-                  Cancel
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className={`${ui.button} ${ui.primary}`}
-                  disabled={startingBatch || embDownloading}
-                  onClick={() => void handleBatchEmbed()}
-                >
-                  <Play size={13} fill="currentColor" strokeWidth={0} />
-                  {startingBatch ? "Starting…" : "Run batch"}
-                </button>
-              )}
+              <button
+                type="button"
+                className={`${ui.button} ${ui.ghost}`}
+                disabled={batchActive || startingBatch || embDownloading}
+                onClick={() => void handleManualBatch()}
+              >
+                <Play size={13} fill="currentColor" strokeWidth={0} />
+                Run
+              </button>
               {(embStatus?.embeddedCount ?? 0) > 0 && !batchActive ? (
                 <button
                   type="button"

@@ -169,7 +169,7 @@ export interface CatalogStatus {
   stale: boolean;
 }
 
-export type EmbedBatchScope = "played" | "smartSample" | "offline";
+export type EmbedBatchScope = "coldStart" | "played" | "smartSample" | "offline";
 
 export interface EmbeddingStatus {
   modelReady: boolean;

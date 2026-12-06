@@ -1695,7 +1695,71 @@ pub async fn embed_batch_tracks(
         .await?;
     let events = state.rewind.snapshot()?;
 
-    let items: Vec<BatchEmbedItem> = if scope == "smartSample" {
+    let items: Vec<BatchEmbedItem> = if scope == "coldStart" {
+        // Capped cold-start pass for beta users: prioritize starred & top played
+        // tracks first (~60% of budget), then fill the rest with a smart unplayed sample.
+        let budget = limit.unwrap_or(60).clamp(1, 200);
+        let mut already: std::collections::HashSet<String> =
+            state.embeddings.snapshot().into_keys().collect();
+        let mut local_plays: std::collections::HashMap<String, u32> =
+            std::collections::HashMap::new();
+        for ev in &events {
+            if ev.played_ms >= crate::rewind::MIN_PLAY_MS && !ev.song_id.is_empty() {
+                *local_plays.entry(ev.song_id.clone()).or_insert(0) += 1;
+            }
+        }
+        let mut played_candidates: Vec<(&Song, u32)> = cache
+            .songs
+            .iter()
+            .filter_map(|song| {
+                if already.contains(&song.id) {
+                    return None;
+                }
+                let lp = local_plays.get(&song.id).copied().unwrap_or(0);
+                let sp = song.play_count.unwrap_or(0);
+                let starred = song.starred.is_some() || cache.starred_song_ids.contains(&song.id);
+                let weight = lp * 3 + sp + if starred { 10 } else { 0 };
+                if weight > 0 {
+                    Some((song, weight))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        played_candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
+
+        let played_cap = ((budget * 3) / 5).max(1);
+        let mut out: Vec<BatchEmbedItem> = Vec::with_capacity(budget);
+        for (song, _) in played_candidates.into_iter().take(played_cap) {
+            already.insert(song.id.clone());
+            let uri = resolve_audio_uri(&state, server.as_ref(), &song.id);
+            out.push(BatchEmbedItem {
+                song_id: song.id.clone(),
+                title: song.title.clone(),
+                audio_uri: uri,
+            });
+        }
+
+        let remaining = budget.saturating_sub(out.len());
+        if remaining > 0 {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let sample = crate::recommend::select_smart_unplayed_sample(
+                &cache, &events, &already, None, remaining, now,
+            );
+            for song in sample {
+                let uri = resolve_audio_uri(&state, server.as_ref(), &song.id);
+                out.push(BatchEmbedItem {
+                    song_id: song.id,
+                    title: song.title,
+                    audio_uri: uri,
+                });
+            }
+        }
+        out
+    } else if scope == "smartSample" {
         let already: std::collections::HashSet<String> =
             state.embeddings.snapshot().into_keys().collect();
         let allowed = if only_offline {
