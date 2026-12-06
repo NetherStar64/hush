@@ -141,9 +141,11 @@ export function BetaSection() {
 
   return (
     <div className={styles.stack}>
-      <div className={styles.rowBetween}>
-        <div>
-          <div className={styles.rowLabel}>ML lyrics auto-sync (Beta)</div>
+      <section className={styles.betaGroup}>
+        <div className={styles.betaGroupTitle}>Lyrics auto-sync</div>
+        <div className={styles.rowBetween}>
+          <div>
+            <div className={styles.rowLabel}>ML lyrics auto-sync (Beta)</div>
           <div className={styles.rowHint}>
             Enable local Whisper ONNX forced alignment for plain lyrics in the
             lyrics menu and editor. Downloads a 78–250 MB model on first use.
@@ -265,12 +267,15 @@ export function BetaSection() {
           </div>
         </>
       ) : null}
+      </section>
 
-      <div className={styles.rowBetween} style={{ marginTop: 14 }}>
-        <div>
-          <div className={styles.rowLabel}>
-            ML audio embeddings · Discogs-EffNet (Beta)
-          </div>
+      <section className={styles.betaGroup}>
+        <div className={styles.betaGroupTitle}>For You audio embeddings</div>
+        <div className={styles.rowBetween}>
+          <div>
+            <div className={styles.rowLabel}>
+              ML audio embeddings · Discogs-EffNet (Beta)
+            </div>
           <div className={styles.rowHint}>
             Compute local sonic embeddings (17.2 MB ONNX model) to blend real
             audio similarity into For You radio. Unembedded tracks stay neutral
@@ -450,6 +455,7 @@ export function BetaSection() {
           </div>
         </>
       ) : null}
+      </section>
     </div>
   );
 }
