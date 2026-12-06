@@ -16,8 +16,11 @@ import type {
   ArtistImageCacheInfo,
   ArtistImageInfo,
   AudioDevice,
+  CatalogStatus,
   EditorWaveform,
   EqConfig,
+  ForYouResponse,
+  ForYouSessionContext,
   GainEvent,
   Genre,
   ImportedLyrics,
@@ -216,6 +219,12 @@ export const api = {
   getRewind: (year?: number | null) =>
     invoke<RewindStats>("get_rewind", { year: year ?? null }),
   clearListeningHistory: () => invoke<void>("clear_listening_history"),
+  getForYouRadio: (
+    context: ForYouSessionContext,
+    forceSync = false,
+  ) => invoke<ForYouResponse>("get_for_you_radio", { context, forceSync }),
+  syncCatalogCache: () => invoke<CatalogStatus>("sync_catalog_cache"),
+  catalogCacheStatus: () => invoke<CatalogStatus>("catalog_cache_status"),
   setStar: (kind: StarKind, id: string, starred: boolean) =>
     invoke<void>("set_star", { kind, id, starred }),
 

@@ -38,6 +38,11 @@ import ui from "./styles/ui.module.css";
 const Home = lazy(() =>
   import("./views/Home").then((module) => ({ default: module.Home })),
 );
+const ForYouView = lazy(() =>
+  import("./views/ForYouView").then((module) => ({
+    default: module.ForYouView,
+  })),
+);
 const SongsView = lazy(() =>
   import("./views/SongsView").then((module) => ({ default: module.SongsView })),
 );
@@ -500,6 +505,7 @@ function AppShell() {
             <Suspense fallback={<Loading label="Loading view…" />}>
               <Routes location={displayLocation}>
                 <Route path="/" element={<Home />} />
+                <Route path="/for-you" element={<ForYouView />} />
                 <Route path="/songs" element={<SongsView />} />
                 <Route path="/together" element={<TogetherView />} />
                 <Route path="/rewind" element={<RewindView />} />

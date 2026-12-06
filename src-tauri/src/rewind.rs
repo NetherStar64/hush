@@ -29,6 +29,10 @@ const MAX_EVENTS: usize = 100_000;
 
 const HISTORY_FILE: &str = "listening-history.jsonl";
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PlayEvent {
@@ -42,6 +46,12 @@ pub struct PlayEvent {
     pub genre: String,
     /// Actual playing time, excluding paused time.
     pub played_ms: u64,
+    /// Optional track duration in milliseconds, used to estimate completion/skip ratio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// True when the user was listening as a guest in someone else's Listen Together session.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub listen_together_guest: bool,
     /// Unix timestamp in milliseconds when the listen ended.
     pub at: u64,
     /// Local calendar parts captured by the frontend at listen time.
@@ -829,6 +839,8 @@ mod tests {
             cover_art: format!("{album}-cover"),
             genre: genre.to_string(),
             played_ms,
+            duration_ms: None,
+            listen_together_guest: false,
             at: days_from_civil(year, month, day) as u64 * 86_400_000 + hour as u64 * 3_600_000,
             year,
             month,

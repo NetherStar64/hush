@@ -126,12 +126,47 @@ export interface ListeningEvent {
   coverArt: string;
   genre: string;
   playedMs: number;
+  durationMs?: number;
+  listenTogetherGuest?: boolean;
   at: number;
   year: number;
   month: number;
   day: number;
   hour: number;
   weekday: number;
+}
+
+export type ForYouMode = "forYou" | "familiar" | "discovery" | "rediscover";
+
+export interface ForYouSessionContext {
+  mode: ForYouMode;
+  limit?: number;
+  excludeSongIds?: string[];
+  recentSongIds?: string[];
+  skippedSongIds?: string[];
+  likedSongIds?: string[];
+  localHour?: number;
+  seedOffset?: number;
+}
+
+export interface RecommendedTrack {
+  song: Song;
+  reason: string;
+  score: number;
+}
+
+export interface ForYouResponse {
+  mode: ForYouMode;
+  tracks: RecommendedTrack[];
+  catalogSize: number;
+  syncedAt: number;
+  subtitle: string;
+}
+
+export interface CatalogStatus {
+  catalogSize: number;
+  syncedAt: number;
+  stale: boolean;
 }
 
 export interface RewindTrack {

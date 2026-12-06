@@ -12,6 +12,7 @@ pub mod mpris;
 pub mod offline;
 pub mod playback;
 pub mod player;
+pub mod recommend;
 pub mod rewind;
 pub mod secrets;
 pub mod server;
@@ -45,6 +46,7 @@ pub struct AppState {
     pub session_store: Arc<SessionStore>,
     pub offline: offline::OfflineStore,
     pub rewind: Arc<rewind::RewindStore>,
+    pub catalog: Arc<recommend::CatalogStore>,
     pub lyrics: Arc<lyrics::LyricsStore>,
     pub lrclib: lrclib::Lrclib,
     pub lyricsplus: lyricsplus::LyricsPlus,
@@ -179,6 +181,7 @@ pub fn run() {
             let lyrics = Arc::new(lyrics::LyricsStore::load(app_data_dir.clone()));
             let offline = offline::OfflineStore::new(app_data_dir.join("offline"));
             let rewind = Arc::new(rewind::RewindStore::load(app_data_dir.clone()));
+            let catalog = Arc::new(recommend::CatalogStore::load(app_data_dir.clone()));
             let lrclib = lrclib::Lrclib::new(http.clone());
             let lyricsplus = lyricsplus::LyricsPlus::new(http.clone());
             let align = align::AlignEngine::new(app_data_dir.clone(), http.clone());
@@ -230,6 +233,7 @@ pub fn run() {
                 session_store,
                 offline,
                 rewind,
+                catalog,
                 lyrics,
                 lrclib,
                 lyricsplus,
@@ -307,6 +311,9 @@ pub fn run() {
             commands::record_listen,
             commands::get_rewind,
             commands::clear_listening_history,
+            commands::get_for_you_radio,
+            commands::sync_catalog_cache,
+            commands::catalog_cache_status,
             commands::set_star,
             commands::player_load,
             commands::player_play,

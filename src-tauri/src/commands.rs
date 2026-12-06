@@ -6,6 +6,7 @@ use crate::discord::DiscordConfig;
 use crate::error::{HushError, Result};
 use crate::offline::{OfflineInfo, OfflineTrack};
 use crate::player::{Command, PlayerSnapshot, TrackInfo};
+use crate::recommend::{CatalogStatus, ForYouResponse, SessionContext};
 use crate::server::types::*;
 use crate::server::{self, AlbumSort, MusicServer};
 use crate::AppState;
@@ -83,13 +84,15 @@ pub async fn update_settings(
 ) -> Result<PublicSettings> {
     let config = state.config.clone();
     let session_store = state.session_store.clone();
+    let catalog = state.catalog.clone();
     let saved = tauri::async_runtime::spawn_blocking(move || -> Result<Settings> {
         let previous = config.get();
         let next = settings.into_settings(previous.clone());
         let saved = config.set(next)?;
-        // A different server or user makes the saved queue meaningless.
+        // A different server or user makes the saved queue and catalog cache meaningless.
         if previous.server_url != saved.server_url || previous.username != saved.username {
             let _ = session_store.clear();
+            let _ = catalog.clear();
         }
         Ok(saved)
     })
@@ -1516,4 +1519,67 @@ pub fn hide_mini_player(app: AppHandle) -> Result<()> {
 #[tauri::command]
 pub fn emit_ui_command(app: AppHandle, action: String, value: Option<String>) {
     crate::events::emit(&app, &action, value);
+}
+
+// ---------------------------------------------------------------------------
+// Personalized "For You" radio & local catalog cache
+// ---------------------------------------------------------------------------
+
+fn catalog_server_key(settings: &Settings) -> String {
+    format!(
+        "{}|{}",
+        settings.server_url.trim().trim_end_matches('/'),
+        settings.username.trim()
+    )
+}
+
+#[tauri::command]
+pub async fn get_for_you_radio(
+    state: State<'_, AppState>,
+    context: SessionContext,
+    force_sync: Option<bool>,
+) -> Result<ForYouResponse> {
+    let settings = state.config.get();
+    let server = build_server(&state)?;
+    let server_key = catalog_server_key(&settings);
+
+    let cache = state
+        .catalog
+        .ensure_synced(server.clone(), &server_key, force_sync.unwrap_or(false))
+        .await?;
+
+    let events = state.rewind.snapshot()?;
+    let seeds = crate::recommend::pick_server_similar_seeds(&cache, &events, &context);
+    let server_similar =
+        crate::recommend::fetch_server_similar_boost(server.as_ref(), &seeds).await;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::recommend::generate_recommendations(&cache, &events, &context, &server_similar, now)
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))
+}
+
+#[tauri::command]
+pub async fn sync_catalog_cache(state: State<'_, AppState>) -> Result<CatalogStatus> {
+    let settings = state.config.get();
+    let server = build_server(&state)?;
+    let server_key = catalog_server_key(&settings);
+    let _ = state
+        .catalog
+        .ensure_synced(server, &server_key, true)
+        .await?;
+    state.catalog.status(&server_key)
+}
+
+#[tauri::command]
+pub fn catalog_cache_status(state: State<'_, AppState>) -> Result<CatalogStatus> {
+    let settings = state.config.get();
+    let server_key = catalog_server_key(&settings);
+    state.catalog.status(&server_key)
 }

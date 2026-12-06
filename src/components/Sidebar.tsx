@@ -7,6 +7,7 @@ import {
   Home,
   ListMusic,
   Music,
+  Radio,
   Settings,
   Sparkles,
   Users,
@@ -26,6 +27,7 @@ interface NavEntry {
 
 const listenItems: NavEntry[] = [
   { to: "/", label: "Home", icon: Home, end: true },
+  { to: "/for-you", label: "For You", icon: Radio },
   { to: "/rewind", label: "Rewind", icon: Sparkles },
   { to: "/together", label: "Listen Together", icon: Handshake },
 ];
