@@ -1,7 +1,17 @@
-import { Check, ChevronDown, Music2, Pencil, Sparkles } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Music2,
+  Pencil,
+  RotateCcw,
+  Sparkles,
+  ThumbsDown,
+} from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import type { LyricsProvider } from "../../lib/types";
+import { api } from "../../lib/ipc";
+import { notifyLyricsChanged } from "../../lib/lyrics";
+import type { LyricsProvider, LyricsSource } from "../../lib/types";
 import {
   LYRICS_PROVIDERS,
   PROVIDER_HINTS,
@@ -10,7 +20,14 @@ import {
   SYNC_KIND_LABELS,
   useLyricsProvider,
 } from "../../store/lyrics";
+import { useToast } from "../../store/toast";
 import styles from "../../styles/lyrics.module.css";
+
+function isRemoteSource(
+  source: LyricsSource | undefined,
+): source is "server" | "lrclib" | "lyricsplus" {
+  return source === "server" || source === "lrclib" || source === "lyricsplus";
+}
 
 interface LyricsSourceMenuProps {
   trackId?: string | null;
@@ -50,6 +67,7 @@ export function LyricsSourceMenu({
   );
 
   const [open, setOpen] = useState(false);
+  const [rejectedSources, setRejectedSources] = useState<LyricsSource[]>([]);
   const [mlExpanded, setMlExpanded] = useState<boolean>(() => {
     try {
       return localStorage.getItem("hush.lyrics.mlMenuExpanded") === "1";
@@ -100,6 +118,22 @@ export function LyricsSourceMenu({
     };
   }, [open]);
 
+  useEffect(() => {
+    if (!open || !trackId) return;
+    let cancelled = false;
+    void api
+      .getRejectedLyrics(trackId)
+      .then((list) => {
+        if (!cancelled) setRejectedSources(list);
+      })
+      .catch(() => {
+        if (!cancelled) setRejectedSources([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, trackId]);
+
   const activeInfo =
     resolved && trackId && resolved.trackId === trackId ? resolved : null;
 
@@ -113,9 +147,54 @@ export function LyricsSourceMenu({
       ? `Auto · ${resolvedSourceLabel}`
       : PROVIDER_LABELS[provider];
 
-  const handleSelect = (next: LyricsProvider) => {
+  const handleSelect = async (next: LyricsProvider) => {
+    if (
+      trackId &&
+      next !== "auto" &&
+      next !== "local" &&
+      rejectedSources.includes(next)
+    ) {
+      try {
+        const updated = await api.clearRejectedLyrics(trackId, next);
+        setRejectedSources(updated);
+        notifyLyricsChanged(trackId);
+      } catch {
+        // Ignore and still switch provider.
+      }
+    }
     setProvider(next);
     updateOpen(false);
+  };
+
+  const canMarkWrong = Boolean(trackId && isRemoteSource(activeInfo?.source));
+
+  const handleMarkWrong = async () => {
+    if (!trackId || !isRemoteSource(activeInfo?.source)) return;
+    const source = activeInfo.source;
+    updateOpen(false);
+    try {
+      const updated = await api.rejectLyricsSource(trackId, source);
+      setRejectedSources(updated);
+      notifyLyricsChanged(trackId);
+      useToast
+        .getState()
+        .show(`Skipped ${SOURCE_LABELS[source]} lyrics for this track.`);
+    } catch {
+      useToast.getState().show("Could not save lyrics preference.");
+    }
+  };
+
+  const handleRestoreRejected = async () => {
+    if (!trackId) return;
+    updateOpen(false);
+    try {
+      await api.clearRejectedLyrics(trackId, null);
+      setRejectedSources([]);
+      notifyLyricsChanged(trackId);
+      useToast.getState().show("Restored skipped lyrics sources for this track.");
+    } catch {
+      useToast.getState().show("Could not restore lyrics sources.");
+    }
   };
 
   return (
@@ -212,6 +291,10 @@ export function LyricsSourceMenu({
                 provider === "auto" &&
                 item !== "auto" &&
                 activeInfo?.source === item;
+              const isRejected =
+                item !== "auto" &&
+                item !== "local" &&
+                rejectedSources.includes(item);
               return (
                 <button
                   key={item}
@@ -221,7 +304,7 @@ export function LyricsSourceMenu({
                   className={`${styles.sourceOption} ${
                     selected ? styles.sourceOptionSelected : ""
                   }`}
-                  onClick={() => handleSelect(item)}
+                  onClick={() => void handleSelect(item)}
                 >
                   <span className={styles.sourceOptionMain}>
                     <span className={styles.sourceOptionTitleRow}>
@@ -230,6 +313,11 @@ export function LyricsSourceMenu({
                       </span>
                       {isAutoWinner ? (
                         <span className={styles.sourceActiveTag}>Active</span>
+                      ) : null}
+                      {isRejected ? (
+                        <span className={styles.sourceRejectedTag}>
+                          Skipped
+                        </span>
                       ) : null}
                       {item === "auto" && activeInfo?.source === "local" ? (
                         <span className={styles.sourceActiveTag}>Local</span>
@@ -396,20 +484,48 @@ export function LyricsSourceMenu({
             <div className={styles.sourceSection}>{extraSections}</div>
           ) : null}
 
-          {onEditLyrics ? (
+          {canMarkWrong || rejectedSources.length > 0 || onEditLyrics ? (
             <div className={styles.sourceSection}>
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.sourceActionItem}
-                onClick={() => {
-                  updateOpen(false);
-                  onEditLyrics();
-                }}
-              >
-                <Pencil size={13} />
-                <span>Edit lyrics…</span>
-              </button>
+              {canMarkWrong && activeInfo && isRemoteSource(activeInfo.source) ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`${styles.sourceActionItem} ${styles.sourceActionDanger}`}
+                  onClick={() => void handleMarkWrong()}
+                >
+                  <ThumbsDown size={13} />
+                  <span>
+                    Wrong lyrics · skip {SOURCE_LABELS[activeInfo.source]}
+                  </span>
+                </button>
+              ) : null}
+              {rejectedSources.length > 0 ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.sourceActionItem}
+                  onClick={() => void handleRestoreRejected()}
+                >
+                  <RotateCcw size={13} />
+                  <span>
+                    Restore skipped sources ({rejectedSources.length})
+                  </span>
+                </button>
+              ) : null}
+              {onEditLyrics ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.sourceActionItem}
+                  onClick={() => {
+                    updateOpen(false);
+                    onEditLyrics();
+                  }}
+                >
+                  <Pencil size={13} />
+                  <span>Edit lyrics…</span>
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>

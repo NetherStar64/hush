@@ -40,6 +40,7 @@ import type {
   Lyrics,
   LyricsMeta,
   LyricsProvider,
+  LyricsSource,
   PersistedPlayerState,
   PlaybackStatus,
   PlayerSnapshot,
@@ -112,6 +113,15 @@ export const api = {
       id,
       meta: meta ?? null,
       provider: provider ?? null,
+    }),
+  getRejectedLyrics: (trackId: string) =>
+    invoke<LyricsSource[]>("get_rejected_lyrics", { trackId }),
+  rejectLyricsSource: (trackId: string, source: LyricsSource) =>
+    invoke<LyricsSource[]>("reject_lyrics_source", { trackId, source }),
+  clearRejectedLyrics: (trackId: string, source?: LyricsSource | null) =>
+    invoke<LyricsSource[]>("clear_rejected_lyrics", {
+      trackId,
+      source: source ?? null,
     }),
   getLocalLyrics: (trackId: string) =>
     invoke<LocalLyrics | null>("get_local_lyrics", { trackId }),

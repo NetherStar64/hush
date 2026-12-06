@@ -5,6 +5,7 @@
 //! `.lrc` files for placement next to the audio file (Navidrome picks those up
 //! on its next scan).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -89,19 +90,112 @@ pub struct ParsedLrc {
     pub has_synced: bool,
 }
 
+const REJECTED_FILE: &str = "rejected-sources.json";
+
 pub struct LyricsStore {
     dir: PathBuf,
     io_lock: std::sync::Mutex<()>,
+    rejected: std::sync::Mutex<HashMap<String, Vec<LyricsSource>>>,
 }
 
 impl LyricsStore {
     pub fn load(base: PathBuf) -> Self {
         let dir = base.join("lyrics");
         let _ = std::fs::create_dir_all(&dir);
+        let rejected_path = dir.join(REJECTED_FILE);
+        let rejected = std::fs::read_to_string(&rejected_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<HashMap<String, Vec<LyricsSource>>>(&raw).ok())
+            .unwrap_or_default();
         Self {
             dir,
             io_lock: std::sync::Mutex::new(()),
+            rejected: std::sync::Mutex::new(rejected),
         }
+    }
+
+    fn rejected_path(&self) -> PathBuf {
+        self.dir.join(REJECTED_FILE)
+    }
+
+    pub fn is_rejected(&self, track_id: &str, source: LyricsSource) -> bool {
+        self.rejected
+            .lock()
+            .map(|guard| {
+                guard
+                    .get(track_id)
+                    .is_some_and(|sources| sources.contains(&source))
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn rejected_sources(&self, track_id: &str) -> Vec<LyricsSource> {
+        self.rejected
+            .lock()
+            .map(|guard| guard.get(track_id).cloned().unwrap_or_default())
+            .unwrap_or_default()
+    }
+
+    pub fn reject_source(&self, track_id: &str, source: LyricsSource) -> Result<Vec<LyricsSource>> {
+        if track_id.trim().is_empty() || source == LyricsSource::None {
+            return Ok(self.rejected_sources(track_id));
+        }
+        let mut guard = self
+            .rejected
+            .lock()
+            .map_err(|_| HushError::Other("Rejected lyrics lock poisoned.".into()))?;
+        let entry = guard.entry(track_id.to_string()).or_default();
+        if !entry.contains(&source) {
+            entry.push(source);
+        }
+        let list = entry.clone();
+        self.persist_rejected_locked(&guard)?;
+        Ok(list)
+    }
+
+    pub fn clear_rejected_sources(
+        &self,
+        track_id: &str,
+        source: Option<LyricsSource>,
+    ) -> Result<Vec<LyricsSource>> {
+        let mut guard = self
+            .rejected
+            .lock()
+            .map_err(|_| HushError::Other("Rejected lyrics lock poisoned.".into()))?;
+        let list = match source {
+            Some(target) => {
+                if let Some(entry) = guard.get_mut(track_id) {
+                    entry.retain(|&s| s != target);
+                    let remaining = entry.clone();
+                    if entry.is_empty() {
+                        guard.remove(track_id);
+                    }
+                    remaining
+                } else {
+                    Vec::new()
+                }
+            }
+            None => {
+                guard.remove(track_id);
+                Vec::new()
+            }
+        };
+        self.persist_rejected_locked(&guard)?;
+        Ok(list)
+    }
+
+    fn persist_rejected_locked(&self, map: &HashMap<String, Vec<LyricsSource>>) -> Result<()> {
+        let _io = self
+            .io_lock
+            .lock()
+            .map_err(|_| HushError::Other("Lyrics store lock poisoned.".into()))?;
+        std::fs::create_dir_all(&self.dir)?;
+        let path = self.rejected_path();
+        let tmp = path.with_extension("json.tmp");
+        let bytes = serde_json::to_vec(map)?;
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
     }
 
     fn path_for(&self, track_id: &str) -> PathBuf {
@@ -660,5 +754,48 @@ mod tests {
             hex_decode(&encoded).as_deref(),
             Some(&b"al-123/with:odd*chars"[..])
         );
+    }
+
+    #[test]
+    fn rejected_sources_persist_and_clear() {
+        let base = std::env::temp_dir().join(format!(
+            "hush-lyrics-reject-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = LyricsStore::load(base.clone());
+        assert!(!store.is_rejected("song-1", LyricsSource::Lrclib));
+
+        let list = store
+            .reject_source("song-1", LyricsSource::Lrclib)
+            .expect("reject lrclib");
+        assert_eq!(list, vec![LyricsSource::Lrclib]);
+        let list = store
+            .reject_source("song-1", LyricsSource::LyricsPlus)
+            .expect("reject lyricsplus");
+        assert_eq!(list, vec![LyricsSource::Lrclib, LyricsSource::LyricsPlus]);
+
+        // Reload from disk and verify persistence.
+        let reloaded = LyricsStore::load(base.clone());
+        assert!(reloaded.is_rejected("song-1", LyricsSource::Lrclib));
+        assert!(reloaded.is_rejected("song-1", LyricsSource::LyricsPlus));
+        assert!(!reloaded.is_rejected("song-1", LyricsSource::Server));
+
+        // Clear a single source, then clear all.
+        let remaining = reloaded
+            .clear_rejected_sources("song-1", Some(LyricsSource::Lrclib))
+            .expect("clear one");
+        assert_eq!(remaining, vec![LyricsSource::LyricsPlus]);
+        assert!(!reloaded.is_rejected("song-1", LyricsSource::Lrclib));
+
+        let empty = reloaded
+            .clear_rejected_sources("song-1", None)
+            .expect("clear all");
+        assert!(empty.is_empty());
+        assert!(reloaded.rejected_sources("song-1").is_empty());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
