@@ -1,7 +1,11 @@
 import { ArrowRight, Play, Server, Sparkles } from "lucide-react";
-import { Link } from "react-router-dom";
+import { useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 
-import type { Album, RewindStats, SearchResults } from "../lib/types";
+import type { Album, ForYouMode, RewindStats, SearchResults } from "../lib/types";
+import { FOR_YOU_MODES } from "./ForYouView";
+import { useToast } from "../store/toast";
+import forYouStyles from "../styles/foryou.module.css";
 import { formatTime } from "../lib/format";
 import { formatListenTimeLong } from "../lib/rewind";
 import { useConfigured } from "../lib/hooks";
@@ -157,6 +161,88 @@ function ConnectPrompt() {
   );
 }
 
+function ForYouStations() {
+  const navigate = useNavigate();
+  const startForYouRadio = usePlayer((state) => state.startForYouRadio);
+  const [startingMode, setStartingMode] = useState<ForYouMode | null>(null);
+
+  const launch = async (mode: ForYouMode) => {
+    if (startingMode) return;
+    setStartingMode(mode);
+    try {
+      const ok = await startForYouRadio(mode);
+      if (!ok) {
+        useToast.getState().show("Could not start For You radio.");
+      }
+    } finally {
+      setStartingMode(null);
+    }
+  };
+
+  return (
+    <section className={styles.section}>
+      <div className={styles.sectionHead}>
+        <h2 className={styles.sectionTitle}>For You radio</h2>
+        <Link to="/for-you" className={styles.sectionLink}>
+          Open radio
+        </Link>
+      </div>
+      <div className={forYouStyles.stationGrid}>
+        {FOR_YOU_MODES.map((item) => {
+          const Icon = item.icon;
+          const busy = startingMode === item.id;
+          return (
+            <div
+              key={item.id}
+              className={forYouStyles.stationCard}
+              role="button"
+              tabIndex={0}
+              onClick={() =>
+                navigate(
+                  item.id === "forYou" ? "/for-you" : `/for-you?mode=${item.id}`,
+                )
+              }
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  navigate(
+                    item.id === "forYou"
+                      ? "/for-you"
+                      : `/for-you?mode=${item.id}`,
+                  );
+                }
+              }}
+            >
+              <div className={forYouStyles.stationTop}>
+                <span className={forYouStyles.stationIcon} aria-hidden="true">
+                  <Icon size={17} />
+                </span>
+                <button
+                  type="button"
+                  className={forYouStyles.stationPlay}
+                  aria-label={`Play ${item.label} radio`}
+                  title={`Play ${item.label} radio`}
+                  disabled={busy}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void launch(item.id);
+                  }}
+                >
+                  <Play size={14} fill="currentColor" strokeWidth={0} />
+                </button>
+              </div>
+              <div>
+                <div className={forYouStyles.stationTitle}>{item.label}</div>
+                <div className={forYouStyles.stationDesc}>{item.description}</div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export function Home() {
   const configured = useConfigured();
 
@@ -196,6 +282,7 @@ export function Home() {
 
       <ResumeCard />
       <RewindCard />
+      <ForYouStations />
 
       <AlbumShelf title="Recently added" state={newest} allLink="/albums" />
       <AlbumShelf title="Recently played" state={recent} allLink="/albums" />

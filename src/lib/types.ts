@@ -126,12 +126,72 @@ export interface ListeningEvent {
   coverArt: string;
   genre: string;
   playedMs: number;
+  durationMs?: number;
+  listenTogetherGuest?: boolean;
   at: number;
   year: number;
   month: number;
   day: number;
   hour: number;
   weekday: number;
+}
+
+export type ForYouMode = "forYou" | "familiar" | "discovery" | "rediscover";
+
+export interface ForYouSessionContext {
+  mode: ForYouMode;
+  limit?: number;
+  excludeSongIds?: string[];
+  recentSongIds?: string[];
+  skippedSongIds?: string[];
+  likedSongIds?: string[];
+  localHour?: number;
+  seedOffset?: number;
+}
+
+export interface RecommendedTrack {
+  song: Song;
+  reason: string;
+  score: number;
+}
+
+export interface ForYouResponse {
+  mode: ForYouMode;
+  tracks: RecommendedTrack[];
+  catalogSize: number;
+  syncedAt: number;
+  subtitle: string;
+}
+
+export interface CatalogStatus {
+  catalogSize: number;
+  syncedAt: number;
+  stale: boolean;
+}
+
+export type EmbedBatchScope = "coldStart" | "played" | "smartSample" | "offline";
+
+export interface EmbeddingStatus {
+  modelReady: boolean;
+  modelSizeBytes: number;
+  embeddedCount: number;
+  batchRunning: boolean;
+}
+
+export interface EmbeddingModelProgress {
+  downloaded: number;
+  total: number | null;
+  stage: string;
+}
+
+export interface EmbeddingBatchProgress {
+  done: number;
+  total: number;
+  embedded: number;
+  skipped: number;
+  failed: number;
+  currentTitle: string;
+  running: boolean;
 }
 
 export interface RewindTrack {

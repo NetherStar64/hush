@@ -3,6 +3,7 @@ pub mod artist_images;
 pub mod commands;
 pub mod config;
 pub mod discord;
+pub mod embeddings;
 pub mod error;
 pub mod events;
 pub mod lrclib;
@@ -12,6 +13,7 @@ pub mod mpris;
 pub mod offline;
 pub mod playback;
 pub mod player;
+pub mod recommend;
 pub mod rewind;
 pub mod secrets;
 pub mod server;
@@ -45,6 +47,8 @@ pub struct AppState {
     pub session_store: Arc<SessionStore>,
     pub offline: offline::OfflineStore,
     pub rewind: Arc<rewind::RewindStore>,
+    pub catalog: Arc<recommend::CatalogStore>,
+    pub embeddings: Arc<embeddings::EmbeddingEngine>,
     pub lyrics: Arc<lyrics::LyricsStore>,
     pub lrclib: lrclib::Lrclib,
     pub lyricsplus: lyricsplus::LyricsPlus,
@@ -179,6 +183,11 @@ pub fn run() {
             let lyrics = Arc::new(lyrics::LyricsStore::load(app_data_dir.clone()));
             let offline = offline::OfflineStore::new(app_data_dir.join("offline"));
             let rewind = Arc::new(rewind::RewindStore::load(app_data_dir.clone()));
+            let catalog = Arc::new(recommend::CatalogStore::load(app_data_dir.clone()));
+            let embeddings = Arc::new(embeddings::EmbeddingEngine::load(
+                app_data_dir.clone(),
+                http.clone(),
+            ));
             let lrclib = lrclib::Lrclib::new(http.clone());
             let lyricsplus = lyricsplus::LyricsPlus::new(http.clone());
             let align = align::AlignEngine::new(app_data_dir.clone(), http.clone());
@@ -230,6 +239,8 @@ pub fn run() {
                 session_store,
                 offline,
                 rewind,
+                catalog,
+                embeddings,
                 lyrics,
                 lrclib,
                 lyricsplus,
@@ -307,6 +318,16 @@ pub fn run() {
             commands::record_listen,
             commands::get_rewind,
             commands::clear_listening_history,
+            commands::get_for_you_radio,
+            commands::sync_catalog_cache,
+            commands::catalog_cache_status,
+            commands::embedding_status,
+            commands::download_embedding_model,
+            commands::delete_embedding_model,
+            commands::clear_embeddings,
+            commands::embed_track,
+            commands::embed_batch_tracks,
+            commands::cancel_batch_embed,
             commands::set_star,
             commands::player_load,
             commands::player_play,

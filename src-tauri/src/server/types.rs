@@ -133,6 +133,13 @@ pub struct RecordLabel {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct GenreRef {
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ItemDate {
     #[serde(
         default,
@@ -192,6 +199,9 @@ pub struct Song {
     pub year: Option<u32>,
     #[serde(default)]
     pub genre: Option<String>,
+    /// OpenSubsonic multi-genre list (`[{ "name": "Hip-Hop" }, ...]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub genres: Vec<GenreRef>,
     #[serde(default)]
     pub suffix: Option<String>,
     #[serde(default)]
@@ -264,6 +274,9 @@ pub struct Album {
     pub year: Option<u32>,
     #[serde(default)]
     pub genre: Option<String>,
+    /// OpenSubsonic multi-genre list (`[{ "name": "Hip-Hop" }, ...]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub genres: Vec<GenreRef>,
     #[serde(default)]
     pub created: Option<String>,
     #[serde(default)]

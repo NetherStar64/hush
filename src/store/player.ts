@@ -7,6 +7,7 @@ import { selectRadioTracks, shouldExtendRadio } from "../lib/radio";
 import { ScrobbleClock } from "../lib/scrobble";
 import { songToTrack } from "../lib/track";
 import type {
+  ForYouMode,
   ListeningEvent,
   PersistedPlayerState,
   PlaybackStatus,
@@ -17,6 +18,7 @@ import type {
   TrackInfo,
   WaveformData,
 } from "../lib/types";
+import { useEmbeddings } from "./embeddings";
 import { useSettings } from "./settings";
 
 const SCROBBLE_THRESHOLD_MS = 30_000;
@@ -38,10 +40,36 @@ type ListenMeta = {
   artistId?: string;
   coverArt?: string;
   genre?: string;
+  duration?: number;
 };
 
 let currentListen: ListenMeta | null = null;
 let currentListenStartedAt: number | null = null;
+let currentListenAsGuest = false;
+let listenTogetherGuestActive = false;
+let embedTrackTimer: ReturnType<typeof setTimeout> | null = null;
+const embedAttemptedIds = new Set<string>();
+
+export function setListenTogetherGuest(active: boolean): void {
+  listenTogetherGuestActive = active;
+}
+
+function scheduleBackgroundEmbed(songId: string | null): void {
+  if (embedTrackTimer !== null) {
+    clearTimeout(embedTrackTimer);
+    embedTrackTimer = null;
+  }
+  if (!songId || embedAttemptedIds.has(songId)) return;
+  const { mlEmbeddingsEnabled, autoEmbedPlaying } = useEmbeddings.getState();
+  if (!mlEmbeddingsEnabled || !autoEmbedPlaying) return;
+  embedTrackTimer = setTimeout(() => {
+    embedTrackTimer = null;
+    const latest = useEmbeddings.getState();
+    if (!latest.mlEmbeddingsEnabled || !latest.autoEmbedPlaying) return;
+    embedAttemptedIds.add(songId);
+    void api.embedTrack(songId).catch(() => {});
+  }, 1_500);
+}
 
 // Very short skips would only add noise to the listening-time totals.
 const REWIND_MIN_LISTEN_MS = 10_000;
@@ -65,10 +93,15 @@ const requestedWaveforms = new Set<string>();
 let lastAutoReplayGainAlbum: boolean | null = null;
 
 const RADIO_BATCH_SIZE = 30;
+const FOR_YOU_BATCH_SIZE = 25;
 const RADIO_REMAINING_THRESHOLD = 3;
 let radioRequestToken = 0;
 let radioFetchToken: number | null = null;
 let radioSeenIds = new Set<string>();
+let radioSkippedIds = new Set<string>();
+let radioLikedIds = new Set<string>();
+let radioRecentIds: string[] = [];
+let radioForYouActive = false;
 
 function syncAutoReplayGain(get: () => PlayerStore, force = false): void {
   const { queue, currentIndex, shuffle } = get();
@@ -101,9 +134,33 @@ function maybeSubmitScrobble(): void {
   // Attribute the listen to when it started, not when it was flushed. This
   // keeps a late-night listen in the year it actually began in.
   const startedAt = new Date(currentListenStartedAt ?? Date.now());
+  const wasGuest = currentListenAsGuest;
   currentListen = null;
   currentListenStartedAt = null;
+  currentListenAsGuest = false;
   if (!finished) return;
+
+  const durationMs =
+    meta?.duration && meta.duration > 0
+      ? Math.round(meta.duration * 1000)
+      : undefined;
+
+  if (radioForYouActive) {
+    const isEarlySkip =
+      finished.elapsedMs < SCROBBLE_THRESHOLD_MS ||
+      (durationMs != null &&
+        finished.elapsedMs < durationMs * 0.25 &&
+        finished.elapsedMs < 45_000);
+    if (isEarlySkip) {
+      radioSkippedIds.add(finished.id);
+    } else if (durationMs != null && finished.elapsedMs >= durationMs * 0.8) {
+      radioLikedIds.add(finished.id);
+    }
+    radioRecentIds.push(finished.id);
+    if (radioRecentIds.length > 20) {
+      radioRecentIds = radioRecentIds.slice(-20);
+    }
+  }
 
   if (finished.elapsedMs >= REWIND_MIN_LISTEN_MS && meta) {
     const event: ListeningEvent = {
@@ -116,6 +173,8 @@ function maybeSubmitScrobble(): void {
       coverArt: meta.coverArt ?? "",
       genre: meta.genre ?? "",
       playedMs: Math.round(finished.elapsedMs),
+      durationMs,
+      listenTogetherGuest: wasGuest || undefined,
       at: startedAt.getTime(),
       year: startedAt.getFullYear(),
       month: startedAt.getMonth() + 1,
@@ -133,9 +192,11 @@ function maybeSubmitScrobble(): void {
 
 function beginScrobble(track: ListenMeta | null): void {
   maybeSubmitScrobble();
+  scheduleBackgroundEmbed(track?.id ?? null);
   if (!track) return;
   currentListen = track;
   currentListenStartedAt = Date.now();
+  currentListenAsGuest = listenTogetherGuestActive;
   scrobbleClock.begin(track.id, Date.now());
   void api.scrobble(track.id, false).catch(() => {});
 }
@@ -227,6 +288,7 @@ interface PlayerStore {
   restoredPosition: number | null;
   radioActive: boolean;
   radioLoading: boolean;
+  forYouMode: ForYouMode | null;
 
   restoreSession: () => Promise<void>;
   resumeRestored: () => void;
@@ -276,6 +338,12 @@ interface PlayerStore {
   removeFromQueue: (index: number) => void;
   moveInQueue: (from: number, to: number) => void;
   clearQueue: () => void;
+  startForYouRadio: (
+    mode: ForYouMode,
+    initialSongs?: Song[],
+    options?: { startIndex?: number; shuffle?: boolean },
+  ) => Promise<boolean>;
+  noteRadioLike: (songId: string) => void;
 
   setNowPlayingOpen: (open: boolean) => void;
   setQueueOpen: (open: boolean) => void;
@@ -292,7 +360,11 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     radioRequestToken += 1;
     radioFetchToken = null;
     radioSeenIds = new Set();
-    set({ radioActive: false, radioLoading: false });
+    radioSkippedIds = new Set();
+    radioLikedIds = new Set();
+    radioRecentIds = [];
+    radioForYouActive = false;
+    set({ radioActive: false, radioLoading: false, forYouMode: null });
   };
 
   const maybeExtendRadio = () => {
@@ -312,9 +384,60 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       return;
     }
 
+    const token = radioRequestToken;
+    if (state.forYouMode) {
+      const mode = state.forYouMode;
+      radioFetchToken = token;
+      set({ radioLoading: true });
+      const recentQueueIds = state.queue
+        .slice(Math.max(0, state.currentIndex - 2))
+        .map((s) => s.id);
+      const recentSongIds = [...radioRecentIds, ...recentQueueIds].slice(-10);
+      void api
+        .getForYouRadio(
+          {
+            mode,
+            limit: FOR_YOU_BATCH_SIZE,
+            excludeSongIds: Array.from(radioSeenIds),
+            recentSongIds,
+            skippedSongIds: Array.from(radioSkippedIds),
+            likedSongIds: Array.from(radioLikedIds),
+            localHour: new Date().getHours(),
+            seedOffset: Date.now(),
+          },
+          false,
+          useEmbeddings.getState().mlEmbeddingsEnabled,
+        )
+        .then((res) => {
+          if (token !== radioRequestToken || !get().radioActive) return;
+          const additions = selectRadioTracks(
+            res.tracks.map((item) => item.song),
+            radioSeenIds,
+            FOR_YOU_BATCH_SIZE,
+          );
+          if (!additions.length) {
+            set({ radioActive: false, radioLoading: false, forYouMode: null });
+            radioForYouActive = false;
+            return;
+          }
+          for (const song of additions) radioSeenIds.add(song.id);
+          for (const song of additions) get().addToQueue(song);
+        })
+        .catch(() => {
+          if (token === radioRequestToken) {
+            radioForYouActive = false;
+            set({ radioActive: false, forYouMode: null });
+          }
+        })
+        .finally(() => {
+          if (radioFetchToken === token) radioFetchToken = null;
+          if (token === radioRequestToken) set({ radioLoading: false });
+        });
+      return;
+    }
+
     const seed = state.queue[state.queue.length - 1] ?? state.queue[state.currentIndex];
     if (!seed) return;
-    const token = radioRequestToken;
     radioFetchToken = token;
     set({ radioLoading: true });
     void api
@@ -410,6 +533,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
     restoredPosition: null,
     radioActive: false,
     radioLoading: false,
+    forYouMode: null,
 
     restoreSession: async () => {
       if (sessionRestored) return;
@@ -1164,6 +1288,70 @@ export const usePlayer = create<PlayerStore>((set, get) => {
         restoredPosition: null,
       });
       void api.playerStop();
+    },
+
+    startForYouRadio: async (mode, initialSongs, options = {}) => {
+      stopRadio();
+      const token = radioRequestToken;
+      radioFetchToken = token;
+      set({ radioActive: true, radioLoading: true, forYouMode: mode });
+      try {
+        let mix: Song[];
+        if (initialSongs && initialSongs.length > 0) {
+          mix = selectRadioTracks(initialSongs, new Set(), FOR_YOU_BATCH_SIZE);
+        } else {
+          const res = await api.getForYouRadio(
+            {
+              mode,
+              limit: FOR_YOU_BATCH_SIZE,
+              localHour: new Date().getHours(),
+              seedOffset: Date.now(),
+            },
+            false,
+            useEmbeddings.getState().mlEmbeddingsEnabled,
+          );
+          if (token !== radioRequestToken) return false;
+          mix = selectRadioTracks(
+            res.tracks.map((item) => item.song),
+            new Set(),
+            FOR_YOU_BATCH_SIZE,
+          );
+        }
+        if (!mix.length) {
+          set({ radioActive: false, radioLoading: false, forYouMode: null });
+          return false;
+        }
+        const startIdx =
+          options.startIndex != null
+            ? Math.max(0, Math.min(options.startIndex, mix.length - 1))
+            : 0;
+        if (options.shuffle) {
+          get().playShuffled(mix, options.startIndex);
+        } else {
+          get().playSongs(mix, startIdx);
+        }
+        radioSeenIds = new Set(mix.map((song) => song.id));
+        radioSkippedIds = new Set();
+        radioLikedIds = new Set();
+        radioRecentIds = [];
+        radioForYouActive = true;
+        set({ radioActive: true, radioLoading: false, forYouMode: mode });
+        return true;
+      } catch {
+        if (token === radioRequestToken) {
+          radioForYouActive = false;
+          set({ radioActive: false, radioLoading: false, forYouMode: null });
+        }
+        return false;
+      } finally {
+        if (radioFetchToken === token) radioFetchToken = null;
+      }
+    },
+
+    noteRadioLike: (songId) => {
+      if (radioForYouActive && songId) {
+        radioLikedIds.add(songId);
+      }
     },
 
     setNowPlayingOpen: (open) =>

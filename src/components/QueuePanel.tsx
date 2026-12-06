@@ -26,6 +26,7 @@ export function QueuePanel() {
   const clearQueue = usePlayer((state) => state.clearQueue);
   const radioActive = usePlayer((state) => state.radioActive);
   const radioLoading = usePlayer((state) => state.radioLoading);
+  const forYouMode = usePlayer((state) => state.forYouMode);
   const stopRadio = usePlayer((state) => state.stopRadio);
   const toggle = usePlayer((state) => state.toggle);
 
@@ -87,7 +88,19 @@ export function QueuePanel() {
           <div className={styles.queueTitle}>Queue</div>
           <div className={styles.queueSub}>
             {queue.length} {queue.length === 1 ? "track" : "tracks"}
-            {radioActive ? ` · Radio${radioLoading ? " loading" : " on"}` : ""}
+            {radioActive
+              ? ` · ${
+                  forYouMode === "forYou"
+                    ? "For You"
+                    : forYouMode === "familiar"
+                      ? "Familiar"
+                      : forYouMode === "discovery"
+                        ? "Discovery"
+                        : forYouMode === "rediscover"
+                          ? "Rediscover"
+                          : "Radio"
+                }${radioLoading ? " loading" : " on"}`
+              : ""}
           </div>
         </div>
         <div style={{ display: "flex", gap: 4 }}>

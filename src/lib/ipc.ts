@@ -16,8 +16,15 @@ import type {
   ArtistImageCacheInfo,
   ArtistImageInfo,
   AudioDevice,
+  CatalogStatus,
   EditorWaveform,
+  EmbedBatchScope,
+  EmbeddingBatchProgress,
+  EmbeddingModelProgress,
+  EmbeddingStatus,
   EqConfig,
+  ForYouResponse,
+  ForYouSessionContext,
   GainEvent,
   Genre,
   ImportedLyrics,
@@ -216,6 +223,31 @@ export const api = {
   getRewind: (year?: number | null) =>
     invoke<RewindStats>("get_rewind", { year: year ?? null }),
   clearListeningHistory: () => invoke<void>("clear_listening_history"),
+  getForYouRadio: (
+    context: ForYouSessionContext,
+    forceSync = false,
+    useEmbeddings = false,
+  ) =>
+    invoke<ForYouResponse>("get_for_you_radio", {
+      context,
+      forceSync,
+      useEmbeddings,
+    }),
+  syncCatalogCache: () => invoke<CatalogStatus>("sync_catalog_cache"),
+  catalogCacheStatus: () => invoke<CatalogStatus>("catalog_cache_status"),
+  embeddingStatus: () => invoke<EmbeddingStatus>("embedding_status"),
+  downloadEmbeddingModel: () =>
+    invoke<EmbeddingStatus>("download_embedding_model"),
+  deleteEmbeddingModel: () =>
+    invoke<EmbeddingStatus>("delete_embedding_model"),
+  clearEmbeddings: () => invoke<EmbeddingStatus>("clear_embeddings"),
+  embedTrack: (songId: string) => invoke<boolean>("embed_track", { songId }),
+  embedBatchTracks: (
+    scope: EmbedBatchScope,
+    limit = 50,
+    offlineOnly = false,
+  ) => invoke<number>("embed_batch_tracks", { scope, limit, offlineOnly }),
+  cancelBatchEmbed: () => invoke<void>("cancel_batch_embed"),
   setStar: (kind: StarKind, id: string, starred: boolean) =>
     invoke<void>("set_star", { kind, id, starred }),
 

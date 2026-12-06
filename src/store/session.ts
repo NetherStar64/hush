@@ -2,7 +2,7 @@ import { create } from "zustand";
 
 import { api } from "../lib/ipc";
 import type { SessionSnapshot, Song } from "../lib/types";
-import { usePlayer } from "./player";
+import { setListenTogetherGuest, usePlayer } from "./player";
 import { useToast } from "./toast";
 
 export interface JamReaction {
@@ -49,6 +49,7 @@ export const useSession = create<SessionStore>((set) => ({
   load: async () => {
     try {
       const snapshot = await api.getSessionState();
+      setListenTogetherGuest(snapshot.role === "guest");
       set({ snapshot });
     } catch {
       /* backend not ready */
@@ -57,6 +58,7 @@ export const useSession = create<SessionStore>((set) => ({
 
   setSnapshot: (snapshot) =>
     set((state) => {
+      setListenTogetherGuest(snapshot.role === "guest");
       // Once we actually join as a guest, clear any stale local queue so it
       // cannot advance independently during the Listen Together session.
       if (state.snapshot?.role !== "guest" && snapshot.role === "guest") {
