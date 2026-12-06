@@ -22,7 +22,7 @@ const SYNC_MODES: { id: AlignSyncMode; label: string }[] = [
 
 const EMBED_SCOPES: { id: EmbedBatchScope; label: string }[] = [
   { id: "played", label: "Played (≥ 1)" },
-  { id: "smartSample", label: "Smart +50" },
+  { id: "smartSample", label: "Smart sample" },
   { id: "offline", label: "Offline" },
 ];
 
@@ -59,6 +59,7 @@ export function BetaSection() {
   const subscribeEmbEvents = useEmbeddings((s) => s.subscribeEvents);
   const [startingBatch, setStartingBatch] = useState(false);
   const [embedScope, setEmbedScope] = useState<EmbedBatchScope>("played");
+  const [embedLimit, setEmbedLimit] = useState(50);
   const [embedOfflineOnly, setEmbedOfflineOnly] = useState(false);
 
   useEffect(() => {
@@ -95,9 +96,10 @@ export function BetaSection() {
       if (!embStatus?.modelReady) {
         await downloadEmbModel();
       }
+      const clampedLimit = Math.max(1, Math.min(5000, Math.round(embedLimit) || 50));
       const queued = await embedBatchTracks(
         embedScope,
-        50,
+        clampedLimit,
         embedScope === "offline" ? true : embedOfflineOnly,
       );
       if (queued === 0) {
@@ -336,24 +338,53 @@ export function BetaSection() {
             <div>
               <div className={styles.rowLabel}>Pre-embed batch scope</div>
               <div className={styles.rowHint}>
-                Played embeds tracks with ≥ 1 listen or starred; Smart +50 picks
-                top unplayed For You/Discovery candidates plus 1 track per
+                Played embeds tracks with ≥ 1 listen or starred; Smart sample
+                picks top unplayed For You/Discovery candidates plus 1 track per
                 unrepresented album spread by loudness; Offline scans local
                 downloads only.
               </div>
             </div>
-            <div className={ui.segmented}>
-              {EMBED_SCOPES.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  className={`${ui.segment} ${embedScope === s.id ? ui.segmentActive : ""}`}
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <div className={ui.segmented}>
+                {EMBED_SCOPES.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={`${ui.segment} ${embedScope === s.id ? ui.segmentActive : ""}`}
+                    disabled={batchActive}
+                    onClick={() => setEmbedScope(s.id)}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+              {embedScope === "smartSample" ? (
+                <input
+                  type="number"
+                  min={1}
+                  max={5000}
+                  step={10}
+                  value={embedLimit}
                   disabled={batchActive}
-                  onClick={() => setEmbedScope(s.id)}
-                >
-                  {s.label}
-                </button>
-              ))}
+                  aria-label="Smart sample track count"
+                  title="Number of unplayed tracks to embed"
+                  onChange={(e) => {
+                    const parsed = Number.parseInt(e.target.value, 10);
+                    setEmbedLimit(Number.isFinite(parsed) ? parsed : 50);
+                  }}
+                  style={{
+                    width: 72,
+                    height: 34,
+                    padding: "0 10px",
+                    borderRadius: 8,
+                    border: "1px solid var(--glass-border)",
+                    background: "var(--glass-bg-subtle)",
+                    color: "var(--text)",
+                    fontSize: 13,
+                    textAlign: "right",
+                  }}
+                />
+              ) : null}
             </div>
           </div>
 

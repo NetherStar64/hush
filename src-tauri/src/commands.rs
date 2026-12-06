@@ -1712,7 +1712,7 @@ pub async fn embed_batch_tracks(
             &events,
             &already,
             allowed,
-            limit.unwrap_or(50).clamp(1, 250),
+            limit.unwrap_or(50).clamp(1, 5000),
             now,
         );
         sample
