@@ -240,15 +240,15 @@ impl CatalogStore {
             }
         }
 
-        let (starred_song_ids, starred_album_ids, starred_artist_ids) =
-            match server.starred().await {
-                Ok(res) => (
-                    res.songs.into_iter().map(|s| s.id).collect(),
-                    res.albums.into_iter().map(|a| a.id).collect(),
-                    res.artists.into_iter().map(|a| a.id).collect(),
-                ),
-                Err(_) => (HashSet::new(), HashSet::new(), HashSet::new()),
-            };
+        let (starred_song_ids, starred_album_ids, starred_artist_ids) = match server.starred().await
+        {
+            Ok(res) => (
+                res.songs.into_iter().map(|s| s.id).collect(),
+                res.albums.into_iter().map(|a| a.id).collect(),
+                res.artists.into_iter().map(|a| a.id).collect(),
+            ),
+            Err(_) => (HashSet::new(), HashSet::new(), HashSet::new()),
+        };
 
         let mut playlists = Vec::new();
         if let Ok(list) = server.playlists().await {
@@ -391,12 +391,18 @@ pub fn extract_artists(song: &Song) -> Vec<String> {
 
     // Parse "(feat. X, Y)" / "[ft. X]" from title.
     let lower_title = song.title.to_lowercase();
-    for marker in ["(feat.", "(ft.", "[feat.", "[ft.", "(featuring ", " feat. ", " ft. "] {
+    for marker in [
+        "(feat.",
+        "(ft.",
+        "[feat.",
+        "[ft.",
+        "(featuring ",
+        " feat. ",
+        " ft. ",
+    ] {
         if let Some(start) = lower_title.find(marker) {
             let rest = &lower_title[start + marker.len()..];
-            let end = rest
-                .find(|c| c == ')' || c == ']')
-                .unwrap_or(rest.len());
+            let end = rest.find([')', ']']).unwrap_or(rest.len());
             for part in split_people(&rest[..end]) {
                 push(&part);
             }
@@ -455,7 +461,11 @@ pub fn extract_genres(song: &Song) -> Vec<String> {
     let mut add = |raw: &str| {
         for part in raw.split(['/', ';', ',']) {
             let cleaned = part.trim().to_lowercase();
-            if cleaned.len() >= 2 && cleaned != "musik" && cleaned != "music" && seen.insert(cleaned.clone()) {
+            if cleaned.len() >= 2
+                && cleaned != "musik"
+                && cleaned != "music"
+                && seen.insert(cleaned.clone())
+            {
                 out.push(cleaned);
             }
         }
@@ -479,8 +489,7 @@ fn split_people(raw: &str) -> Vec<String> {
         .replace(" with ", ",")
         .replace(" & ", ",")
         .replace(" • ", ",")
-        .replace('•', ",")
-        .replace(';', ",");
+        .replace(['•', ';'], ",");
     normalized
         .split(',')
         .map(|s| s.trim().to_string())
@@ -573,13 +582,7 @@ fn build_features(cache: &CatalogCache) -> Vec<TrackFeatures> {
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string())
-                .unwrap_or_else(|| {
-                    song.album
-                        .as_deref()
-                        .unwrap_or("")
-                        .trim()
-                        .to_lowercase()
-                });
+                .unwrap_or_else(|| song.album.as_deref().unwrap_or("").trim().to_lowercase());
             let canon_key = (primary_artist.clone(), canonical_title(&song.title));
             let starred = song.starred.is_some()
                 || cache.starred_song_ids.contains(&song.id)
@@ -595,7 +598,7 @@ fn build_features(cache: &CatalogCache) -> Vec<TrackFeatures> {
                 contributors,
                 album_key,
                 canon_key,
-                year: song.year.filter(|&y| y >= 1900 && y <= 2100),
+                year: song.year.filter(|&y| (1900..=2100).contains(&y)),
                 starred,
                 server_plays: song.play_count.unwrap_or(0),
             }
@@ -787,7 +790,9 @@ fn build_taste_profile(
         }
         if boost > 0.0 {
             *song_recency_weight.entry(song.id.clone()).or_insert(0.0) += boost * 0.5;
-            *artist_affinity.entry(f.primary_artist.clone()).or_insert(0.0) += boost;
+            *artist_affinity
+                .entry(f.primary_artist.clone())
+                .or_insert(0.0) += boost;
             *artist_raw_ms.entry(f.primary_artist.clone()).or_insert(0.0) += boost;
             total_artist_weight += boost;
             for g in &f.genres {
@@ -828,7 +833,7 @@ fn build_taste_profile(
     // Playlist co-occurrence graph (tracks curated together in the same playlist).
     for pl in &cache.playlists {
         let n = pl.song_ids.len();
-        if n < 2 || n > 250 {
+        if !(2..=250).contains(&n) {
             continue;
         }
         let w = 1.5 / (n as f64).sqrt();
@@ -1102,16 +1107,16 @@ pub fn generate_recommendations(
         let contrib_aff = f
             .contributors
             .iter()
-            .filter_map(|c| {
+            .map(|c| {
                 let base = profile.contributor_affinity.get(c).copied().unwrap_or(0.0);
                 let sess = session_contrib_boost.get(c).copied().unwrap_or(0.0);
-                Some((base + sess).min(1.2))
+                (base + sess).min(1.2)
             })
             .fold(0.0_f64, f64::max);
 
         let year_aff = f
             .year
-            .and_then(|y| {
+            .map(|y| {
                 // Smooth over ±2 years so nearby eras reinforce each other.
                 let mut best = 0.0_f64;
                 for dy in -2i32..=2 {
@@ -1123,7 +1128,7 @@ pub fn generate_recommendations(
                         }
                     }
                 }
-                Some(best)
+                best
             })
             .unwrap_or(0.0);
 
@@ -1195,7 +1200,8 @@ pub fn generate_recommendations(
         // Rediscovery: loved before (plays >= 2 or starred), untouched for 21+ days.
         let rediscovery = match days_since_played {
             Some(days) if days >= 21.0 && (total_plays >= 2 || f.starred) => {
-                ((days - 21.0) / 90.0).clamp(0.25, 1.0) * (0.5 + 0.5 * familiarity.max(starred_score))
+                ((days - 21.0) / 90.0).clamp(0.25, 1.0)
+                    * (0.5 + 0.5 * familiarity.max(starred_score))
             }
             None if f.server_plays >= 3 || (f.starred && local_plays == 0) => 0.65,
             _ => 0.0,
@@ -1334,7 +1340,7 @@ pub fn generate_recommendations(
     // Seeded PRNG for controlled exploration so refreshes feel fresh.
     let mut rng = SplitMix64::new(
         ctx.seed_offset
-            .unwrap_or_else(|| now / 1000)
+            .unwrap_or(now / 1000)
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
             ^ (ctx.mode as u64 + 1)
             ^ (cache.songs.len() as u64),
@@ -1460,7 +1466,12 @@ pub fn generate_recommendations(
         });
     }
 
-    let subtitle = build_subtitle(ctx.mode, cache.songs.len(), profile.has_history, ctx.local_hour);
+    let subtitle = build_subtitle(
+        ctx.mode,
+        cache.songs.len(),
+        profile.has_history,
+        ctx.local_hour,
+    );
 
     ForYouResponse {
         mode: ctx.mode,
@@ -1643,6 +1654,7 @@ mod tests {
     use super::*;
     use crate::server::types::{Contributor, ContributorArtist, GenreRef};
 
+    #[allow(clippy::too_many_arguments)]
     fn make_song(
         id: &str,
         title: &str,
@@ -1681,7 +1693,14 @@ mod tests {
         }
     }
 
-    fn make_event(song_id: &str, title: &str, artist: &str, genre: &str, at: u64, played_ms: u64) -> PlayEvent {
+    fn make_event(
+        song_id: &str,
+        title: &str,
+        artist: &str,
+        genre: &str,
+        at: u64,
+        played_ms: u64,
+    ) -> PlayEvent {
         PlayEvent {
             song_id: song_id.to_string(),
             title: title.to_string(),
@@ -1710,19 +1729,22 @@ mod tests {
             canonical_title("All Girls Are The Same [Studio Session v2]"),
             "all girls are the same"
         );
-        assert_eq!(
-            canonical_title("Wasted (feat. Lil Uzi Vert)"),
-            "wasted"
-        );
-        assert_eq!(
-            canonical_title("Lean Wit Me feat. Someone"),
-            "lean wit me"
-        );
+        assert_eq!(canonical_title("Wasted (feat. Lil Uzi Vert)"), "wasted");
+        assert_eq!(canonical_title("Lean Wit Me feat. Someone"), "lean wit me");
     }
 
     #[test]
     fn extract_artists_parses_multi_artist_and_features() {
-        let mut s = make_song("1", "Wasted (feat. Lil Uzi Vert)", "Juice WRLD & G Herbo", "A", "Rap", 2018, 0, &[]);
+        let mut s = make_song(
+            "1",
+            "Wasted (feat. Lil Uzi Vert)",
+            "Juice WRLD & G Herbo",
+            "A",
+            "Rap",
+            2018,
+            0,
+            &[],
+        );
         let artists = extract_artists(&s);
         assert!(artists.contains(&"juice wrld".to_string()));
         assert!(artists.contains(&"g herbo".to_string()));
@@ -1741,9 +1763,36 @@ mod tests {
             server_key: "test".to_string(),
             synced_at: now,
             songs: vec![
-                make_song("s1", "Lucid Dreams", "Juice WRLD", "GBGR", "Rap", 2018, 10, &["Nick Mira"]),
-                make_song("s2", "Lucid Dreams (Live)", "Juice WRLD", "Live", "Rap", 2018, 5, &["Nick Mira"]),
-                make_song("s3", "Lean Wit Me", "Juice WRLD", "GBGR", "Rap", 2018, 8, &["Nick Mira"]),
+                make_song(
+                    "s1",
+                    "Lucid Dreams",
+                    "Juice WRLD",
+                    "GBGR",
+                    "Rap",
+                    2018,
+                    10,
+                    &["Nick Mira"],
+                ),
+                make_song(
+                    "s2",
+                    "Lucid Dreams (Live)",
+                    "Juice WRLD",
+                    "Live",
+                    "Rap",
+                    2018,
+                    5,
+                    &["Nick Mira"],
+                ),
+                make_song(
+                    "s3",
+                    "Lean Wit Me",
+                    "Juice WRLD",
+                    "GBGR",
+                    "Rap",
+                    2018,
+                    8,
+                    &["Nick Mira"],
+                ),
             ],
             ..Default::default()
         };
@@ -1770,15 +1819,56 @@ mod tests {
             server_key: "test".to_string(),
             synced_at: now,
             songs: vec![
-                make_song("played1", "Hit Song", "Juice WRLD", "A1", "Rap", 2018, 40, &["Nick Mira"]),
-                make_song("unheard1", "Hidden Leak", "Juice WRLD", "Leaks", "Rap", 2019, 0, &["Nick Mira"]),
-                make_song("unheard2", "Fresh Cut", "Lil Tecca", "Dopamine", "Rap", 2024, 0, &["Nick Mira"]),
+                make_song(
+                    "played1",
+                    "Hit Song",
+                    "Juice WRLD",
+                    "A1",
+                    "Rap",
+                    2018,
+                    40,
+                    &["Nick Mira"],
+                ),
+                make_song(
+                    "unheard1",
+                    "Hidden Leak",
+                    "Juice WRLD",
+                    "Leaks",
+                    "Rap",
+                    2019,
+                    0,
+                    &["Nick Mira"],
+                ),
+                make_song(
+                    "unheard2",
+                    "Fresh Cut",
+                    "Lil Tecca",
+                    "Dopamine",
+                    "Rap",
+                    2024,
+                    0,
+                    &["Nick Mira"],
+                ),
             ],
             ..Default::default()
         };
         let events = vec![
-            make_event("played1", "Hit Song", "Juice WRLD", "Rap", now - 3_600_000, 180_000),
-            make_event("played1", "Hit Song", "Juice WRLD", "Rap", now - 7_200_000, 180_000),
+            make_event(
+                "played1",
+                "Hit Song",
+                "Juice WRLD",
+                "Rap",
+                now - 3_600_000,
+                180_000,
+            ),
+            make_event(
+                "played1",
+                "Hit Song",
+                "Juice WRLD",
+                "Rap",
+                now - 7_200_000,
+                180_000,
+            ),
         ];
         let ctx = SessionContext {
             mode: ForYouMode::Discovery,
@@ -1799,9 +1889,36 @@ mod tests {
             server_key: "test".to_string(),
             synced_at: now,
             songs: vec![
-                make_song("skip1", "Track 1", "Jeremy Soule", "Skyrim", "Soundtrack", 2011, 5, &[]),
-                make_song("skip2", "Track 2", "Jeremy Soule", "Skyrim", "Soundtrack", 2011, 5, &[]),
-                make_song("keep1", "Vibe Track", "Lil Uzi Vert", "EA", "Rap", 2020, 5, &[]),
+                make_song(
+                    "skip1",
+                    "Track 1",
+                    "Jeremy Soule",
+                    "Skyrim",
+                    "Soundtrack",
+                    2011,
+                    5,
+                    &[],
+                ),
+                make_song(
+                    "skip2",
+                    "Track 2",
+                    "Jeremy Soule",
+                    "Skyrim",
+                    "Soundtrack",
+                    2011,
+                    5,
+                    &[],
+                ),
+                make_song(
+                    "keep1",
+                    "Vibe Track",
+                    "Lil Uzi Vert",
+                    "EA",
+                    "Rap",
+                    2020,
+                    5,
+                    &[],
+                ),
             ],
             ..Default::default()
         };
@@ -1823,16 +1940,66 @@ mod tests {
             server_key: "test".to_string(),
             synced_at: now,
             songs: vec![
-                make_song("solo1", "My Track", "Juice WRLD", "GBGR", "Rap", 2018, 0, &[]),
-                make_song("solo2", "My Other Track", "Juice WRLD", "DRFL", "Rap", 2019, 0, &[]),
-                make_song("guest1", "Host Track", "Ben E. King", "Soul1", "Soul", 1961, 0, &[]),
-                make_song("guest2", "Host Other Track", "Ben E. King", "Soul2", "Soul", 1962, 0, &[]),
+                make_song(
+                    "solo1",
+                    "My Track",
+                    "Juice WRLD",
+                    "GBGR",
+                    "Rap",
+                    2018,
+                    0,
+                    &[],
+                ),
+                make_song(
+                    "solo2",
+                    "My Other Track",
+                    "Juice WRLD",
+                    "DRFL",
+                    "Rap",
+                    2019,
+                    0,
+                    &[],
+                ),
+                make_song(
+                    "guest1",
+                    "Host Track",
+                    "Ben E. King",
+                    "Soul1",
+                    "Soul",
+                    1961,
+                    0,
+                    &[],
+                ),
+                make_song(
+                    "guest2",
+                    "Host Other Track",
+                    "Ben E. King",
+                    "Soul2",
+                    "Soul",
+                    1962,
+                    0,
+                    &[],
+                ),
             ],
             ..Default::default()
         };
         let mut events = vec![
-            make_event("solo1", "My Track", "Juice WRLD", "Rap", now - 3 * 86_400_000, 180_000),
-            make_event("solo1", "My Track", "Juice WRLD", "Rap", now - 2 * 86_400_000, 180_000),
+            make_event(
+                "solo1",
+                "My Track",
+                "Juice WRLD",
+                "Rap",
+                now - 3 * 86_400_000,
+                180_000,
+            ),
+            make_event(
+                "solo1",
+                "My Track",
+                "Juice WRLD",
+                "Rap",
+                now - 2 * 86_400_000,
+                180_000,
+            ),
         ];
         // Even with 4 guest listens of another artist, solo taste should still dominate.
         for i in 0..4 {
