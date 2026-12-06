@@ -297,32 +297,57 @@ pub async fn get_lyrics(
 
     match provider {
         LyricsProvider::Local => Ok(Lyrics::default()),
-        LyricsProvider::LyricsPlus => Ok(lyricsplus_lyrics(&state, meta.as_ref())
-            .await
-            .unwrap_or_default()),
-        LyricsProvider::Server => server_lyrics(&state, &id).await,
-        LyricsProvider::Lrclib => Ok(lrclib_lyrics(&state, &id, meta.as_ref())
-            .await
-            .unwrap_or_default()),
+        LyricsProvider::LyricsPlus => {
+            if state.lyrics.is_rejected(&id, LyricsSource::LyricsPlus) {
+                return Ok(Lyrics::default());
+            }
+            Ok(lyricsplus_lyrics(&state, meta.as_ref())
+                .await
+                .unwrap_or_default())
+        }
+        LyricsProvider::Server => {
+            if state.lyrics.is_rejected(&id, LyricsSource::Server) {
+                return Ok(Lyrics::default());
+            }
+            server_lyrics(&state, &id).await
+        }
+        LyricsProvider::Lrclib => {
+            if state.lyrics.is_rejected(&id, LyricsSource::Lrclib) {
+                return Ok(Lyrics::default());
+            }
+            Ok(lrclib_lyrics(&state, &id, meta.as_ref())
+                .await
+                .unwrap_or_default())
+        }
         LyricsProvider::Auto => {
             // Fast path: if LyricsPlus already has a cached word-synced hit,
             // return it immediately without any network delay. Otherwise serve
             // the fast providers (server → LRCLIB) right away; the frontend
             // silently upgrades in the background if LyricsPlus finds word sync.
-            if let Some(cached) = meta
-                .as_ref()
-                .and_then(|m| state.lyricsplus.get_cached(m))
-                .filter(has_word_synced)
-            {
-                return Ok(cached);
+            if !state.lyrics.is_rejected(&id, LyricsSource::LyricsPlus) {
+                if let Some(cached) = meta
+                    .as_ref()
+                    .and_then(|m| state.lyricsplus.get_cached(m))
+                    .filter(has_word_synced)
+                {
+                    return Ok(cached);
+                }
             }
 
-            let server = server_lyrics(&state, &id).await.ok();
+            let server = if state.lyrics.is_rejected(&id, LyricsSource::Server) {
+                None
+            } else {
+                server_lyrics(&state, &id).await.ok()
+            };
             if let Some(lyrics) = server.as_ref().filter(|lyrics| has_synced(lyrics)) {
                 return Ok(lyrics.clone());
             }
 
-            let lrclib = lrclib_lyrics(&state, &id, meta.as_ref()).await;
+            let lrclib = if state.lyrics.is_rejected(&id, LyricsSource::Lrclib) {
+                None
+            } else {
+                lrclib_lyrics(&state, &id, meta.as_ref()).await
+            };
             if let Some(lyrics) = lrclib.as_ref().filter(|lyrics| has_synced(lyrics)) {
                 return Ok(lyrics.clone());
             }
@@ -335,6 +360,29 @@ pub async fn get_lyrics(
             Ok(Lyrics::default())
         }
     }
+}
+
+#[tauri::command]
+pub fn get_rejected_lyrics(state: State<'_, AppState>, track_id: String) -> Vec<LyricsSource> {
+    state.lyrics.rejected_sources(&track_id)
+}
+
+#[tauri::command]
+pub fn reject_lyrics_source(
+    state: State<'_, AppState>,
+    track_id: String,
+    source: LyricsSource,
+) -> Result<Vec<LyricsSource>> {
+    state.lyrics.reject_source(&track_id, source)
+}
+
+#[tauri::command]
+pub fn clear_rejected_lyrics(
+    state: State<'_, AppState>,
+    track_id: String,
+    source: Option<LyricsSource>,
+) -> Result<Vec<LyricsSource>> {
+    state.lyrics.clear_rejected_sources(&track_id, source)
 }
 
 #[tauri::command]

@@ -1818,6 +1818,17 @@
   color: rgba(255, 255, 255, 0.8);
 }
 
+.sourceRejectedTag {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+  background: rgba(248, 113, 113, 0.16);
+  color: rgba(252, 165, 165, 0.92);
+}
+
 .sourceOptionHint {
   font-size: 11px;
   color: rgba(255, 255, 255, 0.48);
@@ -1855,6 +1866,15 @@
 .sourceActionItem:hover {
   background: rgba(255, 255, 255, 0.08);
   color: #fff;
+}
+
+.sourceActionDanger {
+  color: rgba(252, 165, 165, 0.9);
+}
+
+.sourceActionDanger:hover {
+  background: rgba(248, 113, 113, 0.14);
+  color: #fecaca;
 }
 
 .sourceToggleItem {
