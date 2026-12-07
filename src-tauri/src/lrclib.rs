@@ -36,6 +36,8 @@ pub struct LyricsMeta {
     pub album: Option<String>,
     #[serde(default)]
     pub duration: Option<f64>,
+    #[serde(default)]
+    pub isrc: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -277,6 +279,7 @@ fn record_to_lyrics(record: Record) -> Option<Lyrics> {
         artist: nonempty(record.artist_name),
         album: nonempty(record.album_name),
         source: LyricsSource::Lrclib,
+        source_url: None,
         song_writers: None,
     })
 }
@@ -353,6 +356,7 @@ mod tests {
             artist: Some("Artist".into()),
             album: Some("Album".into()),
             duration: Some(120.0),
+            isrc: None,
         };
         let records = vec![
             record(
@@ -384,6 +388,7 @@ mod tests {
             artist: Some("Juice WRLD".into()),
             album: Some("Outsiders (Sessions)".into()),
             duration: Some(140.0),
+            isrc: None,
         };
         let lyrics = tauri::async_runtime::block_on(lrclib.lyrics("test-track", &meta));
         let lyrics = lyrics.expect("LRCLIB lyrics");

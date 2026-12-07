@@ -18,5 +18,6 @@ export function songToTrack(song: Song): TrackInfo {
     samplingRate: song.samplingRate,
     channelCount: song.channelCount,
     explicitStatus: song.explicitStatus,
+    isrc: song.isrc,
   };
 }

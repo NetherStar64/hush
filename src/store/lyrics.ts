@@ -28,6 +28,7 @@ export const LYRICS_PROVIDERS: LyricsProvider[] = [
   "auto",
   "local",
   "lyricsplus",
+  "lrcred",
   "lrclib",
   "server",
 ];
@@ -36,14 +37,16 @@ export const PROVIDER_LABELS: Record<LyricsProvider, string> = {
   auto: "Auto",
   local: "Local",
   lyricsplus: "LyricsPlus",
+  lrcred: "lrc.red",
   lrclib: "LRCLIB",
   server: "Server",
 };
 
 export const PROVIDER_HINTS: Record<LyricsProvider, string> = {
-  auto: "Local → LyricsPlus → Server → LRCLIB",
+  auto: "Local → LyricsPlus → lrc.red → Server → LRCLIB",
   local: "Saved local override (LRC/TTML)",
   lyricsplus: "Word & syllable-synced",
+  lrcred: "Word & syllable-synced (lrc.red)",
   lrclib: "Community line-synced",
   server: "Music server embedded",
 };
@@ -51,6 +54,7 @@ export const PROVIDER_HINTS: Record<LyricsProvider, string> = {
 export const SOURCE_LABELS: Record<LyricsSource, string> = {
   local: "Local",
   lyricsplus: "LyricsPlus",
+  lrcred: "lrc.red",
   lrclib: "LRCLIB",
   server: "Server",
   none: "None",
@@ -76,6 +80,7 @@ function isProvider(value: string | null): value is LyricsProvider {
     value === "auto" ||
     value === "local" ||
     value === "lyricsplus" ||
+    value === "lrcred" ||
     value === "lrclib" ||
     value === "server"
   );

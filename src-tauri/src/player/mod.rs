@@ -64,6 +64,9 @@ pub struct TrackInfo {
     /// OpenSubsonic/Navidrome explicit content status ("explicit" | "clean" | "").
     #[serde(default)]
     pub explicit_status: Option<String>,
+    /// Optional ISRC identifiers for lyrics/metadata matching (e.g. lrc.red).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub isrc: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

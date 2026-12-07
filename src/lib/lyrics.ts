@@ -1,3 +1,5 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
+
 import type {
   LrcLine,
   Lyrics,
@@ -5,18 +7,27 @@ import type {
   LyricsProvider,
 } from "./types";
 
+/** Open an external attribution link via Tauri opener with browser fallback. */
+export function openExternalUrl(url: string): void {
+  void openUrl(url).catch(() => {
+    window.open(url, "_blank", "noopener,noreferrer");
+  });
+}
+
 /** Build the provider lookup metadata from a song or the current track. */
 export function lyricsMeta(song: {
   title?: string;
   artist?: string;
   album?: string;
   duration?: number;
+  isrc?: string[];
 }): LyricsMeta {
   return {
     title: song.title ?? null,
     artist: song.artist ?? null,
     album: song.album ?? null,
     duration: song.duration ?? null,
+    isrc: song.isrc?.length ? song.isrc : null,
   };
 }
 

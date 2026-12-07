@@ -69,6 +69,14 @@ async fn lyricsplus_lyrics(
     state.lyricsplus.fetch(meta).await
 }
 
+async fn lrcred_lyrics(
+    state: &AppState,
+    meta: Option<&crate::lrclib::LyricsMeta>,
+) -> Option<Lyrics> {
+    let meta = meta?;
+    state.lrcred.fetch(meta).await
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
@@ -305,6 +313,14 @@ pub async fn get_lyrics(
                 .await
                 .unwrap_or_default())
         }
+        LyricsProvider::LrcRed => {
+            if state.lyrics.is_rejected(&id, LyricsSource::LrcRed) {
+                return Ok(Lyrics::default());
+            }
+            Ok(lrcred_lyrics(&state, meta.as_ref())
+                .await
+                .unwrap_or_default())
+        }
         LyricsProvider::Server => {
             if state.lyrics.is_rejected(&id, LyricsSource::Server) {
                 return Ok(Lyrics::default());
@@ -320,14 +336,24 @@ pub async fn get_lyrics(
                 .unwrap_or_default())
         }
         LyricsProvider::Auto => {
-            // Fast path: if LyricsPlus already has a cached word-synced hit,
-            // return it immediately without any network delay. Otherwise serve
+            // Fast path: if LyricsPlus or lrc.red already has a cached word-synced
+            // hit, return it immediately without any network delay. Otherwise serve
             // the fast providers (server → LRCLIB) right away; the frontend
-            // silently upgrades in the background if LyricsPlus finds word sync.
+            // silently upgrades in the background if LyricsPlus or lrc.red finds
+            // word sync.
             if !state.lyrics.is_rejected(&id, LyricsSource::LyricsPlus) {
                 if let Some(cached) = meta
                     .as_ref()
                     .and_then(|m| state.lyricsplus.get_cached(m))
+                    .filter(has_word_synced)
+                {
+                    return Ok(cached);
+                }
+            }
+            if !state.lyrics.is_rejected(&id, LyricsSource::LrcRed) {
+                if let Some(cached) = meta
+                    .as_ref()
+                    .and_then(|m| state.lrcred.get_cached(m))
                     .filter(has_word_synced)
                 {
                     return Ok(cached);

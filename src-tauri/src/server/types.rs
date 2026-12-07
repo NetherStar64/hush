@@ -397,6 +397,7 @@ pub enum LyricsSource {
     None,
     Local,
     LyricsPlus,
+    LrcRed,
     Lrclib,
     Server,
 }
@@ -405,11 +406,12 @@ pub enum LyricsSource {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum LyricsProvider {
-    /// Word-synced LyricsPlus, then synced Server, then LRCLIB.
+    /// Word-synced LyricsPlus / lrc.red, then synced Server, then LRCLIB.
     #[default]
     Auto,
     Local,
     LyricsPlus,
+    LrcRed,
     Server,
     Lrclib,
 }
@@ -430,7 +432,10 @@ pub struct Lyrics {
     /// Where the lyrics came from: hush's editable layer or a provider.
     #[serde(default)]
     pub source: LyricsSource,
-    /// Optional songwriter credits supplied by providers like LyricsPlus.
+    /// Optional attribution URL linking back to the lyrics source (e.g. lrc.red).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    /// Optional songwriter credits supplied by providers like LyricsPlus or lrc.red.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub song_writers: Option<Vec<String>>,
 }

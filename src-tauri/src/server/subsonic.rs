@@ -637,6 +637,7 @@ impl MusicServer for SubsonicClient {
             artist: entry.display_artist,
             album: None,
             source: LyricsSource::Server,
+            source_url: None,
             song_writers: None,
         })
     }

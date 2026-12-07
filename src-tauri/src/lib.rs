@@ -7,6 +7,7 @@ pub mod embeddings;
 pub mod error;
 pub mod events;
 pub mod lrclib;
+pub mod lrcred;
 pub mod lyrics;
 pub mod lyricsplus;
 pub mod mpris;
@@ -51,6 +52,7 @@ pub struct AppState {
     pub embeddings: Arc<embeddings::EmbeddingEngine>,
     pub lyrics: Arc<lyrics::LyricsStore>,
     pub lrclib: lrclib::Lrclib,
+    pub lrcred: lrcred::LrcRed,
     pub lyricsplus: lyricsplus::LyricsPlus,
     pub align: align::AlignEngine,
     pub artist_images: ArtistImageStore,
@@ -189,6 +191,7 @@ pub fn run() {
                 http.clone(),
             ));
             let lrclib = lrclib::Lrclib::new(http.clone());
+            let lrcred = lrcred::LrcRed::new(http.clone());
             let lyricsplus = lyricsplus::LyricsPlus::new(http.clone());
             let align = align::AlignEngine::new(app_data_dir.clone(), http.clone());
             let artist_images = ArtistImageStore::new(
@@ -243,6 +246,7 @@ pub fn run() {
                 embeddings,
                 lyrics,
                 lrclib,
+                lrcred,
                 lyricsplus,
                 align,
                 artist_images,

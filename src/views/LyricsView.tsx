@@ -26,6 +26,8 @@ type StatusKind =
   | "loading"
   | "local"
   | "lyricsplus"
+  | "lrcred"
+  | "lrcredPlain"
   | "lrclib"
   | "lrclibPlain"
   | "synced"
@@ -37,6 +39,8 @@ const STATUS_LABEL: Record<StatusKind, string> = {
   loading: "Checking…",
   local: "Local",
   lyricsplus: "Synced (LyricsPlus)",
+  lrcred: "Synced (lrc.red)",
+  lrcredPlain: "Plain (lrc.red)",
   lrclib: "Synced (LRCLIB)",
   lrclibPlain: "Plain (LRCLIB)",
   synced: "Synced (server)",
@@ -50,9 +54,11 @@ function statusClass(kind: StatusKind): string {
     case "local":
       return styles.statusLocal;
     case "lyricsplus":
+    case "lrcred":
     case "lrclib":
     case "synced":
       return styles.statusSynced;
+    case "lrcredPlain":
     case "lrclibPlain":
     case "plain":
       return styles.statusPlain;
@@ -102,6 +108,8 @@ function LyricsStatus({
         if (source === "local") setKind("local");
         else if (source === "lyricsplus") {
           setKind(lyrics.synced?.length ? "lyricsplus" : "plain");
+        } else if (source === "lrcred") {
+          setKind(lyrics.synced?.length ? "lrcred" : "lrcredPlain");
         } else if (source === "lrclib") {
           setKind(lyrics.synced?.length ? "lrclib" : "lrclibPlain");
         } else if (lyrics.synced?.length) setKind("synced");

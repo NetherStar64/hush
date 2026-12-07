@@ -1014,6 +1014,15 @@
   color: rgba(255, 255, 255, 0.45);
   letter-spacing: 0.01em;
 }
+.lyricsCreditLink {
+  color: rgba(255, 255, 255, 0.72);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  transition: color 120ms ease;
+}
+.lyricsCreditLink:hover {
+  color: rgba(255, 255, 255, 0.96);
+}
 @media (prefers-reduced-motion: reduce) {
   .lyricsWrapAmbient .lyricLine {
     --blur-amount: 0px !important;
