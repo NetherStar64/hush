@@ -246,6 +246,7 @@ fn parse_response(payload: ApiResponse) -> Option<Lyrics> {
             artist: meta.as_ref().and_then(|m| m.artist.clone()),
             album: meta.as_ref().and_then(|m| m.album.clone()),
             source: LyricsSource::LyricsPlus,
+            source_url: None,
             song_writers: meta
                 .as_ref()
                 .and_then(|m| m.song_writers.clone())
@@ -352,6 +353,7 @@ fn parse_response(payload: ApiResponse) -> Option<Lyrics> {
         artist: meta.as_ref().and_then(|m| m.artist.clone()),
         album: meta.as_ref().and_then(|m| m.album.clone()),
         source: LyricsSource::LyricsPlus,
+        source_url: None,
         song_writers: meta
             .as_ref()
             .and_then(|m| m.song_writers.clone())

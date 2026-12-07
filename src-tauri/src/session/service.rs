@@ -846,6 +846,7 @@ impl Controller {
                 sampling_rate: None,
                 channel_count: None,
                 explicit_status: None,
+                isrc: Vec::new(),
             };
 
             let settings = self.config.get();

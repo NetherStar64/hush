@@ -462,6 +462,17 @@
   flex-shrink: 0;
 }
 
+.bannerLink {
+  color: var(--text);
+  font-weight: 550;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.bannerLink:hover {
+  color: var(--accent);
+}
+
 .bannerWarning {
   border-left-color: var(--warning);
 }

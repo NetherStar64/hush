@@ -351,16 +351,29 @@ export interface LyricLine {
   isBackground?: boolean;
 }
 
-export type LyricsSource = "none" | "local" | "lyricsplus" | "lrclib" | "server";
+export type LyricsSource =
+  | "none"
+  | "local"
+  | "lyricsplus"
+  | "lrcred"
+  | "lrclib"
+  | "server";
 
 /** Which lyrics provider to request. `auto` follows the app preference order. */
-export type LyricsProvider = "auto" | "local" | "lyricsplus" | "server" | "lrclib";
+export type LyricsProvider =
+  | "auto"
+  | "local"
+  | "lyricsplus"
+  | "lrcred"
+  | "server"
+  | "lrclib";
 
 export interface LyricsMeta {
   title?: string | null;
   artist?: string | null;
   album?: string | null;
   duration?: number | null;
+  isrc?: string[] | null;
 }
 
 export interface Lyrics {
@@ -370,6 +383,8 @@ export interface Lyrics {
   artist: string | null;
   album: string | null;
   source: LyricsSource;
+  /** Attribution URL linking back to the lyrics provider (e.g. lrc.red). */
+  sourceUrl?: string | null;
   songWriters?: string[];
   /** True when timestamps were generated locally by the ML forced aligner. */
   mlSynced?: boolean;
@@ -498,6 +513,7 @@ export interface TrackInfo {
   samplingRate?: number;
   channelCount?: number;
   explicitStatus?: string;
+  isrc?: string[];
 }
 
 

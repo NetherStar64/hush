@@ -553,6 +553,7 @@ pub fn to_lyrics(parsed: &ParsedLrc, source: LyricsSource) -> Lyrics {
         artist: parsed.meta.artist.clone(),
         album: parsed.meta.album.clone(),
         source,
+        source_url: None,
         song_writers: None,
     }
 }

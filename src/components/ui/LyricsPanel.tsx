@@ -6,6 +6,7 @@ import {
   cachedLyrics,
   LYRICS_CHANGED_EVENT,
   lyricsMeta,
+  openExternalUrl,
   rememberLyrics,
 } from "../../lib/lyrics";
 import {
@@ -135,6 +136,7 @@ export function LyricsPanel({
   const trackArtist = track?.id === trackId ? track.artist : undefined;
   const trackAlbum = track?.id === trackId ? track.album : undefined;
   const trackDuration = track?.id === trackId ? track.duration : undefined;
+  const trackIsrc = track?.id === trackId ? track.isrc : undefined;
 
   const meta = useMemo(() => {
     if (trackTitle === undefined) return undefined;
@@ -143,8 +145,9 @@ export function LyricsPanel({
       artist: trackArtist ?? "",
       album: trackAlbum ?? "",
       duration: trackDuration,
+      isrc: trackIsrc,
     });
-  }, [trackTitle, trackArtist, trackAlbum, trackDuration]);
+  }, [trackTitle, trackArtist, trackAlbum, trackDuration, trackIsrc]);
 
   const [reloadKey, setReloadKey] = useState(0);
   const [lyrics, setLyrics] = useState<Lyrics | null>(
@@ -206,24 +209,48 @@ export function LyricsPanel({
           !alreadyWordSynced &&
           meta
         ) {
-          void api
-            .getLyrics(trackId, meta, "lyricsplus")
-            .then((upgraded) => {
+          void (async () => {
+            const hasInitialContent = Boolean(
+              value.synced?.length || value.plain?.trim(),
+            );
+            let fallbackUpgrade: Lyrics | null = null;
+
+            for (const candidateProvider of ["lyricsplus", "lrcred"] as const) {
               if (cancelled) return;
-              const hasWords = Boolean(
-                upgraded.synced?.some((line) => line.syllables?.length),
-              );
-              const hasFallbackContent =
-                !value.synced?.length &&
-                !value.plain &&
-                Boolean(upgraded.synced?.length || upgraded.plain);
-              if (hasWords || hasFallbackContent) {
-                rememberLyrics(trackId, upgraded, "auto");
-                rememberLyrics(trackId, upgraded, "lyricsplus");
-                setLyrics(upgraded);
+              try {
+                const upgraded = await api.getLyrics(
+                  trackId,
+                  meta,
+                  candidateProvider,
+                );
+                if (cancelled) return;
+                const hasWords = Boolean(
+                  upgraded.synced?.some((line) => line.syllables?.length),
+                );
+                if (hasWords) {
+                  rememberLyrics(trackId, upgraded, "auto");
+                  rememberLyrics(trackId, upgraded, candidateProvider);
+                  setLyrics(upgraded);
+                  return;
+                }
+                if (
+                  !hasInitialContent &&
+                  !fallbackUpgrade &&
+                  Boolean(upgraded.synced?.length || upgraded.plain?.trim())
+                ) {
+                  rememberLyrics(trackId, upgraded, candidateProvider);
+                  fallbackUpgrade = upgraded;
+                }
+              } catch {
+                // Try the next word-synced provider on error.
               }
-            })
-            .catch(() => {});
+            }
+
+            if (!cancelled && fallbackUpgrade) {
+              rememberLyrics(trackId, fallbackUpgrade, "auto");
+              setLyrics(fallbackUpgrade);
+            }
+          })();
         }
       })
       .catch((err: unknown) => {
@@ -1277,6 +1304,23 @@ export function LyricsPanel({
               Written by {lyrics.songWriters.join(", ")}
             </div>
           ) : null}
+          {effectiveLyrics?.source === "lrcred" ? (
+            <div className={styles.lyricsCredits}>
+              Lyrics provided by{" "}
+              <a
+                href={effectiveLyrics.sourceUrl ?? "https://lrc.red"}
+                className={styles.lyricsCreditLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(event) => {
+                  event.preventDefault();
+                  openExternalUrl(effectiveLyrics.sourceUrl ?? "https://lrc.red");
+                }}
+              >
+                lrc.red
+              </a>
+            </div>
+          ) : null}
         </div>
       </div>
     );
@@ -1285,6 +1329,23 @@ export function LyricsPanel({
       <div className={`${styles.lyricsScroll} ${className}`} ref={scrollerRef}>
         <AlignStatusBanner trackId={trackId} />
         <div className={styles.lyricsPlain}>{lyrics.plain}</div>
+        {effectiveLyrics?.source === "lrcred" ? (
+          <div className={styles.lyricsCredits}>
+            Lyrics provided by{" "}
+            <a
+              href={effectiveLyrics.sourceUrl ?? "https://lrc.red"}
+              className={styles.lyricsCreditLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(event) => {
+                event.preventDefault();
+                openExternalUrl(effectiveLyrics.sourceUrl ?? "https://lrc.red");
+              }}
+            >
+              lrc.red
+            </a>
+          </div>
+        ) : null}
       </div>
     );
   } else {

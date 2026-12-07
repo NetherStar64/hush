@@ -25,8 +25,13 @@ import styles from "../../styles/lyrics.module.css";
 
 function isRemoteSource(
   source: LyricsSource | undefined,
-): source is "server" | "lrclib" | "lyricsplus" {
-  return source === "server" || source === "lrclib" || source === "lyricsplus";
+): source is "server" | "lrclib" | "lyricsplus" | "lrcred" {
+  return (
+    source === "server" ||
+    source === "lrclib" ||
+    source === "lyricsplus" ||
+    source === "lrcred"
+  );
 }
 
 interface LyricsSourceMenuProps {

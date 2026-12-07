@@ -38,6 +38,7 @@ import {
   lyricsMeta,
   lyricsToLrcLines,
   notifyLyricsChanged,
+  openExternalUrl,
   orderLrcLines,
   parseLrcTime,
   rememberLyrics,
@@ -46,6 +47,7 @@ import { normalizeLines } from "../lib/lyricsEngine";
 import type {
   LrcLine,
   LrcMeta,
+  Lyrics,
   LyricsSource,
   Song,
 } from "../lib/types";
@@ -158,6 +160,7 @@ export function LyricsEditorView() {
   const [editorMode, setEditorMode] = useState<"lines" | "words">("lines");
   const [baseMeta, setBaseMeta] = useState<LrcMeta | null>(null);
   const [source, setSource] = useState<LyricsSource>("none");
+  const [sourceUrl, setSourceUrl] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -234,6 +237,7 @@ export function LyricsEditorView() {
               artist: activeTrack.artist ?? "",
               album: activeTrack.album ?? "",
               duration: activeTrack.duration,
+              isrc: activeTrack.isrc ?? songResult?.isrc,
             })
           : songResult
             ? lyricsMeta(songResult)
@@ -249,8 +253,9 @@ export function LyricsEditorView() {
         }
       }
 
-      // Match LyricsPanel's exact auto-upgrade to LyricsPlus for word-synced
-      // lyrics so the editor and player always operate on the exact same timings.
+      // Match LyricsPanel's exact auto-upgrade to LyricsPlus / lrc.red for
+      // word-synced lyrics so the editor and player always operate on the exact
+      // same timings.
       if (
         !cancelled &&
         loadedLyrics &&
@@ -259,22 +264,45 @@ export function LyricsEditorView() {
         !loadedLyrics.synced?.some((line) => line.syllables?.length) &&
         reqMeta
       ) {
-        try {
-          const upgraded = await api.getLyrics(trackId, reqMeta, "lyricsplus");
-          const hasWords = Boolean(
-            upgraded.synced?.some((line) => line.syllables?.length),
-          );
-          const hasFallback =
-            !loadedLyrics.synced?.length &&
-            !loadedLyrics.plain &&
-            Boolean(upgraded.synced?.length || upgraded.plain);
-          if (hasWords || hasFallback) {
-            rememberLyrics(trackId, upgraded, "auto");
-            rememberLyrics(trackId, upgraded, "lyricsplus");
-            loadedLyrics = upgraded;
+        const hasInitialContent = Boolean(
+          loadedLyrics.synced?.length || loadedLyrics.plain?.trim(),
+        );
+        let fallbackUpgrade: Lyrics | null = null;
+
+        for (const candidateProvider of ["lyricsplus", "lrcred"] as const) {
+          if (cancelled) break;
+          try {
+            const upgraded = await api.getLyrics(
+              trackId,
+              reqMeta,
+              candidateProvider,
+            );
+            const hasWords = Boolean(
+              upgraded.synced?.some((line) => line.syllables?.length),
+            );
+            if (hasWords) {
+              rememberLyrics(trackId, upgraded, "auto");
+              rememberLyrics(trackId, upgraded, candidateProvider);
+              loadedLyrics = upgraded;
+              fallbackUpgrade = null;
+              break;
+            }
+            if (
+              !hasInitialContent &&
+              !fallbackUpgrade &&
+              Boolean(upgraded.synced?.length || upgraded.plain?.trim())
+            ) {
+              rememberLyrics(trackId, upgraded, candidateProvider);
+              fallbackUpgrade = upgraded;
+            }
+          } catch {
+            // Try the next word-synced provider on error.
           }
-        } catch {
-          // Keep initial lyrics if LyricsPlus upgrade fails.
+        }
+
+        if (!cancelled && fallbackUpgrade) {
+          rememberLyrics(trackId, fallbackUpgrade, "auto");
+          loadedLyrics = fallbackUpgrade;
         }
       }
       if (cancelled) return;
@@ -310,6 +338,7 @@ export function LyricsEditorView() {
       });
       const resolvedSource = hasContent ? loadedLyrics?.source ?? "server" : "none";
       setSource(resolvedSource);
+      setSourceUrl(hasContent ? loadedLyrics?.sourceUrl ?? null : null);
       setResolvedLyrics({
         trackId,
         source: resolvedSource,
@@ -1122,15 +1151,37 @@ export function LyricsEditorView() {
         </div>
       ) : null}
 
-      {source === "lyricsplus" || source === "lrclib" || source === "server" ? (
+      {source === "lyricsplus" ||
+      source === "lrcred" ||
+      source === "lrclib" ||
+      source === "server" ? (
         <div className={styles.banner}>
           <Info size={15} />
           <span>
-            {source === "lyricsplus"
-              ? "These lyrics come from LyricsPlus. Saving stores a local copy that overrides the provider inside hush."
-              : source === "lrclib"
-                ? "These lyrics come from LRCLIB. Saving stores a local copy that overrides the provider inside hush."
-                : "These lyrics come from the server. Saving stores a local copy that overrides the server version inside hush."}
+            {source === "lrcred" ? (
+              <>
+                These lyrics come from{" "}
+                <a
+                  href={sourceUrl ?? "https://lrc.red"}
+                  className={styles.bannerLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    openExternalUrl(sourceUrl ?? "https://lrc.red");
+                  }}
+                >
+                  lrc.red
+                </a>
+                . Saving stores a local copy that overrides the provider inside hush.
+              </>
+            ) : source === "lyricsplus" ? (
+              "These lyrics come from LyricsPlus. Saving stores a local copy that overrides the provider inside hush."
+            ) : source === "lrclib" ? (
+              "These lyrics come from LRCLIB. Saving stores a local copy that overrides the provider inside hush."
+            ) : (
+              "These lyrics come from the server. Saving stores a local copy that overrides the server version inside hush."
+            )}
           </span>
         </div>
       ) : null}

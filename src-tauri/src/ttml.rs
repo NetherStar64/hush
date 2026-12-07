@@ -554,6 +554,7 @@ pub fn parse(xml: &str) -> Option<Lyrics> {
         artist: None,
         album: None,
         source: LyricsSource::Local,
+        source_url: None,
         song_writers: (!song_writers.is_empty()).then_some(song_writers),
     })
 }
