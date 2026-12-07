@@ -303,9 +303,13 @@ impl LrcRed {
         // and songwriter credits.
         match self.get_text(&format!("{BASE_URL}/s/{isrc}.ttml")).await {
             TextOutcome::Ok(xml) => {
-                if let Some(lyrics) =
-                    parse_ttml_lyrics(&xml, &page_url, title.clone(), artist.clone(), album.clone())
-                {
+                if let Some(lyrics) = parse_ttml_lyrics(
+                    &xml,
+                    &page_url,
+                    title.clone(),
+                    artist.clone(),
+                    album.clone(),
+                ) {
                     return FetchOutcome::Hit(lyrics);
                 }
             }
@@ -316,9 +320,7 @@ impl LrcRed {
         // Fall back to LRC if TTML existed but failed to parse.
         match self.get_text(&format!("{BASE_URL}/s/{isrc}.lrc")).await {
             TextOutcome::Ok(lrc_text) => {
-                if let Some(lyrics) =
-                    parse_lrc_lyrics(&lrc_text, &page_url, title, artist, album)
-                {
+                if let Some(lyrics) = parse_lrc_lyrics(&lrc_text, &page_url, title, artist, album) {
                     return FetchOutcome::Hit(lyrics);
                 }
                 FetchOutcome::Miss
