@@ -35,7 +35,7 @@ const MAX_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(300);
 const USER_AGENT: &str = concat!(
     "hush/",
     env!("CARGO_PKG_VERSION"),
-    " (https://github.com/highimnoah/hush; 82332877+highimnoah@users.noreply.github.com)"
+    " (https://github.com/highimnoah/hush; 63533734+NetherStar64@users.noreply.github.com)"
 );
 
 #[derive(Debug, Deserialize)]
