@@ -33,6 +33,9 @@ jobs:
       - name: Frontend build
         run: npm run build
 
+      - name: Initial bundle budget
+        run: npm run check:bundle
+
   relay:
     name: Relay (hush-sync)
     runs-on: ubuntu-22.04

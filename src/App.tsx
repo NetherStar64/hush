@@ -9,9 +9,7 @@ import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { Artwork } from "./components/ui/Artwork";
 import { CommandPalette } from "./components/ui/CommandPalette";
-import { EqualizerModal } from "./components/ui/EqualizerModal";
 import { JamReactionsOverlay } from "./components/ui/JamReactions";
-import { MetadataInspector } from "./components/ui/MetadataInspector";
 import { SongContextMenu } from "./components/ui/SongContextMenu";
 import { Loading } from "./components/ui/States";
 import { ToastHost } from "./components/ui/ToastHost";
@@ -26,6 +24,8 @@ import {
 } from "./lib/volume";
 import { setSpectrumBands } from "./lib/spectrum";
 import type { RepeatMode } from "./lib/types";
+import { useEqModal } from "./store/eq";
+import { useInspector } from "./store/inspector";
 import { useOffline } from "./store/offline";
 import { usePlayer } from "./store/player";
 import { useSession } from "./store/session";
@@ -34,6 +34,17 @@ import { useToast } from "./store/toast";
 import { useUpdater } from "./store/updater";
 import styles from "./styles/layout.module.css";
 import ui from "./styles/ui.module.css";
+
+const EqualizerModal = lazy(() =>
+  import("./components/ui/EqualizerModal").then((module) => ({
+    default: module.EqualizerModal,
+  })),
+);
+const MetadataInspector = lazy(() =>
+  import("./components/ui/MetadataInspector").then((module) => ({
+    default: module.MetadataInspector,
+  })),
+);
 
 const Home = lazy(() =>
   import("./views/Home").then((module) => ({ default: module.Home })),
@@ -453,6 +464,8 @@ function AppShell() {
   const repeat = usePlayer((state) => state.repeat);
   const error = usePlayer((state) => state.error);
   const clearError = usePlayer((state) => state.clearError);
+  const equalizerOpen = useEqModal((state) => state.open);
+  const inspectorOpen = useInspector((state) => state.target !== null);
 
   // Keep an open mini player in sync when the main window changes modes.
   useEffect(() => {
@@ -540,8 +553,10 @@ function AppShell() {
       <NowPlaying />
       <QueuePanel />
       <SongContextMenu />
-      <EqualizerModal />
-      <MetadataInspector />
+      <Suspense fallback={null}>
+        {equalizerOpen ? <EqualizerModal /> : null}
+        {inspectorOpen ? <MetadataInspector /> : null}
+      </Suspense>
       <CommandPalette />
       <JamReactionsOverlay />
       <ToastHost />

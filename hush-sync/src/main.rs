@@ -20,6 +20,42 @@ use tokio_tungstenite::tungstenite::Message;
 type RelayState = Arc<Mutex<RelayInner>>;
 type CoverStore = Arc<Mutex<HashMap<String, StoredCover>>>;
 
+const MAX_CONNECTIONS: usize = 128;
+const OUTGOING_QUEUE_CAPACITY: usize = 32;
+const MAX_WS_MESSAGE_SIZE: usize = 64 * 1024;
+const CONNECTION_HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn websocket_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_WS_MESSAGE_SIZE))
+        .max_frame_size(Some(MAX_WS_MESSAGE_SIZE))
+}
+
+fn try_connection_permit(
+    connections: &Arc<tokio::sync::Semaphore>,
+) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    connections.clone().try_acquire_owned().ok()
+}
+
+#[derive(Clone)]
+struct ClientTx {
+    tx: mpsc::Sender<ServerMessage>,
+    overloaded: watch::Sender<bool>,
+}
+
+impl ClientTx {
+    fn send(&self, message: ServerMessage) -> bool {
+        match self.tx.try_send(message) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.overloaded.send_replace(true);
+                false
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct RelayInner {
     rooms: HashMap<String, Room>,
@@ -33,7 +69,7 @@ struct ClientEntry {
     track: Option<SessionTrack>,
     playing: bool,
     room_code: Option<String>,
-    tx: mpsc::UnboundedSender<ServerMessage>,
+    tx: ClientTx,
 }
 
 /// A cover uploaded by a hush client. The bytes are kept in memory only so
@@ -92,7 +128,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PrefixedStream<S> {
 
 struct MemberEntry {
     name: String,
-    tx: mpsc::UnboundedSender<ServerMessage>,
+    tx: ClientTx,
 }
 
 struct Room {
@@ -309,6 +345,7 @@ async fn main() {
     );
     let state: RelayState = Arc::new(Mutex::new(RelayInner::default()));
     let covers: CoverStore = Arc::new(Mutex::new(HashMap::new()));
+    let connections = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     let (restart_tx, mut restart_rx) = watch::channel(false);
 
     if update_cfg.enabled {
@@ -355,9 +392,14 @@ async fn main() {
             accepted = listener.accept() => {
                 match accepted {
                     Ok((stream, _)) => {
+                        let Some(permit) = try_connection_permit(&connections) else {
+                            drop(stream);
+                            continue;
+                        };
                         let state = state.clone();
                         let covers = covers.clone();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             handle_connection(stream, state, covers).await;
                         });
                     }
@@ -692,13 +734,18 @@ async fn handle_cover_http(
 }
 
 async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverStore) {
-    let (head, head_len, buffered, stream) = match read_request_head(stream).await {
-        Ok(parts) => parts,
-        Err(err) => {
-            eprintln!("[hush-sync] read error: {err}");
-            return;
-        }
-    };
+    let (head, head_len, buffered, stream) =
+        match tokio::time::timeout(CONNECTION_HEADER_TIMEOUT, read_request_head(stream)).await {
+            Err(_) => {
+                eprintln!("[hush-sync] request header timed out");
+                return;
+            }
+            Ok(Ok(parts)) => parts,
+            Ok(Err(err)) => {
+                eprintln!("[hush-sync] read error: {err}");
+                return;
+            }
+        };
 
     let first_line = head.lines().next().unwrap_or_default();
     let mut request = first_line.split_whitespace();
@@ -749,30 +796,42 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
         prefix: std::io::Cursor::new(buffered),
         inner: stream,
     };
-    let ws = match tokio_tungstenite::accept_async(stream).await {
-        Ok(ws) => ws,
-        Err(err) => {
-            eprintln!("[hush-sync] handshake failed: {err}");
-            return;
-        }
-    };
+    let ws =
+        match tokio_tungstenite::accept_async_with_config(stream, Some(websocket_config())).await {
+            Ok(ws) => ws,
+            Err(err) => {
+                eprintln!("[hush-sync] handshake failed: {err}");
+                return;
+            }
+        };
 
     let (mut sink, mut source) = ws.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<ServerMessage>();
+    let (tx, mut rx) = mpsc::channel::<ServerMessage>(OUTGOING_QUEUE_CAPACITY);
+    let (overloaded_tx, mut overloaded_rx) = watch::channel(false);
+    let client_tx = ClientTx {
+        tx,
+        overloaded: overloaded_tx,
+    };
     let writer = tokio::spawn(async move {
         while let Some(message) = rx.recv().await {
             let text = match serde_json::to_string(&message) {
                 Ok(text) => text,
                 Err(_) => continue,
             };
-            if sink.send(Message::Text(text.into())).await.is_err() {
-                break;
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                sink.send(Message::Text(text.into())),
+            )
+            .await
+            {
+                Ok(Ok(())) => {}
+                _ => break,
             }
         }
     });
 
     let id = format!("{:016x}", rand::random::<u64>());
-    let _ = tx.send(ServerMessage::Welcome { id: id.clone() });
+    let _ = client_tx.send(ServerMessage::Welcome { id: id.clone() });
 
     let mut name = "Listener".to_string();
     {
@@ -786,12 +845,25 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 track: None,
                 playing: false,
                 room_code: None,
-                tx: tx.clone(),
+                tx: client_tx.clone(),
             },
         );
     }
 
-    while let Some(frame) = source.next().await {
+    loop {
+        let next_frame = tokio::select! {
+            changed = overloaded_rx.changed() => {
+                if changed.is_err() || *overloaded_rx.borrow() {
+                    eprintln!("[hush-sync] disconnecting slow client {id}");
+                    break;
+                }
+                continue;
+            }
+            frame = source.next() => frame,
+        };
+        let Some(frame) = next_frame else {
+            break;
+        };
         let frame = match frame {
             Ok(frame) => frame,
             Err(err) => {
@@ -809,7 +881,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
         let message: ClientMessage = match serde_json::from_str(&text) {
             Ok(message) => message,
             Err(_) => {
-                let _ = tx.send(ServerMessage::Error {
+                let _ = client_tx.send(ServerMessage::Error {
                     message: "invalid message".into(),
                 });
                 continue;
@@ -824,7 +896,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 is_private,
             } => {
                 if protocol != PROTOCOL_VERSION {
-                    let _ = tx.send(ServerMessage::Error {
+                    let _ = client_tx.send(ServerMessage::Error {
                         message: format!(
                             "protocol mismatch (relay {PROTOCOL_VERSION}, client {protocol})"
                         ),
@@ -865,7 +937,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                     .and_then(|c| c.room_code.as_ref())
                     .is_some()
                 {
-                    let _ = tx.send(ServerMessage::Error {
+                    let _ = client_tx.send(ServerMessage::Error {
                         message: "already in a session".into(),
                     });
                     continue;
@@ -887,7 +959,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                     id.clone(),
                     MemberEntry {
                         name: name.clone(),
-                        tx: tx.clone(),
+                        tx: client_tx.clone(),
                     },
                 );
                 let members = room.member_list();
@@ -899,8 +971,8 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 }
                 drop(guard);
 
-                let _ = tx.send(ServerMessage::Created { code: code.clone() });
-                let _ = tx.send(ServerMessage::Joined {
+                let _ = client_tx.send(ServerMessage::Created { code: code.clone() });
+                let _ = client_tx.send(ServerMessage::Joined {
                     code: code.clone(),
                     host_id: id.clone(),
                     members,
@@ -918,20 +990,20 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                     .and_then(|c| c.room_code.as_ref())
                     .is_some()
                 {
-                    let _ = tx.send(ServerMessage::Error {
+                    let _ = client_tx.send(ServerMessage::Error {
                         message: "already in a session".into(),
                     });
                     continue;
                 }
 
                 let Some(room) = guard.rooms.get_mut(&code) else {
-                    let _ = tx.send(ServerMessage::Error {
+                    let _ = client_tx.send(ServerMessage::Error {
                         message: "session not found".into(),
                     });
                     continue;
                 };
                 if room.members.len() >= MAX_MEMBERS {
-                    let _ = tx.send(ServerMessage::Error {
+                    let _ = client_tx.send(ServerMessage::Error {
                         message: "session is full".into(),
                     });
                     continue;
@@ -942,7 +1014,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                     id.clone(),
                     MemberEntry {
                         name: name.clone(),
-                        tx: tx.clone(),
+                        tx: client_tx.clone(),
                     },
                 );
                 let members = room.member_list();
@@ -966,7 +1038,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 }
                 drop(guard);
 
-                let _ = tx.send(ServerMessage::Joined {
+                let _ = client_tx.send(ServerMessage::Joined {
                     code: code.clone(),
                     host_id,
                     members,
@@ -975,14 +1047,14 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                     is_private,
                 });
                 if let Some(state) = last_state {
-                    let _ = tx.send(ServerMessage::State { state });
+                    let _ = client_tx.send(ServerMessage::State { state });
                 }
                 eprintln!("[hush-sync] {name} joined room {code}");
             }
             ClientMessage::JoinUser { target_id } => {
                 let mut guard = state.lock().await;
                 if target_id == id {
-                    let _ = tx.send(ServerMessage::Error {
+                    let _ = client_tx.send(ServerMessage::Error {
                         message: "cannot join your own session".into(),
                     });
                     continue;
@@ -993,7 +1065,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                     .and_then(|c| c.room_code.as_ref())
                     .is_some()
                 {
-                    let _ = tx.send(ServerMessage::Error {
+                    let _ = client_tx.send(ServerMessage::Error {
                         message: "already in a session".into(),
                     });
                     continue;
@@ -1011,14 +1083,14 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                         )
                     })
                 else {
-                    let _ = tx.send(ServerMessage::Error {
+                    let _ = client_tx.send(ServerMessage::Error {
                         message: "listener is no longer online".into(),
                     });
                     continue;
                 };
 
                 if my_server.is_some() && target_server.is_some() && my_server != target_server {
-                    let _ = tx.send(ServerMessage::Error {
+                    let _ = client_tx.send(ServerMessage::Error {
                         message: "listener is on a different server".into(),
                     });
                     continue;
@@ -1026,19 +1098,19 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
 
                 if let Some(existing_code) = target_room {
                     let Some(room) = guard.rooms.get_mut(&existing_code) else {
-                        let _ = tx.send(ServerMessage::Error {
+                        let _ = client_tx.send(ServerMessage::Error {
                             message: "session not found".into(),
                         });
                         continue;
                     };
                     if room.is_private {
-                        let _ = tx.send(ServerMessage::Error {
+                        let _ = client_tx.send(ServerMessage::Error {
                             message: "that session is private".into(),
                         });
                         continue;
                     }
                     if room.members.len() >= MAX_MEMBERS {
-                        let _ = tx.send(ServerMessage::Error {
+                        let _ = client_tx.send(ServerMessage::Error {
                             message: "session is full".into(),
                         });
                         continue;
@@ -1048,7 +1120,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                         id.clone(),
                         MemberEntry {
                             name: name.clone(),
-                            tx: tx.clone(),
+                            tx: client_tx.clone(),
                         },
                     );
                     let members = room.member_list();
@@ -1072,7 +1144,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                     }
                     drop(guard);
 
-                    let _ = tx.send(ServerMessage::Joined {
+                    let _ = client_tx.send(ServerMessage::Joined {
                         code: existing_code.clone(),
                         host_id,
                         members,
@@ -1081,12 +1153,12 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                         is_private,
                     });
                     if let Some(state) = last_state {
-                        let _ = tx.send(ServerMessage::State { state });
+                        let _ = client_tx.send(ServerMessage::State { state });
                     }
                     eprintln!("[hush-sync] {name} joined {target_name}'s room {existing_code}");
                 } else {
                     if target_private {
-                        let _ = tx.send(ServerMessage::Error {
+                        let _ = client_tx.send(ServerMessage::Error {
                             message: "that listener is in a private session".into(),
                         });
                         continue;
@@ -1113,7 +1185,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                         id.clone(),
                         MemberEntry {
                             name: name.clone(),
-                            tx: tx.clone(),
+                            tx: client_tx.clone(),
                         },
                     );
                     let members = room.member_list();
@@ -1136,7 +1208,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                         reactions_enabled,
                         is_private: false,
                     });
-                    let _ = tx.send(ServerMessage::Joined {
+                    let _ = client_tx.send(ServerMessage::Joined {
                         code: code.clone(),
                         host_id: target_id,
                         members,
@@ -1162,7 +1234,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                     continue;
                 };
                 if room.host_id != id {
-                    let _ = tx.send(ServerMessage::Error {
+                    let _ = client_tx.send(ServerMessage::Error {
                         message: "only the host can update playback".into(),
                     });
                     continue;
@@ -1218,7 +1290,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                     continue;
                 };
                 if !room.guest_queue_enabled && room.host_id != id {
-                    let _ = tx.send(ServerMessage::Error {
+                    let _ = client_tx.send(ServerMessage::Error {
                         message: "the host has disabled guest queueing".into(),
                     });
                     continue;
@@ -1242,7 +1314,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                     continue;
                 };
                 if room.host_id != id {
-                    let _ = tx.send(ServerMessage::Error {
+                    let _ = client_tx.send(ServerMessage::Error {
                         message: "only the host can change Jam settings".into(),
                     });
                     continue;
@@ -1259,7 +1331,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                     continue;
                 };
                 if room.host_id != id {
-                    let _ = tx.send(ServerMessage::Error {
+                    let _ = client_tx.send(ServerMessage::Error {
                         message: "only the host can change Jam settings".into(),
                     });
                     continue;
@@ -1276,7 +1348,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                     continue;
                 };
                 if room.host_id != id {
-                    let _ = tx.send(ServerMessage::Error {
+                    let _ = client_tx.send(ServerMessage::Error {
                         message: "only the host can change Jam settings".into(),
                     });
                     continue;
@@ -1292,7 +1364,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 let mut kicked = false;
                 if let Some(room) = guard.rooms.get_mut(&code) {
                     if room.host_id != id {
-                        let _ = tx.send(ServerMessage::Error {
+                        let _ = client_tx.send(ServerMessage::Error {
                             message: "only the host can remove listeners".into(),
                         });
                         continue;
@@ -1329,7 +1401,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                     continue;
                 };
                 if room.host_id != id {
-                    let _ = tx.send(ServerMessage::Error {
+                    let _ = client_tx.send(ServerMessage::Error {
                         message: "only the host can hand off DJ control".into(),
                     });
                     continue;
@@ -1386,13 +1458,77 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
         guard.clients.remove(&id);
     }
 
-    drop(tx);
+    drop(client_tx);
     let _ = writer.await;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_client_tx() -> ClientTx {
+        let (tx, _rx) = mpsc::channel(OUTGOING_QUEUE_CAPACITY);
+        let (overloaded, _receiver) = watch::channel(false);
+        ClientTx { tx, overloaded }
+    }
+
+    #[test]
+    fn websocket_payload_and_connection_limits_are_enforced() {
+        let config = websocket_config();
+        assert_eq!(config.max_message_size, Some(MAX_WS_MESSAGE_SIZE));
+        assert_eq!(config.max_frame_size, Some(MAX_WS_MESSAGE_SIZE));
+
+        let connections = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = try_connection_permit(&connections).expect("first connection is admitted");
+        assert!(try_connection_permit(&connections).is_none());
+        drop(permit);
+        assert!(try_connection_permit(&connections).is_some());
+    }
+
+    #[test]
+    fn slow_client_is_marked_for_disconnect_when_its_queue_fills() {
+        let (tx, _rx) = mpsc::channel(1);
+        let (overloaded, mut receiver) = watch::channel(false);
+        let client = ClientTx { tx, overloaded };
+
+        assert!(client.send(ServerMessage::Welcome { id: "first".into() }));
+        assert!(!client.send(ServerMessage::Welcome {
+            id: "second".into()
+        }));
+        assert!(receiver.has_changed().unwrap());
+        assert!(*receiver.borrow_and_update());
+    }
+
+    #[tokio::test]
+    async fn websocket_rejects_oversized_client_messages() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let state = Arc::new(Mutex::new(RelayInner::default()));
+        let covers = Arc::new(Mutex::new(HashMap::new()));
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_connection(stream, state, covers).await;
+        });
+
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+            .await
+            .unwrap();
+        let welcome = tokio::time::timeout(std::time::Duration::from_secs(2), client.next())
+            .await
+            .unwrap();
+        assert!(matches!(welcome, Some(Ok(Message::Text(_)))));
+
+        let oversized = "x".repeat(MAX_WS_MESSAGE_SIZE + 1);
+        let _ = client.send(Message::Text(oversized.into())).await;
+        let disconnected = tokio::time::timeout(std::time::Duration::from_secs(2), client.next())
+            .await
+            .expect("oversized payload is rejected promptly");
+        assert!(matches!(
+            disconnected,
+            None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+        ));
+        server.await.unwrap();
+    }
 
     #[test]
     fn generated_codes_are_unique_and_six_characters() {
@@ -1430,9 +1566,9 @@ mod tests {
     #[test]
     fn public_listeners_scopes_by_server_and_excludes_private() {
         let mut inner = RelayInner::default();
-        let (tx1, _rx1) = mpsc::unbounded_channel();
-        let (tx2, _rx2) = mpsc::unbounded_channel();
-        let (tx3, _rx3) = mpsc::unbounded_channel();
+        let tx1 = test_client_tx();
+        let tx2 = test_client_tx();
+        let tx3 = test_client_tx();
 
         inner.clients.insert(
             "a".into(),

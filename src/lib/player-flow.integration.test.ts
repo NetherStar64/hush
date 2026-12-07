@@ -230,6 +230,43 @@ describe("frontend player IPC flow", () => {
     expect(eventHandlers.size).toBe(0);
   });
 
+  it("recovers playback state after a native load failure", async () => {
+    let failLoad = true;
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "player_load") {
+        return failLoad
+          ? Promise.reject(new Error("server stream unavailable"))
+          : Promise.resolve(undefined);
+      }
+      return Promise.resolve(undefined);
+    });
+
+    usePlayer.getState().playSongs([firstSong]);
+    await vi.waitFor(() => {
+      expect(usePlayer.getState()).toMatchObject({
+        status: "stopped",
+        buffering: false,
+        error: "Error: server stream unavailable",
+      });
+    });
+
+    failLoad = false;
+    usePlayer.getState().playSongs([secondSong]);
+    expect(usePlayer.getState()).toMatchObject({
+      status: "playing",
+      buffering: true,
+      error: null,
+      track: { id: "track-2" },
+    });
+
+    await vi.waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        "player_load",
+        expect.objectContaining({ track: expect.objectContaining({ id: "track-2" }) }),
+      );
+    });
+  });
+
   it("extends a radio queue with unseen similar tracks as it runs low", async () => {
     const fourthSong: Song = { ...firstSong, id: "track-4", title: "Fourth" };
     const fifthSong: Song = { ...firstSong, id: "track-5", title: "Fifth" };

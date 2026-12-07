@@ -91,7 +91,7 @@ Then set the hush relay URL to `wss://sync.example.com`.
 - Anyone with the 6-character code can join a room. Treat codes like a shared secret.
 - The relay sees display names and track metadata/positions, but never Navidrome credentials or audio.
 - Use `wss://` and a firewall for anything beyond a trusted LAN.
-- Rooms are capped at 16 members.
+- Rooms are capped at 16 members. The relay admits up to 128 concurrent TCP connections, limits WebSocket frames/messages to 64 KiB, and disconnects clients whose bounded outbound queue fills. Incomplete HTTP request headers time out after 10 seconds.
 
 ### Discord cover proxy
 
