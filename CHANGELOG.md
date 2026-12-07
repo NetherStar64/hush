@@ -1,59 +1,40 @@
 # Changelog
 
-All notable changes to hush are documented here. The project follows semantic
-versioning once releases are published.
+All notable changes to hush are documented here. The 0.4.8 notes cover the features and fixes accumulated since 0.4.0; the release has not yet been published.
 
-## [0.4.0] — unreleased
-
-### Security
-
-- Server credentials are no longer serialized into the WebView. The frontend
-  receives only `hasToken` / `hasPassword` flags and sends new credentials only
-  when the user changes them.
-- Added a private local credential fallback for Linux sessions without a
-  Secret Service/keyring, with `0600` permissions on Unix.
-- Added tests that assert credentials never appear in serialized public
-  settings or `settings.json`.
-
-### Fixed
-
-- Imported TTML lyrics keep standalone adlib lines as background vocals when the
-  file marks them with `ttm:role="x-bg"` on the `<p>` element (Apple Music's
-  layout) instead of on an inner `<span>`. Word timings are preserved, the
-  parentheses are dropped, and saving from the timing editor no longer loses the
-  background role on reload.
-- Queue entries now have stable identities, so duplicate tracks can be added,
-  removed, reordered, and restored without affecting the wrong occurrence.
-- Scrobbles count actual playing time instead of paused wall-clock time.
-- Restored legacy queues are upgraded with queue identities automatically.
-- The fullscreen ambient backdrop no longer flickers. It is now painted with
-  GPU-composited gradient layers (each rasterised once, then animated purely with
-  `transform`) instead of a per-frame WebGL canvas, whose presentation path
-  flickered under WebKitGTK while the lyrics animated above it. The resolved
-  cover URL also survives queue-driven track updates, so the palette no longer
-  resets to the default between songs.
+## [0.4.8] — unreleased
 
 ### Added
 
-- **hush Rewind** — a local year-in-music recap with total listening time,
-  top artists, tracks and albums, genre and listening-rhythm charts, streaks,
-  a copyable summary, and a year picker. Listening history is stored on-device
-  and can be reset from the Rewind page.
-- **Offline downloads** — download individual tracks from the song context
-  menu or a whole album from the album page, see downloaded tracks marked in
-  every list, play them without a network, and manage storage from
-  **Settings → Offline downloads**.
-- Frontend test suite with Vitest.
-- Relay unit tests and relay checks in CI.
-- Changelog and release-version synchronization for the relay crates.
+- **Server and audio diagnostics** in Settings: test the configured server, inspect GStreamer playback and common decoder availability, see detected audio outputs, and view the latest player error.
+- **Offline download recovery:** show per-track progress, cancel an active transfer, retry a failed transfer, and keep partial files out of the offline library. Clearing the library is disabled while a transfer is active.
+- **Personalized For You radio** based on local listening history and a server metadata catalog, with similar-track radio, previews, and quick-search context actions.
+- **hush Rewind**, a local year-in-music recap with listening totals, favorites, genre and rhythm summaries, streaks, and a copyable summary.
+- **Offline downloads** with a dedicated library for playing and managing saved tracks.
+- **Lyrics improvements:** lrc.red as a lyrics source; the ability to reject an incorrect source for a track; word- and syllable-timed lyrics; LRC/TTML import and export; and optional local ML auto-alignment tools.
+- **Playback tools:** parametric EQ with AutoEQ/EqualizerAPO import and per-device profiles, Smart ReplayGain Auto, a perceptual dB volume scale, audio-device selection, and improved spectrum analysis.
+- Extended release, mastering, contributor, and channel metadata in the metadata inspector.
+- Optional local Discogs-EffNet audio embeddings for experimental recommendation features.
 
 ### Changed
 
-- Redesigned the mini player as a square, cover-art-backed glass card with
-  remaining-time display, volume, shuffle/repeat, lyrics, queue, and
-  minimize/close window controls.
-- Bumped the app, relay, and protocol versions to `0.4.0`.
-- User-agent strings now derive from the crate version instead of hard-coded
-  values.
-- Updated the README for credential storage, offline downloads, tests, and
-  media-control support.
+- Redesigned the mini player and refined the fullscreen player, ambient artwork, lyrics presentation, and player-bar context actions.
+- Improved library search and paging, radio discovery, Listen Together presence and session controls, and local ML alignment caching and progress reporting.
+- Added CI coverage for the Windows app, relay checks, and a frontend initial-bundle-size budget.
+
+### Security and privacy
+
+- Server credentials are excluded from WebView settings data and stored through the OS keyring, with a private local fallback where a keyring is unavailable.
+- The relay uses bounded WebSocket messages and outbound queues, caps concurrent connections, and times out incomplete request headers.
+- Offline downloads are written to temporary files and become playable only after the completed file and index are committed.
+
+### Fixed
+
+- Queue entries use stable identities, so duplicate tracks can be removed, reordered, and restored reliably.
+- Scrobble and Rewind listening time counts actual playback rather than paused wall-clock time.
+- Improved playback recovery, audio-state handling across track transitions, imported TTML background-vocal preservation, and lyrics alignment across pauses and repeated sections.
+- Fixed issues with EQ device changes, ambient backdrop flicker, mini-player layout, and Listen Together relay error guidance.
+
+## Earlier releases
+
+See [GitHub Releases](https://github.com/highimnoah/hush/releases) for earlier release artifacts and notes.

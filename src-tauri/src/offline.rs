@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tokio::sync::watch;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::{HushError, Result};
@@ -55,6 +57,35 @@ struct OfflineIndex {
 pub struct OfflineStore {
     dir: PathBuf,
     tracks: Arc<Mutex<HashMap<String, OfflineTrack>>>,
+    active_downloads: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
+}
+
+/// Cancellation handle for one active offline transfer. Dropping it releases
+/// the track's active slot so the user can retry immediately.
+pub struct OfflineDownload {
+    id: String,
+    store: OfflineStore,
+    cancelled: watch::Receiver<bool>,
+}
+
+impl OfflineDownload {
+    pub async fn cancelled(&mut self) {
+        if !*self.cancelled.borrow() {
+            let _ = self.cancelled.changed().await;
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        *self.cancelled.borrow()
+    }
+}
+
+impl Drop for OfflineDownload {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.store.active_downloads.lock() {
+            active.remove(&self.id);
+        }
+    }
 }
 
 impl OfflineStore {
@@ -85,7 +116,38 @@ impl OfflineStore {
         Self {
             dir,
             tracks: Arc::new(Mutex::new(tracks)),
+            active_downloads: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn start_download(&self, id: &str) -> Result<OfflineDownload> {
+        let mut active = self
+            .active_downloads
+            .lock()
+            .map_err(|_| HushError::Other("Offline download lock poisoned.".into()))?;
+        if active.contains_key(id) {
+            return Err(HushError::Other(
+                "This track is already downloading.".into(),
+            ));
+        }
+        let (sender, receiver) = watch::channel(false);
+        active.insert(id.to_string(), sender);
+        Ok(OfflineDownload {
+            id: id.to_string(),
+            store: self.clone(),
+            cancelled: receiver,
+        })
+    }
+
+    pub fn cancel_download(&self, id: &str) -> bool {
+        self.active_downloads
+            .lock()
+            .ok()
+            .and_then(|active| active.get(id).cloned())
+            .is_some_and(|sender| {
+                sender.send_replace(true);
+                true
+            })
     }
 
     pub fn get(&self, id: &str) -> Option<OfflineTrack> {
@@ -340,6 +402,20 @@ mod tests {
             title: "Song".into(),
             ..TrackInfo::default()
         }
+    }
+
+    #[tokio::test]
+    async fn download_cancellation_releases_the_track_slot() {
+        let dir = temp_dir("cancel");
+        let store = OfflineStore::new(dir.clone());
+        let mut download = store.start_download("track-1").unwrap();
+        assert!(store.start_download("track-1").is_err());
+        assert!(store.cancel_download("track-1"));
+        download.cancelled().await;
+        assert!(download.is_cancelled());
+        drop(download);
+        assert!(store.start_download("track-1").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

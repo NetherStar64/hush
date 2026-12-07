@@ -42,6 +42,7 @@ import type {
   LyricsProvider,
   LyricsSource,
   PersistedPlayerState,
+  PlaybackDiagnostics,
   PlaybackStatus,
   PlayerSnapshot,
   Playlist,
@@ -284,11 +285,15 @@ export const api = {
   playerSetReplayGainAutoAlbum: (album: boolean) =>
     invoke<void>("player_set_replaygain_auto_album", { album }),
   listAudioDevices: () => invoke<AudioDevice[]>("list_audio_devices"),
+  playbackDiagnostics: () =>
+    invoke<PlaybackDiagnostics>("get_playback_diagnostics"),
 
   getPlayerState: () => invoke<PlayerSnapshot>("get_player_state"),
   getCurrentTrack: () => invoke<TrackInfo | null>("get_current_track"),
   downloadTrack: (track: TrackInfo) =>
     invoke<OfflineTrack>("download_track", { track }),
+  cancelOfflineDownload: (id: string) =>
+    invoke<boolean>("cancel_offline_download", { id }),
   listOfflineTracks: () => invoke<OfflineTrack[]>("list_offline_tracks"),
   getOfflineTrack: (id: string) =>
     invoke<OfflineTrack | null>("get_offline_track", { id }),

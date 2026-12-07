@@ -44,6 +44,7 @@ pub async fn download_track(
             "Cannot download a track without an id.".into(),
         ));
     }
+    let mut download = state.offline.start_download(&track.id)?;
     let client = build_server(&state)?;
     let url = client.stream_url(&track.id);
     if url.is_empty() {
@@ -58,7 +59,12 @@ pub async fn download_track(
         .user_agent(concat!("hush/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(60 * 60))
         .build()?;
-    let response = download_http.get(url).send().await?;
+    let response = tokio::select! {
+        _ = download.cancelled() => {
+            return Err(HushError::Other("Download cancelled.".into()));
+        }
+        response = download_http.get(url).send() => response?,
+    };
     if !response.status().is_success() {
         return Err(HushError::Server(format!(
             "The server returned HTTP {} while downloading this track.",
@@ -98,7 +104,16 @@ pub async fn download_track(
         let mut stream = response.bytes_stream();
         let mut downloaded = 0u64;
         let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
-        while let Some(chunk) = stream.next().await {
+        loop {
+            let next_chunk = tokio::select! {
+                _ = download.cancelled() => {
+                    return Err(HushError::Other("Download cancelled.".into()));
+                }
+                chunk = stream.next() => chunk,
+            };
+            let Some(chunk) = next_chunk else {
+                break;
+            };
             let chunk = chunk?;
             tokio::io::AsyncWriteExt::write_all(&mut handle, &chunk).await?;
             downloaded += chunk.len() as u64;
@@ -128,6 +143,10 @@ pub async fn download_track(
             return Err(err);
         }
     };
+    if download.is_cancelled() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(HushError::Other("Download cancelled.".into()));
+    }
     if bytes == 0 {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(HushError::Playback(
@@ -135,6 +154,11 @@ pub async fn download_track(
         ));
     }
     state.offline.commit_from_part(&track, &tmp, file, bytes)
+}
+
+#[tauri::command]
+pub fn cancel_offline_download(state: State<'_, AppState>, id: String) -> bool {
+    state.offline.cancel_download(&id)
 }
 
 #[tauri::command]

@@ -441,6 +441,18 @@ export interface AudioDevice {
   isDefault: boolean;
 }
 
+export interface CodecAvailability {
+  format: string;
+  available: boolean;
+}
+
+export interface PlaybackDiagnostics {
+  gstreamerInitialized: boolean;
+  playbackPipelineAvailable: boolean;
+  audioSinkAvailable: boolean;
+  codecs: CodecAvailability[];
+}
+
 export interface Settings {
   serverUrl: string;
   username: string;

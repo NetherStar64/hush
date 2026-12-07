@@ -1,4 +1,5 @@
 import {
+  Activity,
   ChevronRight,
   Disc3,
   Download,
@@ -31,6 +32,7 @@ import styles from "../styles/settings.module.css";
 import ui from "../styles/ui.module.css";
 import { ArtistImagesSection } from "./settings/ArtistImagesSection";
 import { BetaSection } from "./settings/BetaSection";
+import { DiagnosticsSection } from "./settings/DiagnosticsSection";
 import { DiscordSection } from "./settings/DiscordSection";
 import { OfflineSection } from "./settings/OfflineSection";
 import { PlaybackSection } from "./settings/PlaybackSection";
@@ -42,6 +44,7 @@ import { UpdatesSection } from "./settings/UpdatesSection";
 type SectionKey =
   | "server"
   | "playback"
+  | "diagnostics"
   | "discord"
   | "together"
   | "artistImages"
@@ -68,6 +71,12 @@ const SECTIONS: SectionMeta[] = [
     title: "Playback",
     description: "Audio output, ReplayGain, transitions and resume.",
     icon: <Disc3 size={18} />,
+  },
+  {
+    key: "diagnostics",
+    title: "Diagnostics",
+    description: "Check server connectivity, audio output, and decoders.",
+    icon: <Activity size={18} />,
   },
   {
     key: "artistImages",
@@ -250,7 +259,7 @@ export function SettingsView() {
   };
 
   const handleSave = async (key: SectionKey) => {
-    if (key === "offline" || key === "beta") {
+    if (key === "offline" || key === "beta" || key === "diagnostics") {
       closeSection();
       return;
     }
@@ -394,6 +403,17 @@ export function SettingsView() {
             setAuthMode={setDraftAuthMode}
           />
         )}
+      </SettingsModal>
+
+      <SettingsModal
+        open={activeSection === "diagnostics"}
+        title="Diagnostics"
+        icon={<Activity size={18} />}
+        onClose={closeSection}
+        onSave={() => closeSection()}
+        saveLabel="Done"
+      >
+        <DiagnosticsSection />
       </SettingsModal>
 
       <SettingsModal

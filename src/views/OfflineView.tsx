@@ -2,6 +2,7 @@ import { HardDrive, Play, Shuffle, Trash2 } from "lucide-react";
 import { useEffect } from "react";
 
 import { TrackList } from "../components/library/TrackList";
+import { OfflineTransfers } from "../components/ui/OfflineTransfers";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Loading } from "../components/ui/States";
 import { formatBytes } from "../lib/format";
@@ -15,6 +16,8 @@ export function OfflineView() {
   const tracks = useOffline((state) => state.tracks);
   const info = useOffline((state) => state.info);
   const loading = useOffline((state) => state.loading);
+  const loadError = useOffline((state) => state.loadError);
+  const downloading = useOffline((state) => state.downloading);
   const load = useOffline((state) => state.load);
   const clear = useOffline((state) => state.clear);
   const playSongs = usePlayer((state) => state.playSongs);
@@ -57,7 +60,7 @@ export function OfflineView() {
             type="button"
             className={`${ui.button} ${ui.danger}`}
             onClick={() => void clear()}
-            disabled={!tracks.length}
+            disabled={!tracks.length || Object.keys(downloading).length > 0}
             aria-label="Clear all offline downloads"
           >
             <Trash2 size={15} />
@@ -65,6 +68,14 @@ export function OfflineView() {
           </button>
         </div>
       </div>
+
+      <OfflineTransfers />
+
+      {loadError ? (
+        <div className={styles.offlineError} role="alert">
+          Could not refresh offline downloads: {loadError}
+        </div>
+      ) : null}
 
       {loading && !tracks.length ? (
         <Loading label="Loading offline downloads…" />

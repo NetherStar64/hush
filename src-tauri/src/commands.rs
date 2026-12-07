@@ -105,3 +105,5 @@ mod recommendations;
 pub use recommendations::*;
 mod embeddings;
 pub use embeddings::*;
+mod diagnostics;
+pub use diagnostics::*;

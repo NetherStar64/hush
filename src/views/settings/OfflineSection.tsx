@@ -1,5 +1,6 @@
 import { HardDrive, Trash2 } from "lucide-react";
 
+import { OfflineTransfers } from "../../components/ui/OfflineTransfers";
 import { formatBytes } from "../../lib/format";
 import { useOffline } from "../../store/offline";
 import ui from "../../styles/ui.module.css";
@@ -9,12 +10,15 @@ export function OfflineSection() {
   const tracks = useOffline((state) => state.tracks);
   const info = useOffline((state) => state.info);
   const downloading = useOffline((state) => state.downloading);
+  const loadError = useOffline((state) => state.loadError);
   const clear = useOffline((state) => state.clear);
 
   const activeDownloads = Object.keys(downloading).length;
 
   return (
     <div className={styles.stack}>
+      <OfflineTransfers />
+      {loadError ? <div className={styles.statusError} role="alert">{loadError}</div> : null}
       <div className={styles.rowBetween}>
         <div>
           <div className={styles.rowLabel}>Offline library</div>
@@ -74,7 +78,7 @@ export function OfflineSection() {
           type="button"
           className={`${ui.button} ${ui.danger}`}
           onClick={() => void clear()}
-          disabled={!tracks.length}
+          disabled={!tracks.length || activeDownloads > 0}
         >
           <Trash2 size={14} />
           Clear all downloads

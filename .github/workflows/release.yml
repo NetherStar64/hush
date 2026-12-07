@@ -102,7 +102,7 @@ jobs:
           releaseName: "hush ${{ inputs.tag || github.ref_name }}"
           includeUpdaterJson: true
           releaseBody: |
-            Downloads for hush.
+            Recent additions include server/audio diagnostics and resilient offline downloads with progress, cancellation and retry, alongside personalized radio and the updated lyrics workflow. See CHANGELOG.md at the tagged version for full release notes.
 
             **Linux:** `.deb`, `.AppImage` and an Arch Linux package
             (`.pkg.tar.zst`, install with `sudo pacman -U <file>`). All use
@@ -258,7 +258,7 @@ jobs:
           releaseName: "hush ${{ inputs.tag || github.ref_name }}"
           includeUpdaterJson: true
           releaseBody: |
-            Downloads for hush.
+            Recent additions include server/audio diagnostics and resilient offline downloads with progress, cancellation and retry, alongside personalized radio and the updated lyrics workflow. See CHANGELOG.md at the tagged version for full release notes.
 
             **Linux:** `.deb`, `.AppImage` and an Arch Linux package
             (`.pkg.tar.zst`, install with `sudo pacman -U <file>`). All use

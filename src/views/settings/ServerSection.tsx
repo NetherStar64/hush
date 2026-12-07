@@ -1,5 +1,5 @@
 import { AlertCircle, Check, Server } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { api } from "../../lib/ipc";
 import type {
@@ -11,6 +11,7 @@ import ui from "../../styles/ui.module.css";
 import styles from "../../styles/settings.module.css";
 
 type TestState = "idle" | "testing" | "ok" | "error";
+type InvalidServerField = "url" | "username" | "token" | "salt" | "password";
 
 interface ServerSectionProps {
   form: SettingsForm;
@@ -27,6 +28,12 @@ export function ServerSection({
 }: ServerSectionProps) {
   const [testState, setTestState] = useState<TestState>("idle");
   const [testMessage, setTestMessage] = useState<string | null>(null);
+  const [invalidField, setInvalidField] = useState<InvalidServerField | null>(null);
+  const serverUrlRef = useRef<HTMLInputElement>(null);
+  const usernameRef = useRef<HTMLInputElement>(null);
+  const tokenRef = useRef<HTMLInputElement>(null);
+  const saltRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
 
   const publicSettings = (): Settings => {
     const { password: _password, token: _token, ...settings } = form;
@@ -50,6 +57,58 @@ export function ServerSection({
   };
 
   const handleTest = async () => {
+    setInvalidField(null);
+    const rawUrl = form.serverUrl.trim();
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      serverUrlRef.current?.focus();
+      setInvalidField("url");
+      setTestState("error");
+      setTestMessage("Enter a complete server URL, such as https://music.example.com.");
+      return;
+    }
+    if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
+      serverUrlRef.current?.focus();
+      setInvalidField("url");
+      setTestState("error");
+      setTestMessage("Server URL must use http:// or https://.");
+      return;
+    }
+    if (parsedUrl.username || parsedUrl.password) {
+      serverUrlRef.current?.focus();
+      setInvalidField("url");
+      setTestState("error");
+      setTestMessage("Do not put credentials in the URL. Enter them in the username and authentication fields.");
+      return;
+    }
+    if (!form.username.trim()) {
+      usernameRef.current?.focus();
+      setInvalidField("username");
+      setTestState("error");
+      setTestMessage("Enter the account username for this server.");
+      return;
+    }
+    if (authMode === "token") {
+      const tokenMissing = !form.token.trim() && !form.hasToken;
+      const saltMissing = !form.salt.trim();
+      if (tokenMissing || saltMissing) {
+        const field = tokenMissing ? "token" : "salt";
+        (tokenMissing ? tokenRef : saltRef).current?.focus();
+        setInvalidField(field);
+        setTestState("error");
+        setTestMessage("Enter an API token and its salt, or switch to password authentication.");
+        return;
+      }
+    } else if (!form.password && !form.hasPassword) {
+      passwordRef.current?.focus();
+      setInvalidField("password");
+      setTestState("error");
+      setTestMessage("Enter a password for this server.");
+      return;
+    }
+
     setTestState("testing");
     setTestMessage(null);
     try {
@@ -72,14 +131,28 @@ export function ServerSection({
           Server URL
         </label>
         <input
+          ref={serverUrlRef}
           id="server-url"
+          type="url"
           className={ui.input}
           value={form.serverUrl}
-          onChange={(event) => update({ serverUrl: event.target.value })}
+          onChange={(event) => {
+            update({ serverUrl: event.target.value });
+            setInvalidField(null);
+            setTestState("idle");
+            setTestMessage(null);
+          }}
           placeholder="https://music.example.com"
           spellCheck={false}
-          autoComplete="off"
+          autoComplete="url"
+          autoCapitalize="none"
+          autoCorrect="off"
+          aria-invalid={invalidField === "url" ? true : undefined}
+          aria-describedby={invalidField === "url" ? "server-url-help server-test-message" : "server-url-help"}
         />
+        <span className={ui.hint} id="server-url-help">
+          Use the full http(s) address, including any reverse-proxy path. HTTPS is recommended for remote servers.
+        </span>
       </div>
 
       <div className={styles.grid2}>
@@ -88,10 +161,18 @@ export function ServerSection({
             Username
           </label>
           <input
+            ref={usernameRef}
             id="username"
             className={ui.input}
             value={form.username}
-            onChange={(event) => update({ username: event.target.value })}
+            onChange={(event) => {
+              update({ username: event.target.value });
+              setInvalidField(null);
+              setTestState("idle");
+              setTestMessage(null);
+            }}
+            aria-invalid={invalidField === "username" ? true : undefined}
+            aria-describedby={invalidField === "username" ? "server-test-message" : undefined}
             autoComplete="username"
             spellCheck={false}
           />
@@ -113,18 +194,30 @@ export function ServerSection({
 
       <div className={ui.field}>
         <span className={ui.label}>Authentication</span>
-        <div className={ui.segmented} style={{ width: "fit-content" }}>
+        <div className={ui.segmented} style={{ width: "fit-content" }} role="group" aria-label="Authentication method">
           <button
             type="button"
             className={`${ui.segment} ${authMode === "token" ? ui.segmentActive : ""}`}
-            onClick={() => setAuthMode("token")}
+            onClick={() => {
+              setAuthMode("token");
+              setInvalidField(null);
+              setTestState("idle");
+              setTestMessage(null);
+            }}
+            aria-pressed={authMode === "token"}
           >
             API token
           </button>
           <button
             type="button"
             className={`${ui.segment} ${authMode === "password" ? ui.segmentActive : ""}`}
-            onClick={() => setAuthMode("password")}
+            onClick={() => {
+              setAuthMode("password");
+              setInvalidField(null);
+              setTestState("idle");
+              setTestMessage(null);
+            }}
+            aria-pressed={authMode === "password"}
           >
             Password
           </button>
@@ -143,10 +236,18 @@ export function ServerSection({
               Token
             </label>
             <input
+              ref={tokenRef}
               id="token"
               className={ui.input}
               value={form.token}
-              onChange={(event) => update({ token: event.target.value })}
+              onChange={(event) => {
+                update({ token: event.target.value });
+                setInvalidField(null);
+                setTestState("idle");
+                setTestMessage(null);
+              }}
+              aria-invalid={invalidField === "token" ? true : undefined}
+              aria-describedby={invalidField === "token" ? "server-test-message" : undefined}
               placeholder={
                 form.hasToken ? "Saved token — leave blank to keep" : "Paste token"
               }
@@ -159,10 +260,18 @@ export function ServerSection({
               Salt
             </label>
             <input
+              ref={saltRef}
               id="salt"
               className={ui.input}
               value={form.salt}
-              onChange={(event) => update({ salt: event.target.value })}
+              onChange={(event) => {
+                update({ salt: event.target.value });
+                setInvalidField(null);
+                setTestState("idle");
+                setTestMessage(null);
+              }}
+              aria-invalid={invalidField === "salt" ? true : undefined}
+              aria-describedby={invalidField === "salt" ? "server-test-message" : undefined}
               spellCheck={false}
               autoComplete="off"
             />
@@ -174,11 +283,19 @@ export function ServerSection({
             Password
           </label>
           <input
+            ref={passwordRef}
             id="password"
             type="password"
             className={ui.input}
             value={form.password}
-            onChange={(event) => update({ password: event.target.value })}
+            onChange={(event) => {
+              update({ password: event.target.value });
+              setInvalidField(null);
+              setTestState("idle");
+              setTestMessage(null);
+            }}
+            aria-invalid={invalidField === "password" ? true : undefined}
+            aria-describedby={invalidField === "password" ? "server-test-message" : undefined}
             placeholder={
               form.hasPassword
                 ? "Saved password — leave blank to keep"
@@ -199,13 +316,13 @@ export function ServerSection({
           {testState === "testing" ? "Testing…" : "Test connection"}
         </button>
         {testState === "ok" ? (
-          <span className={`${styles.status} ${styles.statusOk}`}>
+          <span className={`${styles.status} ${styles.statusOk}`} role="status" aria-live="polite">
             <Check size={14} />
             {testMessage}
           </span>
         ) : null}
         {testState === "error" ? (
-          <span className={`${styles.status} ${styles.statusError}`}>
+          <span id="server-test-message" className={`${styles.status} ${styles.statusError}`} role="alert">
             <AlertCircle size={14} />
             {testMessage}
           </span>
