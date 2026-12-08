@@ -18,7 +18,7 @@ All notable changes to hush are documented here. The 0.4.8 notes cover the featu
 
 ### Changed
 
-- Redesigned the mini player and refined the fullscreen player, ambient artwork, lyrics presentation, and player-bar context actions.
+- Redesigned the mini player and refined the fullscreen player, ambient artwork, lyrics presentation, and player-bar context actions. Matched the fullscreen artwork and track-info panel to the player bar’s glass background.
 - Improved library search and paging, radio discovery, Listen Together presence and session controls, and local ML alignment caching and progress reporting.
 - Added CI coverage for the Windows app, relay checks, and a frontend initial-bundle-size budget.
 
