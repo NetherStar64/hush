@@ -406,12 +406,19 @@
   flex-direction: column;
   align-items: center;
   gap: 22px;
+  padding: clamp(16px, 2.2vw, 28px);
+  border-radius: 24px;
+  background: rgba(15, 15, 19, 0.86);
+  backdrop-filter: var(--glass-blur-heavy);
+  -webkit-backdrop-filter: var(--glass-blur-heavy);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--glass-specular-strong), var(--glass-shadow-lg);
 }
 
 .ambientArt {
   position: relative;
   z-index: 0;
-  width: min(400px, 46vh);
+  width: min(400px, 46vh, 100%);
   aspect-ratio: 1;
   border-radius: 20px;
   overflow: hidden;
