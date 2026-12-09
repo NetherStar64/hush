@@ -377,6 +377,72 @@ impl OnnxModel {
     }
 
     fn build_session(config: &ModelConfig, provider: ExecutionProvider) -> Result<Session> {
+        #[cfg(feature = "directml")]
+        if provider == ExecutionProvider::DirectMl {
+            return Self::build_directml_session(config);
+        }
+        Self::build_session_inner(config, provider, None, false)
+    }
+
+    #[cfg(feature = "directml")]
+    fn build_directml_session(config: &ModelConfig) -> Result<Session> {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        // Cache the highest DirectML tier that initialized successfully in this
+        // process so subsequent songs skip the ~2-3s failed probe:
+        //   0 = default (configured opt level, metacommands enabled)
+        //   1 = Basic (Level1) + ep.dml.disable_metacommands=1
+        //   2 = Disable (Level0) + ep.dml.disable_metacommands=1
+        static DML_TIER: AtomicU8 = AtomicU8::new(0);
+
+        let start_tier = DML_TIER.load(Ordering::Relaxed);
+        let tiers: [(u8, Option<GraphOptimizationLevel>, bool, &str); 3] = [
+            (0, None, false, "default"),
+            (
+                1,
+                Some(GraphOptimizationLevel::Level1),
+                true,
+                "Basic + metacommands disabled",
+            ),
+            (
+                2,
+                Some(GraphOptimizationLevel::Disable),
+                true,
+                "Disable + metacommands disabled",
+            ),
+        ];
+
+        let mut last_err = None;
+        for &(tier, opt_override, disable_mc, label) in &tiers {
+            if tier < start_tier {
+                continue;
+            }
+            match Self::build_session_inner(
+                config,
+                ExecutionProvider::DirectMl,
+                opt_override,
+                disable_mc,
+            ) {
+                Ok(session) => {
+                    if tier > start_tier {
+                        DML_TIER.store(tier, Ordering::Relaxed);
+                    }
+                    return Ok(session);
+                }
+                Err(err) => {
+                    log::warn!("DirectML session init ({label}) failed: {err}");
+                    last_err = Some(err);
+                }
+            }
+        }
+        Err(last_err.expect("DirectML tier list is non-empty"))
+    }
+
+    fn build_session_inner(
+        config: &ModelConfig,
+        provider: ExecutionProvider,
+        opt_level_override: Option<GraphOptimizationLevel>,
+        disable_dml_metacommands: bool,
+    ) -> Result<Session> {
         let model_err = |e: ort::Error<_>| CharonError::Model(e.to_string());
         let opts = &config.onnx;
         let threads = opts.intra_threads.unwrap_or_else(|| {
@@ -384,19 +450,33 @@ impl OnnxModel {
                 .map(|n| n.get())
                 .unwrap_or(4)
         });
-        let level = match opts.optimization_level {
+        let level = opt_level_override.unwrap_or(match opts.optimization_level {
             OptimizationLevel::Disable => GraphOptimizationLevel::Disable,
             OptimizationLevel::Basic => GraphOptimizationLevel::Level1,
             OptimizationLevel::Extended => GraphOptimizationLevel::Level2,
             OptimizationLevel::All => GraphOptimizationLevel::Level3,
+        });
+        // DirectML requires memory pattern disabled and sequential execution.
+        let memory_pattern = if provider == ExecutionProvider::DirectMl {
+            false
+        } else {
+            opts.memory_pattern
         };
         let mut builder = Session::builder()?
             .with_optimization_level(level)
             .map_err(model_err)?
             .with_intra_threads(threads)
             .map_err(model_err)?
-            .with_memory_pattern(opts.memory_pattern)
+            .with_memory_pattern(memory_pattern)
             .map_err(model_err)?;
+        if provider == ExecutionProvider::DirectMl {
+            builder = builder.with_parallel_execution(false).map_err(model_err)?;
+            if disable_dml_metacommands {
+                builder = builder
+                    .with_config_entry("ep.dml.disable_metacommands", "1")
+                    .map_err(model_err)?;
+            }
+        }
         if !opts.disabled_optimizers.is_empty() {
             builder = builder
                 .with_disabled_optimizers(opts.disabled_optimizers.join(";"))
@@ -415,7 +495,12 @@ impl OnnxModel {
                 {
                     builder
                         .with_execution_providers([
-                            ort::ep::DirectML::default().build().error_on_failure(),
+                            ort::ep::DirectML::default()
+                                .with_performance_preference(
+                                    ort::ep::directml::PerformancePreference::HighPerformance,
+                                )
+                                .build()
+                                .error_on_failure(),
                             cpu,
                         ])
                         .map_err(model_err)?
