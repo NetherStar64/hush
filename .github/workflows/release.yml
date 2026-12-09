@@ -255,14 +255,6 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: node scripts/set-version.mjs
 
-      # Tauri validates resource globs in hush's build script before regular
-      # dependencies finish compiling. Build once with resources disabled so
-      # ort-sys stages its provider libraries into target/release first.
-      - name: Stage ONNX Runtime provider libraries
-        env:
-          TAURI_CONFIG: '{"bundle":{"resources":null}}'
-        run: cargo check --release --manifest-path src-tauri/Cargo.toml
-
       - name: Build and publish
         uses: tauri-apps/tauri-action@v0
         env:
