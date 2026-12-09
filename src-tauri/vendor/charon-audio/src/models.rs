@@ -377,6 +377,55 @@ impl OnnxModel {
     }
 
     fn build_session(config: &ModelConfig, provider: ExecutionProvider) -> Result<Session> {
+        #[cfg(feature = "directml")]
+        if provider == ExecutionProvider::DirectMl {
+            return Self::build_directml_session(config);
+        }
+        Self::build_session_inner(config, provider, None, false)
+    }
+
+    #[cfg(feature = "directml")]
+    fn build_directml_session(config: &ModelConfig) -> Result<Session> {
+        // Try normal DirectML first (with mem-pattern disabled and sequential
+        // execution as required by DirectML). Some drivers (notably Intel iGPU
+        // D3D12 drivers) reject fused graphs or metacommands during
+        // `DmlGraphFusionHelper` with E_INVALIDARG (0x80070057); fall back to
+        // disabling metacommands / graph fusion before giving up on GPU.
+        match Self::build_session_inner(config, ExecutionProvider::DirectMl, None, false) {
+            Ok(session) => Ok(session),
+            Err(first_err) => {
+                log::warn!(
+                    "DirectML session init failed ({first_err}); retrying with metacommands disabled and Basic optimization"
+                );
+                match Self::build_session_inner(
+                    config,
+                    ExecutionProvider::DirectMl,
+                    Some(GraphOptimizationLevel::Level1),
+                    true,
+                ) {
+                    Ok(session) => Ok(session),
+                    Err(second_err) => {
+                        log::warn!(
+                            "DirectML Basic-opt retry failed ({second_err}); retrying with graph optimization disabled"
+                        );
+                        Self::build_session_inner(
+                            config,
+                            ExecutionProvider::DirectMl,
+                            Some(GraphOptimizationLevel::Disable),
+                            true,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fn build_session_inner(
+        config: &ModelConfig,
+        provider: ExecutionProvider,
+        opt_level_override: Option<GraphOptimizationLevel>,
+        disable_dml_metacommands: bool,
+    ) -> Result<Session> {
         let model_err = |e: ort::Error<_>| CharonError::Model(e.to_string());
         let opts = &config.onnx;
         let threads = opts.intra_threads.unwrap_or_else(|| {
@@ -384,19 +433,33 @@ impl OnnxModel {
                 .map(|n| n.get())
                 .unwrap_or(4)
         });
-        let level = match opts.optimization_level {
+        let level = opt_level_override.unwrap_or(match opts.optimization_level {
             OptimizationLevel::Disable => GraphOptimizationLevel::Disable,
             OptimizationLevel::Basic => GraphOptimizationLevel::Level1,
             OptimizationLevel::Extended => GraphOptimizationLevel::Level2,
             OptimizationLevel::All => GraphOptimizationLevel::Level3,
+        });
+        // DirectML requires memory pattern disabled and sequential execution.
+        let memory_pattern = if provider == ExecutionProvider::DirectMl {
+            false
+        } else {
+            opts.memory_pattern
         };
         let mut builder = Session::builder()?
             .with_optimization_level(level)
             .map_err(model_err)?
             .with_intra_threads(threads)
             .map_err(model_err)?
-            .with_memory_pattern(opts.memory_pattern)
+            .with_memory_pattern(memory_pattern)
             .map_err(model_err)?;
+        if provider == ExecutionProvider::DirectMl {
+            builder = builder.with_parallel_execution(false).map_err(model_err)?;
+            if disable_dml_metacommands {
+                builder = builder
+                    .with_config_entry("ep.dml.disable_metacommands", "1")
+                    .map_err(model_err)?;
+            }
+        }
         if !opts.disabled_optimizers.is_empty() {
             builder = builder
                 .with_disabled_optimizers(opts.disabled_optimizers.join(";"))
@@ -415,7 +478,12 @@ impl OnnxModel {
                 {
                     builder
                         .with_execution_providers([
-                            ort::ep::DirectML::default().build().error_on_failure(),
+                            ort::ep::DirectML::default()
+                                .with_performance_preference(
+                                    ort::ep::directml::PerformancePreference::HighPerformance,
+                                )
+                                .build()
+                                .error_on_failure(),
                             cpu,
                         ])
                         .map_err(model_err)?
