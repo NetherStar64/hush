@@ -24,14 +24,74 @@ Download the latest release from [GitHub Releases](https://github.com/highimnoah
 
 For a first connection, open **Settings → Music server**, enter the full `http://` or `https://` server URL (including any reverse-proxy path), username, and either an API token with its salt or a password. Keep credentials out of the URL. Use **Test connection** before saving. HTTPS is recommended when connecting over an untrusted network.
 
-## Develop
+## Develop and build locally
 
-Install Node.js 22+, Rust stable, and the native Tauri and GStreamer development dependencies for your platform. See the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and your distribution's GStreamer development package documentation.
+Install Node.js 22+, Rust stable, and the native Tauri development dependencies for your platform. See the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Linux builds also need GStreamer development libraries and the GStreamer plugins used at runtime; see your distribution's package documentation. Windows builds need the MSVC Rust toolchain, WebView2, and the 64-bit MSVC GStreamer development/runtime package.
+
+Install frontend dependencies, then run the desktop app in development mode:
 
 ```bash
 npm ci
 npm run tauri:dev
 ```
+
+`npm run build` builds only the frontend; use one of the Tauri/package commands below to build the desktop app.
+
+### Linux
+
+Build both supported Linux bundles (`.deb` and AppImage):
+
+```bash
+npm run tauri:build:linux
+```
+
+To build only the AppImage:
+
+```bash
+npm run tauri:build:appimage
+```
+
+The AppImage commands use the project wrapper, so the bundle uses the host's GStreamer, as the `.deb` does. Outputs are under `src-tauri/target/release/bundle/` (`deb/` and/or `appimage/`).
+
+On Arch Linux, build a native pacman package from the current working tree (run as a regular, non-root user):
+
+```bash
+bash scripts/build-pacman.sh
+```
+
+This requires the Arch `base-devel`, Rust, Node.js/npm, and `pkgconf` packages. The `.pkg.tar.zst` is written to `packaging/arch/`. Alternatively, from that directory, `makepkg -s` builds from the version's source archive.
+
+### Windows
+
+In PowerShell, install the 64-bit MSVC GStreamer development package and `pkg-config`, then point the build at its installation (adjust the path if installed elsewhere). For example, with GStreamer installed at `C:\gstreamer`:
+
+```powershell
+$env:GSTREAMER_1_0_ROOT_MSVC_X86_64 = "C:\gstreamer"
+$env:PKG_CONFIG_PATH = "C:\gstreamer\lib\pkgconfig"
+$env:GST_PLUGIN_PATH = "C:\gstreamer\lib\gstreamer-1.0"
+$env:Path = "C:\gstreamer\bin;$env:Path"
+./scripts/stage-gstreamer.ps1 -GStreamerRoot C:\gstreamer
+npm ci
+npm run tauri:build -- --bundles nsis
+```
+
+This builds the NSIS installer under `src-tauri/target/release/bundle/nsis/`. The staged GStreamer runtime is bundled with the app; WebView2 is required to run it.
+
+To make the supported portable ZIP as well, use the release binary and staged runtime produced above:
+
+```powershell
+$portable = Join-Path $PWD "hush-portable"
+New-Item -ItemType Directory -Force $portable | Out-Null
+Copy-Item "src-tauri\target\release\hush.exe" $portable
+Copy-Item "src-tauri\target\release\*.dll" $portable -ErrorAction SilentlyContinue
+Copy-Item "src-tauri\gstreamer-runtime\bin\*" $portable
+foreach ($dir in @("lib", "libexec", "etc", "share")) {
+  Copy-Item "src-tauri\gstreamer-runtime\$dir" $portable -Recurse
+}
+Compress-Archive -Path "$portable\*" -DestinationPath "hush-windows-portable.zip" -Force
+```
+
+For a portable build on machines without the Visual C++ runtime installed, include the appropriate MSVC runtime DLLs in the ZIP. The release workflow's portable ZIP step shows how it stages those files.
 
 Run checks:
 
@@ -42,8 +102,6 @@ npm run check:bundle
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 cargo test --manifest-path hush-sync/Cargo.toml
 ```
-
-For Linux release bundles, use `npm run tauri:build:linux`. For Windows, stage GStreamer with `scripts/stage-gstreamer.ps1` before building. See `package.json` for other build scripts.
 
 ## Listen Together
 
