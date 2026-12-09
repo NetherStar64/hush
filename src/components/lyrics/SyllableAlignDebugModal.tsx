@@ -11,6 +11,7 @@ import type {
   SyllableAlignDebugResult,
 } from "../../lib/types";
 import { usePlayer } from "../../store/player";
+import { useLyricsProvider } from "../../store/lyrics";
 import styles from "../../styles/lyrics.module.css";
 import ui from "../../styles/ui.module.css";
 import { Modal } from "../ui/Modal";
@@ -243,6 +244,8 @@ export function SyllableAlignDebugModal({
   const [syncMode, setSyncMode] = useState<AlignSyncMode>("syllables");
   const [nwRefine, setNwRefine] = useState(true);
   const [vocalFilter, setVocalFilter] = useState(false);
+  const vocalSeparation = useLyricsProvider((state) => state.alignVocalSeparation);
+  const setVocalSeparation = useLyricsProvider((state) => state.setAlignVocalSeparation);
   const [running, setRunning] = useState(false);
   const [statusText, setStatusText] = useState<string | null>(null);
   const [progressPct, setProgressPct] = useState<number | null>(null);
@@ -359,7 +362,7 @@ export function SyllableAlignDebugModal({
     if (runningRef.current) {
       cancelAlignment();
     }
-  }, [modelId, syncMode, nwRefine, vocalFilter, open]);
+  }, [modelId, syncMode, nwRefine, vocalFilter, vocalSeparation, open]);
 
   const runAlignment = async () => {
     if (!trackId || !lines.length || running) return;
@@ -380,7 +383,9 @@ export function SyllableAlignDebugModal({
         setProgressPct(pctNum);
         if (progress.stage === "downloading") {
           const mb = (progress.downloaded / (1024 * 1024)).toFixed(0);
-          setStatusText(`Downloading model…${pct} (${mb} MB)`);
+          setStatusText(`${vocalSeparation ? "Downloading Whisper / HTDemucs models" : "Downloading Whisper model"}…${pct} (${mb} MB)`);
+        } else if (progress.stage === "separating") {
+          setStatusText(progress.detail ?? "Separating vocals…");
         } else if (progress.stage === "aligning") {
           setStatusText(progress.detail ?? `Aligning…${pct}`);
         } else if (progress.stage === "ready") {
@@ -396,6 +401,7 @@ export function SyllableAlignDebugModal({
         modelId,
         granularity: syncMode === "syllables" ? "syllables" : "words",
         vocalFilter,
+        vocalSeparation,
         nwRefine,
       });
       if (syncMode === "lines") {
@@ -508,10 +514,29 @@ export function SyllableAlignDebugModal({
             <input
               type="checkbox"
               checked={vocalFilter}
-              onChange={(e) => setVocalFilter(e.target.checked)}
+              onChange={(e) => {
+                setVocalFilter(e.target.checked);
+                if (e.target.checked) setVocalSeparation(false);
+              }}
               disabled={running}
             />
             <span>Bandpass (120–4200 Hz)</span>
+          </label>
+
+          <label
+            className={styles.debugCheckbox}
+            title="Use the local HTDemucs vocal stem instead of the full mix. Downloads a 316 MB CPU model and a 174 MB GPU model when DirectML (Windows) or CUDA/cuDNN (Linux) is available; falls back to CPU. May use over 1 GB RAM."
+          >
+            <input
+              type="checkbox"
+              checked={vocalSeparation}
+              onChange={(e) => {
+                setVocalSeparation(e.target.checked);
+                if (e.target.checked) setVocalFilter(false);
+              }}
+              disabled={running}
+            />
+            <span>Separate vocals first (HTDemucs · 316 MB)</span>
           </label>
 
           <div className={styles.debugControlActions}>

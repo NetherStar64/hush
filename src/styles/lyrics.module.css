@@ -632,6 +632,26 @@
   color: var(--danger);
 }
 
+.lineAddActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.lineAddActions .addLine {
+  margin-top: 0;
+}
+
+.empty .lineAddActions {
+  justify-content: center;
+}
+
+.empty .lineAddActions .addLine {
+  margin: 0;
+}
+
 .addLine {
   display: inline-flex;
   align-items: center;
@@ -1936,6 +1956,24 @@
 
 .sourceSwitchOn .sourceSwitchThumb {
   transform: translateX(14px);
+}
+
+.bulkLyricsForm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bulkLyricsTextarea {
+  min-height: 240px;
+  max-height: 55vh;
+}
+
+.bulkLyricsActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 /* ---------- ML Syllable Sync & Acoustic Debug Modal ---------- */

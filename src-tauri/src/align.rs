@@ -12,8 +12,9 @@
 //!    (per-syllable confidence, attention activity curve, and Needleman–Wunsch
 //!    chunk assignment diagnostics).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -21,21 +22,51 @@ use std::sync::{Arc, Mutex, OnceLock};
 use futures_util::StreamExt;
 use gstreamer as gst;
 use gstreamer::prelude::*;
+#[cfg(target_os = "linux")]
+use libloading::Library;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::AsyncWriteExt;
 
 use crate::error::{HushError, Result};
 use crate::server::types::{LyricLine, LyricSyllable};
 
 const SAMPLE_RATE: usize = 16_000;
-const ALIGN_CACHE_SCHEMA_VERSION: &str = "v1";
+const ALIGN_CACHE_SCHEMA_VERSION: &str = "v2";
+const VOCAL_MODEL_FILENAME: &str = "htdemucs.onnx";
+const VOCAL_MODEL_URL: &str =
+    "https://huggingface.co/StemSplitio/htdemucs-onnx/resolve/main/htdemucs.onnx";
+const VOCAL_CPU_MODEL_MIN_BYTES: u64 = 300_000_000;
+const VOCAL_CPU_MODEL_SHA256: &str =
+    "68d0bf16428ef66e692cdff8a9ccf28f1ef3f69440d57e58605a4cc55fcc5e74";
+const VOCAL_GPU_MODEL_FILENAME: &str = "htdemucs_core.onnx";
+const VOCAL_GPU_MODEL_URL: &str =
+    "https://huggingface.co/t4t2k1m/metronitor-htdemucs-coreml/resolve/main/htdemucs_core.onnx";
+const VOCAL_GPU_MODEL_MIN_BYTES: u64 = 160_000_000;
+const VOCAL_GPU_MODEL_SHA256: &str =
+    "dc8666f142743b2421a45d33272552eac744052d26f3f1782452eccb0ea786fd";
 const ALIGN_DISK_CACHE_MAX_FILES: usize = 4096;
 
 /// Cap decoded audio at 15 minutes to keep memory bounded on unusually long files.
 const MAX_PCM_SAMPLES: usize = 15 * 60 * SAMPLE_RATE;
+const MAX_STEREO_PCM_SAMPLES: usize = 15 * 60 * 44_100 * 2;
+
+#[derive(Debug, Clone)]
+pub struct VocalModelPaths {
+    pub cpu_model: PathBuf,
+    pub gpu_model: Option<PathBuf>,
+    gpu_provider: Option<VocalGpuProvider>,
+}
+
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
+enum VocalGpuProvider {
+    Cuda,
+    DirectMl,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum AlignModelId {
@@ -184,7 +215,7 @@ pub struct AlignEngine {
     http: reqwest::Client,
     whisper_states: Arc<Mutex<HashMap<AlignModelId, crate::whisper_align::WhisperState>>>,
     /// In-memory cache of canonical `Words`-granularity `SyllableAlignDebugResult`,
-    /// keyed by `(schema, track_id, model, nw_refine, vocal_filter, text_hash)`.
+    /// keyed by `(schema, track_id, model, nw_refine, vocal_filter, vocal_separation, text_hash)`.
     /// Lines, Words, and Syllables outputs are all derived from this single entry.
     result_cache: Arc<Mutex<HashMap<String, SyllableAlignDebugResult>>>,
     /// Cancellation token for the currently active alignment run.
@@ -280,9 +311,17 @@ impl AlignEngine {
         model_id: AlignModelId,
         nw_refine: bool,
         vocal_filter: bool,
+        vocal_separation: bool,
         lines: &[String],
     ) -> Option<SyllableAlignDebugResult> {
-        let key = align_cache_key(track_id, model_id, nw_refine, vocal_filter, lines);
+        let key = align_cache_key(
+            track_id,
+            model_id,
+            nw_refine,
+            vocal_filter,
+            vocal_separation,
+            lines,
+        );
         if let Some(hit) = self.result_cache.lock().ok()?.get(&key).cloned() {
             return Some(hit);
         }
@@ -307,16 +346,25 @@ impl AlignEngine {
     }
 
     /// Persist a canonical `Words` alignment result into RAM and disk cache.
+    #[allow(clippy::too_many_arguments)]
     pub fn put_cached_result(
         &self,
         track_id: &str,
         model_id: AlignModelId,
         nw_refine: bool,
         vocal_filter: bool,
+        vocal_separation: bool,
         lines: &[String],
         canonical_words: &SyllableAlignDebugResult,
     ) {
-        let key = align_cache_key(track_id, model_id, nw_refine, vocal_filter, lines);
+        let key = align_cache_key(
+            track_id,
+            model_id,
+            nw_refine,
+            vocal_filter,
+            vocal_separation,
+            lines,
+        );
         if let Ok(mut guard) = self.result_cache.lock() {
             if guard.len() >= 64 {
                 guard.clear();
@@ -341,9 +389,17 @@ impl AlignEngine {
         track_id: &str,
         model_id: AlignModelId,
         nw_refine: bool,
+        vocal_separation: bool,
         lines: &[String],
     ) -> Option<Vec<LyricLine>> {
-        let cached = self.get_cached_result(track_id, model_id, nw_refine, false, lines)?;
+        let cached = self.get_cached_result(
+            track_id,
+            model_id,
+            nw_refine,
+            false,
+            vocal_separation,
+            lines,
+        )?;
         Some(debug_result_to_lines(&cached))
     }
 
@@ -492,14 +548,103 @@ impl AlignEngine {
         })
     }
 
-    fn prepare_pcm_blocking(&self, audio_uri: &str, vocal_filter: bool) -> Result<Vec<f32>> {
-        let mut pcm = decode_pcm_16k(audio_uri)?;
+    async fn ensure_vocal_model_asset(
+        &self,
+        app: &AppHandle,
+        model_id: AlignModelId,
+        filename: &str,
+        url: &str,
+        min_bytes: u64,
+        expected_sha256: &str,
+    ) -> Result<PathBuf> {
+        let path = self
+            .download_asset_if_missing(app, model_id, filename, url, min_bytes)
+            .await?;
+        let mut verified = VERIFIED_VOCAL_MODELS
+            .get_or_init(|| Mutex::new(HashSet::new()))
+            .lock()
+            .map_err(|_| HushError::Other("Vocal model verification lock poisoned.".into()))?;
+        if !verified.contains(&path) {
+            let digest = sha256_file(&path)?;
+            if digest != expected_sha256 {
+                let _ = std::fs::remove_file(&path);
+                return Err(HushError::Other(format!(
+                    "The downloaded {filename} model failed its SHA-256 integrity check. Please retry."
+                )));
+            }
+            verified.insert(path.clone());
+        }
+        Ok(path)
+    }
+
+    pub async fn ensure_vocal_models(
+        &self,
+        app: &AppHandle,
+        model_id: AlignModelId,
+    ) -> Result<VocalModelPaths> {
+        register_gpu_provider_libraries(app)?;
+        let cpu_model = self
+            .ensure_vocal_model_asset(
+                app,
+                model_id,
+                VOCAL_MODEL_FILENAME,
+                VOCAL_MODEL_URL,
+                VOCAL_CPU_MODEL_MIN_BYTES,
+                VOCAL_CPU_MODEL_SHA256,
+            )
+            .await?;
+        let gpu_provider = available_vocal_gpu_provider();
+        let gpu_model = if gpu_provider.is_some() {
+            match self
+                .ensure_vocal_model_asset(
+                    app,
+                    model_id,
+                    VOCAL_GPU_MODEL_FILENAME,
+                    VOCAL_GPU_MODEL_URL,
+                    VOCAL_GPU_MODEL_MIN_BYTES,
+                    VOCAL_GPU_MODEL_SHA256,
+                )
+                .await
+            {
+                Ok(path) => Some(path),
+                Err(err) if err.to_string().to_ascii_lowercase().contains("cancel") => {
+                    return Err(err);
+                }
+                Err(err) => {
+                    log::warn!("Could not prepare GPU HTDemucs model ({err}); using CPU");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        Ok(VocalModelPaths {
+            cpu_model,
+            gpu_model,
+            gpu_provider,
+        })
+    }
+
+    fn prepare_pcm_blocking(
+        &self,
+        audio_uri: &str,
+        vocal_filter: bool,
+        vocal_models: Option<&VocalModelPaths>,
+        app: Option<&AppHandle>,
+        model_id: AlignModelId,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Vec<f32>> {
+        let mut pcm = if let Some(models) = vocal_models {
+            separate_vocals_16k(audio_uri, models, app, model_id, cancel)?
+        } else {
+            decode_pcm_16k(audio_uri)?
+        };
         if pcm.len() < SAMPLE_RATE / 2 {
             return Err(HushError::Other(
                 "Decoded audio is too short to align.".into(),
             ));
         }
-        if vocal_filter {
+        if vocal_filter && vocal_models.is_none() {
             apply_vocal_bandpass(&mut pcm);
         }
         Ok(pcm)
@@ -516,11 +661,11 @@ impl AlignEngine {
             .lock()
             .map_err(|_| HushError::Other("Whisper session lock poisoned.".into()))?;
         if let std::collections::hash_map::Entry::Vacant(entry) = guard.entry(key) {
-            let env = shared_ort_env()?;
+            shared_ort_env()?;
             let threads = std::thread::available_parallelism()
                 .map(|n| n.get().clamp(2, 6))
                 .unwrap_or(4);
-            let encoder = Session::builder(env)
+            let encoder = Session::builder()
                 .map_err(|e| HushError::Other(format!("Whisper encoder builder failed: {e}")))?
                 .with_optimization_level(GraphOptimizationLevel::Level3)
                 .map_err(|e| HushError::Other(format!("Whisper encoder opt failed: {e}")))?
@@ -528,7 +673,7 @@ impl AlignEngine {
                 .map_err(|e| HushError::Other(format!("Whisper encoder threads failed: {e}")))?
                 .commit_from_file(&paths.encoder)
                 .map_err(|e| HushError::Other(format!("Failed to load Whisper encoder: {e}")))?;
-            let decoder = Session::builder(env)
+            let decoder = Session::builder()
                 .map_err(|e| HushError::Other(format!("Whisper decoder builder failed: {e}")))?
                 .with_optimization_level(GraphOptimizationLevel::Level3)
                 .map_err(|e| HushError::Other(format!("Whisper decoder opt failed: {e}")))?
@@ -564,7 +709,8 @@ impl AlignEngine {
         audio_uri: &str,
         plain_lines: &[String],
         nw_refine: bool,
-        cancel: &AtomicBool,
+        vocal_models: Option<&VocalModelPaths>,
+        cancel: &Arc<AtomicBool>,
     ) -> Result<Vec<LyricLine>> {
         Self::check_cancelled(cancel)?;
         let non_empty: Vec<String> = plain_lines
@@ -589,7 +735,8 @@ impl AlignEngine {
             })
             .collect();
 
-        let pcm = self.prepare_pcm_blocking(audio_uri, false)?;
+        let pcm =
+            self.prepare_pcm_blocking(audio_uri, false, vocal_models, app, model_id, cancel)?;
         Self::check_cancelled(cancel)?;
 
         if let Some(app_handle) = app {
@@ -645,7 +792,15 @@ impl AlignEngine {
             )
         })?;
 
-        self.put_cached_result(track_id, model_id, nw_refine, false, &non_empty, &canonical);
+        self.put_cached_result(
+            track_id,
+            model_id,
+            nw_refine,
+            false,
+            vocal_models.is_some(),
+            &non_empty,
+            &canonical,
+        );
         Ok(debug_result_to_lines(&canonical))
     }
 
@@ -662,8 +817,10 @@ impl AlignEngine {
         timed_lines: &[LyricLine],
         granularity: AlignGranularity,
         vocal_filter: bool,
+        vocal_separation: bool,
+        vocal_models: Option<&VocalModelPaths>,
         nw_refine: bool,
-        cancel: &AtomicBool,
+        cancel: &Arc<AtomicBool>,
     ) -> Result<SyllableAlignDebugResult> {
         Self::check_cancelled(cancel)?;
         if timed_lines.is_empty() {
@@ -671,7 +828,14 @@ impl AlignEngine {
         }
 
         let plain_lines: Vec<String> = timed_lines.iter().map(|l| l.text.clone()).collect();
-        let pcm = self.prepare_pcm_blocking(audio_uri, vocal_filter)?;
+        let pcm = self.prepare_pcm_blocking(
+            audio_uri,
+            vocal_filter,
+            vocal_models,
+            app,
+            model_id,
+            cancel,
+        )?;
         Self::check_cancelled(cancel)?;
 
         if let Some(app_handle) = app {
@@ -732,6 +896,7 @@ impl AlignEngine {
             model_id,
             nw_refine,
             vocal_filter,
+            vocal_separation,
             &plain_lines,
             &canonical,
         );
@@ -739,13 +904,62 @@ impl AlignEngine {
     }
 }
 
-static ORT_ENV: OnceLock<std::result::Result<ort::environment::Environment, String>> =
-    OnceLock::new();
+static ORT_ENV: OnceLock<()> = OnceLock::new();
+static VERIFIED_VOCAL_MODELS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+static VOCAL_GPU_PROVIDER_DISABLED: AtomicBool = AtomicBool::new(false);
 
-pub(crate) fn shared_ort_env() -> Result<&'static ort::environment::Environment> {
-    let res = ORT_ENV.get_or_init(|| ort::init().build().map_err(|e| e.to_string()));
-    res.as_ref()
-        .map_err(|e| HushError::Other(format!("ONNX environment init failed: {e}")))
+pub(crate) fn shared_ort_env() -> Result<()> {
+    ORT_ENV.get_or_init(|| {
+        ort::init().commit();
+    });
+    Ok(())
+}
+
+#[allow(unused_variables)]
+pub fn register_gpu_provider_libraries(app: &AppHandle) -> Result<()> {
+    shared_ort_env()?;
+    let env = match ort::environment::Environment::current() {
+        Ok(env) => env,
+        Err(err) => {
+            log::warn!("Could not initialize ONNX environment for GPU providers: {err}");
+            return Ok(());
+        }
+    };
+    let resource_dir = match app.path().resource_dir() {
+        Ok(path) => path,
+        Err(err) => {
+            log::warn!("Could not locate app resources for GPU providers: {err}");
+            return Ok(());
+        }
+    };
+    let executable_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(std::path::Path::to_path_buf));
+
+    #[cfg(target_os = "windows")]
+    let (registration_name, filename) = ("DML", "onnxruntime_providers_dml.dll");
+    #[cfg(target_os = "linux")]
+    let (registration_name, filename) = ("CUDA", "libonnxruntime_providers_cuda.so");
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    let _ = (resource_dir, executable_dir);
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        let candidates = [
+            resource_dir.join("onnxruntime").join(filename),
+            resource_dir.join(filename),
+            executable_dir
+                .as_ref()
+                .map(|dir| dir.join(filename))
+                .unwrap_or_default(),
+        ];
+        if let Some(path) = candidates.iter().find(|path| path.is_file()) {
+            if let Err(err) = env.register_ep_library(registration_name, path) {
+                log::warn!("Could not register ONNX {registration_name} provider: {err}");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
@@ -760,6 +974,7 @@ fn align_cache_key(
     model_id: AlignModelId,
     nw_refine: bool,
     vocal_filter: bool,
+    vocal_separation: bool,
     lines: &[String],
 ) -> String {
     let mut hash: u64 = 14695981039346656037;
@@ -776,6 +991,14 @@ fn align_cache_key(
     );
     fnv1a_update(&mut hash, if nw_refine { b"|nw" } else { b"|fast" });
     fnv1a_update(&mut hash, if vocal_filter { b"|bp" } else { b"|raw" });
+    fnv1a_update(
+        &mut hash,
+        if vocal_separation {
+            b"|demucs"
+        } else {
+            b"|mixed"
+        },
+    );
     fnv1a_update(&mut hash, b"|");
     for line in lines {
         let trimmed = line.trim();
@@ -1008,8 +1231,308 @@ fn apply_biquad(samples: &mut [f32], q: Biquad) {
     }
 }
 
+fn sha256_file(path: &std::path::Path) -> Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 128 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+#[cfg(target_os = "linux")]
+fn cuda_runtime_available() -> bool {
+    // The ONNX Runtime CUDA provider requires CUDA 13 and cuDNN at runtime.
+    // Check these loader names before downloading the GPU-only model.
+    unsafe {
+        Library::new("libcudart.so.13").is_ok()
+            && Library::new("libcudnn.so").is_ok()
+            && Library::new("libcublas.so.13").is_ok()
+            && Library::new("libcublasLt.so.13").is_ok()
+            && Library::new("libcurand.so.10").is_ok()
+    }
+}
+
+fn available_vocal_gpu_provider() -> Option<VocalGpuProvider> {
+    if VOCAL_GPU_PROVIDER_DISABLED.load(Ordering::Relaxed) {
+        return None;
+    }
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        let env = ort::environment::Environment::current().ok()?;
+        #[cfg(target_os = "windows")]
+        let provider_name = "DmlExecutionProvider";
+        #[cfg(target_os = "linux")]
+        {
+            if !cuda_runtime_available() {
+                return None;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        let provider_name = "CUDAExecutionProvider";
+        if env.devices().any(|device| {
+            device.ep().ok() == Some(provider_name)
+                && device.hardware_device().ty() == ort::memory::DeviceType::GPU
+        }) {
+            #[cfg(target_os = "windows")]
+            return Some(VocalGpuProvider::DirectMl);
+            #[cfg(target_os = "linux")]
+            return Some(VocalGpuProvider::Cuda);
+        }
+    }
+    None
+}
+
+fn gpu_vocal_separator_config(
+    model_path: &std::path::Path,
+    provider: VocalGpuProvider,
+    threads: usize,
+) -> charon_audio::SeparatorConfig {
+    let mut config = charon_audio::SeparatorConfig::htdemucs_split(model_path)
+        .with_shifts(1)
+        .with_progress(false);
+    config.model.contract = charon_audio::ModelContract::DemucsSplit {
+        mix: "mix".to_string(),
+        spec: "mag".to_string(),
+        time: "wave".to_string(),
+        spec_out: "spec".to_string(),
+    };
+    config.model.onnx.intra_threads = Some(threads);
+    config.model.onnx.execution_provider = match provider {
+        VocalGpuProvider::Cuda => charon_audio::ExecutionProvider::Cuda,
+        VocalGpuProvider::DirectMl => charon_audio::ExecutionProvider::DirectMl,
+    };
+    config
+}
+
+fn new_gpu_vocal_separator(
+    model_path: &std::path::Path,
+    provider: VocalGpuProvider,
+    threads: usize,
+) -> Result<charon_audio::Separator> {
+    charon_audio::Separator::new(gpu_vocal_separator_config(model_path, provider, threads))
+        .map_err(|e| HushError::Other(format!("Could not initialize GPU HTDemucs: {e}")))
+}
+
+fn new_cpu_vocal_separator(
+    model_path: &std::path::Path,
+    threads: usize,
+) -> Result<charon_audio::Separator> {
+    let mut config = charon_audio::SeparatorConfig::htdemucs(model_path)
+        .with_shifts(1)
+        .with_progress(false);
+    config.model.onnx.intra_threads = Some(threads);
+    charon_audio::Separator::new(config)
+        .map_err(|e| HushError::Other(format!("Could not load CPU HTDemucs model: {e}")))
+}
+
+fn vocal_separation_control(
+    app: Option<&AppHandle>,
+    model_id: AlignModelId,
+    cancel: &Arc<AtomicBool>,
+    provider: &str,
+) -> charon_audio::Control {
+    let cancel_token = charon_audio::CancelToken::new();
+    let progress_cancel = cancel_token.clone();
+    let alignment_cancel = Arc::clone(cancel);
+    let progress_app = app.cloned();
+    let progress_provider = provider.to_string();
+    charon_audio::Control::new()
+        .with_cancel(cancel_token)
+        .with_progress(move |progress| {
+            if alignment_cancel.load(Ordering::Relaxed) {
+                progress_cancel.cancel();
+            }
+            if let Some(app) = progress_app.as_ref() {
+                let _ = app.emit(
+                    "align://model-progress",
+                    AlignModelProgress {
+                        model_id,
+                        downloaded: progress.done as u64,
+                        total: Some(progress.total as u64),
+                        stage: "separating".to_string(),
+                        detail: Some(format!(
+                            "Separating vocals on {progress_provider}… {}/{} audio windows",
+                            progress.done, progress.total
+                        )),
+                    },
+                );
+            }
+        })
+}
+
+fn run_vocal_separation(
+    separator: &charon_audio::Separator,
+    audio: &charon_audio::AudioBuffer,
+    sink: &mut VocalsOnlySink,
+    control: &charon_audio::Control,
+) -> charon_audio::Result<()> {
+    let mut source = charon_audio::stream::BufferSource::new(audio);
+    separator.separate_stream(&mut source, sink, control)
+}
+
+fn separate_vocals_16k(
+    audio_uri: &str,
+    models: &VocalModelPaths,
+    app: Option<&AppHandle>,
+    model_id: AlignModelId,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Vec<f32>> {
+    AlignEngine::check_cancelled(cancel)?;
+    let interleaved = decode_pcm_44100_stereo(audio_uri)?;
+    AlignEngine::check_cancelled(cancel)?;
+    let frames = interleaved.len() / 2;
+    if frames < 22_050 {
+        return Err(HushError::Other(
+            "Decoded audio is too short to separate vocals.".into(),
+        ));
+    }
+    let data = ndarray::Array2::from_shape_vec((frames, 2), interleaved)
+        .map_err(|e| HushError::Other(format!("Could not prepare stereo audio: {e}")))?
+        .reversed_axes()
+        .to_owned();
+    let audio = charon_audio::AudioBuffer::new(data, 44_100);
+    shared_ort_env()?;
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 6))
+        .unwrap_or(4);
+    let (separator, provider_name, using_gpu) =
+        if let (Some(path), Some(provider)) = (models.gpu_model.as_deref(), models.gpu_provider) {
+            match new_gpu_vocal_separator(path, provider, threads) {
+                Ok(separator) => {
+                    let provider_name = separator.provider().to_string();
+                    (separator, provider_name, true)
+                }
+                Err(err) => {
+                    VOCAL_GPU_PROVIDER_DISABLED.store(true, Ordering::Relaxed);
+                    log::warn!("GPU vocal separation unavailable ({err}); falling back to CPU");
+                    (
+                        new_cpu_vocal_separator(&models.cpu_model, threads)?,
+                        "CPU fallback".to_string(),
+                        false,
+                    )
+                }
+            }
+        } else {
+            (
+                new_cpu_vocal_separator(&models.cpu_model, threads)?,
+                "CPU".to_string(),
+                false,
+            )
+        };
+
+    let control = vocal_separation_control(app, model_id, cancel, &provider_name);
+    let mut sink = VocalsOnlySink::default();
+    let mut separation_result = run_vocal_separation(&separator, &audio, &mut sink, &control);
+    if let Err(err) = separation_result {
+        AlignEngine::check_cancelled(cancel)?;
+        if !using_gpu {
+            return Err(HushError::Other(format!(
+                "HTDemucs vocal separation failed: {err}"
+            )));
+        }
+
+        VOCAL_GPU_PROVIDER_DISABLED.store(true, Ordering::Relaxed);
+        log::warn!("GPU vocal inference failed ({err}); retrying with CPU");
+        drop(separator);
+        let cpu_separator = new_cpu_vocal_separator(&models.cpu_model, threads)?;
+        sink = VocalsOnlySink::default();
+        let cpu_control = vocal_separation_control(app, model_id, cancel, "CPU fallback");
+        separation_result = run_vocal_separation(&cpu_separator, &audio, &mut sink, &cpu_control);
+        if let Err(cpu_err) = separation_result {
+            AlignEngine::check_cancelled(cancel)?;
+            return Err(HushError::Other(format!(
+                "HTDemucs vocal separation failed on GPU ({err}) and CPU fallback ({cpu_err})"
+            )));
+        }
+    }
+    AlignEngine::check_cancelled(cancel)?;
+    drop(audio);
+    let vocals = sink.into_audio_buffer()?;
+    let mono = vocals
+        .resample(SAMPLE_RATE as u32)
+        .and_then(|buffer| buffer.convert_channels(1))
+        .map_err(|e| HushError::Other(format!("Could not prepare separated vocals: {e}")))?;
+    Ok(mono.data.row(0).to_vec())
+}
+
+#[derive(Default)]
+struct VocalsOnlySink {
+    vocals_stem_index: Option<usize>,
+    sample_rate: u32,
+    channels: usize,
+    left: Vec<f32>,
+    right: Vec<f32>,
+}
+
+impl VocalsOnlySink {
+    fn into_audio_buffer(self) -> Result<charon_audio::AudioBuffer> {
+        let frames = self.left.len();
+        if self.channels != 2 || frames == 0 || self.right.len() != frames {
+            return Err(HushError::Other(
+                "HTDemucs returned an incomplete stereo vocals stem.".into(),
+            ));
+        }
+        let mut data = Vec::with_capacity(frames * 2);
+        data.extend(self.left);
+        data.extend(self.right);
+        let audio = ndarray::Array2::from_shape_vec((2, frames), data)
+            .map_err(|e| HushError::Other(format!("Could not assemble vocals stem: {e}")))?;
+        Ok(charon_audio::AudioBuffer::new(audio, self.sample_rate))
+    }
+}
+
+impl charon_audio::StemSink for VocalsOnlySink {
+    fn begin(
+        &mut self,
+        stems: &[String],
+        channels: usize,
+        sample_rate: u32,
+    ) -> charon_audio::Result<()> {
+        self.vocals_stem_index = stems.iter().position(|stem| stem == "vocals");
+        self.channels = channels;
+        self.sample_rate = sample_rate;
+        if self.vocals_stem_index.is_none() || channels != 2 {
+            return Err(charon_audio::CharonError::InvalidConfig(
+                "HTDemucs must provide a stereo vocals stem.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn write(
+        &mut self,
+        stem: usize,
+        block: ndarray::ArrayView2<'_, f32>,
+    ) -> charon_audio::Result<()> {
+        if Some(stem) == self.vocals_stem_index {
+            self.left.extend(block.row(0).iter().copied());
+            self.right.extend(block.row(1).iter().copied());
+        }
+        Ok(())
+    }
+}
+
 /// Decode any GStreamer-readable URI (local file or HTTP stream) into 16 kHz mono f32 PCM.
 pub(crate) fn decode_pcm_16k(uri: &str) -> Result<Vec<f32>> {
+    decode_pcm_f32(uri, SAMPLE_RATE, 1, MAX_PCM_SAMPLES)
+}
+
+fn decode_pcm_44100_stereo(uri: &str) -> Result<Vec<f32>> {
+    decode_pcm_f32(uri, 44_100, 2, MAX_STEREO_PCM_SAMPLES)
+}
+
+fn decode_pcm_f32(
+    uri: &str,
+    sample_rate: usize,
+    channels: usize,
+    max_samples: usize,
+) -> Result<Vec<f32>> {
     let _ = gst::init();
     let pipeline = gst::Pipeline::new();
     let decode = gst::ElementFactory::make("uridecodebin")
@@ -1024,8 +1547,8 @@ pub(crate) fn decode_pcm_16k(uri: &str) -> Result<Vec<f32>> {
         .map_err(|e| HushError::Other(format!("audioresample failed: {e}")))?;
     let caps = gst::Caps::builder("audio/x-raw")
         .field("format", "F32LE")
-        .field("channels", 1i32)
-        .field("rate", SAMPLE_RATE as i32)
+        .field("channels", channels as i32)
+        .field("rate", sample_rate as i32)
         .build();
     let filter = gst::ElementFactory::make("capsfilter")
         .property("caps", &caps)
@@ -1061,7 +1584,8 @@ pub(crate) fn decode_pcm_16k(uri: &str) -> Result<Vec<f32>> {
         }
     });
 
-    let pcm_acc: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::with_capacity(SAMPLE_RATE * 180)));
+    let pcm_acc: Arc<Mutex<Vec<f32>>> =
+        Arc::new(Mutex::new(Vec::with_capacity(sample_rate * channels * 180)));
     let pcm_probe = Arc::clone(&pcm_acc);
     let src_pad = filter
         .static_pad("src")
@@ -1070,10 +1594,10 @@ pub(crate) fn decode_pcm_16k(uri: &str) -> Result<Vec<f32>> {
         if let Some(buffer) = info.buffer() {
             if let Ok(map) = buffer.map_readable() {
                 if let Ok(mut guard) = pcm_probe.lock() {
-                    if guard.len() < MAX_PCM_SAMPLES {
+                    if guard.len() < max_samples {
                         for &bytes in map.as_slice().as_chunks::<4>().0 {
                             guard.push(f32::from_le_bytes(bytes));
-                            if guard.len() >= MAX_PCM_SAMPLES {
+                            if guard.len() >= max_samples {
                                 break;
                             }
                         }
@@ -1240,6 +1764,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vocals_sink_discards_other_stems_and_preserves_stereo_order() {
+        let mut sink = VocalsOnlySink::default();
+        charon_audio::StemSink::begin(
+            &mut sink,
+            &[
+                "drums".to_string(),
+                "vocals".to_string(),
+                "other".to_string(),
+            ],
+            2,
+            44_100,
+        )
+        .expect("valid HTDemucs stem layout");
+        let non_vocals = ndarray::Array2::from_shape_vec((2, 2), vec![9.0, 9.0, 9.0, 9.0])
+            .expect("valid test block");
+        let vocal_block = ndarray::Array2::from_shape_vec((2, 2), vec![0.1, 0.2, 0.3, 0.4])
+            .expect("valid test block");
+        charon_audio::StemSink::write(&mut sink, 0, non_vocals.view()).expect("non-vocal block");
+        charon_audio::StemSink::write(&mut sink, 1, vocal_block.view()).expect("vocal block");
+
+        let vocals = sink.into_audio_buffer().expect("complete vocals stem");
+        assert_eq!(vocals.data.row(0).to_vec(), vec![0.1, 0.2]);
+        assert_eq!(vocals.data.row(1).to_vec(), vec![0.3, 0.4]);
+    }
+
+    #[test]
+    fn gpu_vocal_model_uses_split_export_tensor_names() {
+        let config = gpu_vocal_separator_config(
+            std::path::Path::new("htdemucs_core.onnx"),
+            VocalGpuProvider::DirectMl,
+            4,
+        );
+        assert_eq!(
+            config.model.onnx.execution_provider,
+            charon_audio::ExecutionProvider::DirectMl
+        );
+        assert_eq!(
+            config.model.sources,
+            vec!["drums", "bass", "other", "vocals"]
+        );
+        assert!(matches!(
+            config.model.contract,
+            charon_audio::ModelContract::DemucsSplit {
+                mix,
+                spec,
+                time,
+                spec_out,
+            } if mix == "mix" && spec == "mag" && time == "wave" && spec_out == "spec"
+        ));
+    }
+
+    #[test]
     fn syllable_splitter_handles_common_english_words() {
         assert_eq!(
             split_word_to_syllables("confident"),
@@ -1338,6 +1914,7 @@ mod tests {
             AlignModelId::WhisperSmall,
             true,
             false,
+            false,
             &lines,
             &sample,
         );
@@ -1345,16 +1922,47 @@ mod tests {
         // Fresh engine instance (empty RAM cache) must hit from disk.
         let engine2 = AlignEngine::new(dir.clone(), reqwest::Client::new());
         let hit = engine2
-            .get_cached_result("track-1", AlignModelId::WhisperSmall, true, false, &lines)
+            .get_cached_result(
+                "track-1",
+                AlignModelId::WhisperSmall,
+                true,
+                false,
+                false,
+                &lines,
+            )
             .expect("disk cache hit");
         assert_eq!(hit.granularity, AlignGranularity::Words);
 
         // Switching NW refine or model must miss.
         assert!(engine2
-            .get_cached_result("track-1", AlignModelId::WhisperSmall, false, false, &lines)
+            .get_cached_result(
+                "track-1",
+                AlignModelId::WhisperSmall,
+                false,
+                false,
+                false,
+                &lines
+            )
             .is_none());
         assert!(engine2
-            .get_cached_result("track-1", AlignModelId::WhisperBase, true, false, &lines)
+            .get_cached_result(
+                "track-1",
+                AlignModelId::WhisperBase,
+                true,
+                false,
+                false,
+                &lines
+            )
+            .is_none());
+        assert!(engine2
+            .get_cached_result(
+                "track-1",
+                AlignModelId::WhisperSmall,
+                true,
+                false,
+                true,
+                &lines
+            )
             .is_none());
 
         // Projecting Words -> Syllables splits "Confident " + "little " + "line" into 6 syllables.
@@ -1369,7 +1977,7 @@ mod tests {
 
         // Deriving line-only output strips syllables cleanly.
         let line_only = engine2
-            .get_cached_lines("track-1", AlignModelId::WhisperSmall, true, &lines)
+            .get_cached_lines("track-1", AlignModelId::WhisperSmall, true, false, &lines)
             .expect("cached lines");
         assert_eq!(line_only.len(), 1);
         assert!(line_only[0].syllables.is_none());

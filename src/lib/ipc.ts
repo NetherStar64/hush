@@ -155,12 +155,14 @@ export const api = {
     plainLines: string[],
     modelId?: AlignModelId,
     nwRefine?: boolean,
+    vocalSeparation?: boolean,
   ) =>
     invoke<LyricLine[]>("auto_align_lyrics_lines", {
       trackId,
       plainLines,
       modelId: modelId ?? null,
       nwRefine: nwRefine ?? null,
+      vocalSeparation: vocalSeparation ?? null,
     }),
   autoAlignLyricsSyllablesDebug: (
     trackId: string,
@@ -169,6 +171,7 @@ export const api = {
       modelId?: AlignModelId;
       granularity?: AlignGranularity;
       vocalFilter?: boolean;
+      vocalSeparation?: boolean;
       nwRefine?: boolean;
     },
   ) =>
@@ -180,6 +183,7 @@ export const api = {
         modelId: options?.modelId ?? null,
         granularity: options?.granularity ?? null,
         vocalFilter: options?.vocalFilter ?? null,
+        vocalSeparation: options?.vocalSeparation ?? null,
         nwRefine: options?.nwRefine ?? null,
       },
     ),

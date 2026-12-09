@@ -9,7 +9,9 @@
       "gstreamer-runtime/lib/": "lib",
       "gstreamer-runtime/libexec/": "libexec",
       "gstreamer-runtime/etc/": "etc",
-      "gstreamer-runtime/share/": "share"
+      "gstreamer-runtime/share/": "share",
+      "target/*/onnxruntime_providers_dml.dll": "onnxruntime/onnxruntime_providers_dml.dll",
+      "target/*/onnxruntime_providers_shared.dll": "onnxruntime/onnxruntime_providers_shared.dll"
     }
   }
 }

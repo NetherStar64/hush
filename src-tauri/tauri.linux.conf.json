@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "target/*/libonnxruntime_providers_cuda.so": "onnxruntime/libonnxruntime_providers_cuda.so",
+      "target/*/libonnxruntime_providers_shared.so": "onnxruntime/libonnxruntime_providers_shared.so"
+    }
+  }
+}

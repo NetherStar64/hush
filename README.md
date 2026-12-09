@@ -109,7 +109,7 @@ Listen Together is optional and requires a running relay. See [`hush-sync/README
 
 ## Privacy
 
-Music credentials stay in the native backend and are stored in the OS keyring where available. Audio streams directly from your music server; the Listen Together relay routes session metadata and playback state, never credentials or audio. Listening history, Rewind data, and recommendation inputs are stored locally. Optional audio embeddings are computed locally and are not sent to a hosted model service.
+Music credentials stay in the native backend and are stored in the OS keyring where available. Audio streams directly from your music server; the Listen Together relay routes session metadata and playback state, never credentials or audio. Listening history, Rewind data, and recommendation inputs are stored locally. Optional audio embeddings and lyric alignment are computed locally and are not sent to a hosted model service. If **Separate vocals first** is enabled for lyric sync, hush downloads the [HTDemucs CPU model](https://huggingface.co/StemSplitio/htdemucs-onnx) (~316 MB) and, when supported hardware is detected, a [GPU-compatible split model](https://huggingface.co/t4t2k1m/metronitor-htdemucs-coreml) (~174 MB). Separation runs on-device and audio is never uploaded. Windows uses DirectML and Linux can use NVIDIA CUDA with compatible CUDA/cuDNN runtime libraries; if GPU setup or inference fails, hush falls back to CPU. macOS currently uses CPU. Separation may take several minutes and use over 1 GB of RAM, and may not improve timing for every mix. Uncheck it to align against the original audio.
 
 ## More
 

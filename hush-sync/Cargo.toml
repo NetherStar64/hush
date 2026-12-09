@@ -1,6 +1,6 @@
 [package]
 name = "hush-sync"
-version = "0.4.9"
+version = "0.5.0"
 edition = "2021"
 description = "Self-hosted coordination relay for hush Listen Together"
 license = "MIT"

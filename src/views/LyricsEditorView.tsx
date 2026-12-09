@@ -15,7 +15,7 @@ import {
   Undo2,
   Upload,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { LyricsSourceMenu } from "../components/lyrics/LyricsSourceMenu";
@@ -27,6 +27,7 @@ import {
   wordLinesToLyricLines,
 } from "../components/lyrics/WordTimingEditor";
 import { ConfirmDialog } from "../components/ui/Dialog";
+import { Modal } from "../components/ui/Modal";
 import { WaveformSeek } from "../components/ui/WaveformSeek";
 import { formatTime } from "../lib/format";
 import { api } from "../lib/ipc";
@@ -173,6 +174,8 @@ export function LyricsEditorView() {
   const [lineRate, setLineRate] = useState<number>(1);
   const [alignStatus, setAlignStatus] = useState<string | null>(null);
   const [syllableDebugOpen, setSyllableDebugOpen] = useState(false);
+  const [pasteLyricsOpen, setPasteLyricsOpen] = useState(false);
+  const [pasteLyricsText, setPasteLyricsText] = useState("");
 
   useEffect(() => {
     return () => {
@@ -196,6 +199,8 @@ export function LyricsEditorView() {
   const mlDebugTools = useLyricsProvider((state) => state.mlDebugTools);
   const alignModelId = useLyricsProvider((state) => state.alignModelId);
   const alignNwRefine = useLyricsProvider((state) => state.alignNwRefine);
+  const alignVocalSeparation = useLyricsProvider((state) => state.alignVocalSeparation);
+  const setAlignVocalSeparation = useLyricsProvider((state) => state.setAlignVocalSeparation);
   const setResolvedLyrics = useLyricsProvider((state) => state.setResolved);
   const playerStatus = usePlayer((state) => state.status);
   const playerPosition = usePlayer((state) => state.position);
@@ -542,6 +547,34 @@ export function LyricsEditorView() {
     setDirty(true);
   }, [pushUndo, selectedId]);
 
+  const handlePasteLyrics = useCallback(
+    (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      const texts = pasteLyricsText
+        .split(/\r\n?|\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      if (!texts.length) {
+        toast("Paste at least one lyric line.");
+        return;
+      }
+
+      pushUndo();
+      const added = texts.map((text) => ({
+        id: editableId(),
+        startMs: null,
+        text,
+      }));
+      setLines((current) => [...current, ...added]);
+      setWordLines([]);
+      setSelectedId(added.at(-1)?.id ?? null);
+      setDirty(true);
+      setPasteLyricsText("");
+      setPasteLyricsOpen(false);
+      toast(`Added ${added.length} untimed lines.`);
+    }, [pasteLyricsText, pushUndo, toast],
+  );
+
   const deleteLine = useCallback(
     (id: string) => {
       pushUndo();
@@ -831,6 +864,10 @@ export function LyricsEditorView() {
               ? ` ${Math.min(100, Math.round((progress.downloaded / progress.total) * 100))}%`
               : "";
           setAlignStatus(`Downloading model…${pct}`);
+        } else if (progress.stage === "separating") {
+          setAlignStatus(progress.detail ?? "Separating vocals…");
+        } else if (progress.stage === "aligning") {
+          setAlignStatus(progress.detail ?? "Aligning…");
         } else if (progress.stage === "ready") {
           setAlignStatus("Aligning…");
         }
@@ -845,6 +882,7 @@ export function LyricsEditorView() {
         nonEmpty.map((l) => l.text),
         alignModelId,
         alignNwRefine,
+        alignVocalSeparation,
       );
       if (!aligned.length) {
         toast("Auto-sync did not produce any timestamps.");
@@ -875,7 +913,7 @@ export function LyricsEditorView() {
       unlisten?.();
       setAlignStatus(null);
     }
-  }, [trackId, alignStatus, toast, source, setResolvedLyrics, alignModelId, alignNwRefine]);
+  }, [trackId, alignStatus, toast, source, setResolvedLyrics, alignModelId, alignNwRefine, alignVocalSeparation]);
 
   const requestBack = () => {
     if (dirty) {
@@ -1092,6 +1130,20 @@ export function LyricsEditorView() {
           </button>
         </div>
         <div className={styles.toolGroup}>
+          {mlLyricsEnabled ? (
+            <label
+              className={styles.debugCheckbox}
+              title="Download the 316 MB CPU model and, when DirectML (Windows) or CUDA/cuDNN (Linux) is available, a 174 MB GPU model. Align against the isolated vocal stem; this can help masking but may soften consonants and use over 1 GB RAM."
+            >
+              <input
+                type="checkbox"
+                checked={alignVocalSeparation}
+                onChange={(event) => setAlignVocalSeparation(event.target.checked)}
+                disabled={Boolean(alignStatus)}
+              />
+              <span>Separate vocals first</span>
+            </label>
+          ) : null}
           {mlLyricsEnabled ? (
             <button
               type="button"
@@ -1318,10 +1370,20 @@ export function LyricsEditorView() {
         })}
 
         {lines.length ? (
-          <button type="button" className={styles.addLine} onClick={addLine}>
-            <Plus size={14} />
-            Add line
-          </button>
+          <div className={styles.lineAddActions}>
+            <button type="button" className={styles.addLine} onClick={addLine}>
+              <Plus size={14} />
+              Add line
+            </button>
+            <button
+              type="button"
+              className={styles.addLine}
+              onClick={() => setPasteLyricsOpen(true)}
+            >
+              <Upload size={14} />
+              Paste lyrics
+            </button>
+          </div>
         ) : null}
       </div>
 
@@ -1329,11 +1391,21 @@ export function LyricsEditorView() {
         <div className={styles.empty}>
           <div className={styles.emptyTitle}>No lyrics yet</div>
           Add lines to sync them with the track, import an .lrc file, or paste
-          lyrics line by line.
-          <button type="button" className={styles.addLine} onClick={addLine}>
-            <Plus size={14} />
-            Add first line
-          </button>
+          all your lyrics at once.
+          <div className={styles.lineAddActions}>
+            <button type="button" className={styles.addLine} onClick={addLine}>
+              <Plus size={14} />
+              Add first line
+            </button>
+            <button
+              type="button"
+              className={styles.addLine}
+              onClick={() => setPasteLyricsOpen(true)}
+            >
+              <Upload size={14} />
+              Paste lyrics
+            </button>
+          </div>
         </div>
       ) : null}
 
@@ -1348,6 +1420,47 @@ export function LyricsEditorView() {
       ) : null}
         </>
       )}
+
+      <Modal
+        open={pasteLyricsOpen}
+        title="Paste lyrics"
+        onClose={() => setPasteLyricsOpen(false)}
+      >
+        <div className={ui.modalTitle}>Paste lyrics</div>
+        <form className={styles.bulkLyricsForm} onSubmit={handlePasteLyrics}>
+          <label className={ui.label} htmlFor="bulk-lyrics-input">
+            Lyrics, one line per lyric line
+          </label>
+          <textarea
+            id="bulk-lyrics-input"
+            name="lyrics"
+            className={`${ui.textarea} ${styles.bulkLyricsTextarea}`}
+            value={pasteLyricsText}
+            onChange={(event) => setPasteLyricsText(event.target.value)}
+            rows={12}
+            required
+            data-autofocus
+            aria-describedby="bulk-lyrics-hint"
+            placeholder="Paste the full lyrics here…"
+          />
+          <p id="bulk-lyrics-hint" className={ui.hint}>
+            Blank lines are ignored. The lyrics will be appended as untimed lines;
+            use Import .lrc for lyrics that already have timestamps.
+          </p>
+          <div className={styles.bulkLyricsActions}>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.ghost}`}
+              onClick={() => setPasteLyricsOpen(false)}
+            >
+              Cancel
+            </button>
+            <button type="submit" className={`${ui.button} ${ui.primary}`}>
+              Add lines
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {mlLyricsEnabled && mlDebugTools ? (
         <SyllableAlignDebugModal

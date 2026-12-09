@@ -1,0 +1,42 @@
+[package]
+name = "charon-audio"
+version = "0.1.2-hush.1"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+description = "Rust music source separation pipeline for ONNX models"
+repository = "https://github.com/Valkyra-Labs/charon-audio"
+autobins = false
+autotests = false
+autoexamples = false
+autobenches = false
+
+[lib]
+name = "charon_audio"
+path = "src/lib.rs"
+
+[features]
+default = []
+ort-backend = ["dep:ort"]
+coreml = ["ort-backend", "ort?/coreml", "dep:sha2"]
+cuda = ["ort-backend", "ort?/cuda"]
+directml = ["ort-backend", "ort?/directml"]
+realtime = ["dep:cpal"]
+decode = ["dep:symphonia"]
+
+[dependencies]
+ort = { version = "=2.0.0-rc.13", optional = true, default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-rustls", "api-27"] }
+symphonia = { version = "0.6", optional = true, default-features = false, features = ["opt-simd", "all-meta", "adpcm", "alac", "flac", "mp1", "mp2", "mp3", "pcm", "vorbis", "aiff", "caf", "isomp4", "mkv", "ogg", "wav"] }
+rubato = "0.15"
+hound = "3.5"
+flacenc = { version = "0.5", default-features = false, features = ["par"] }
+cpal = { version = "0.15", optional = true }
+ndarray = { version = "0.15", features = ["rayon"] }
+realfft = "3.5"
+sha2 = { version = "0.10", optional = true }
+rayon = "1.10"
+thiserror = "1.0"
+log = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+indicatif = "0.17"
+walkdir = "2.5"

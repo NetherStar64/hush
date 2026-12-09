@@ -13,6 +13,7 @@ const ML_BETA_ENABLED_KEY = "hush.lyrics.mlBetaEnabled";
 const ML_DEBUG_TOOLS_KEY = "hush.lyrics.mlDebugTools";
 const AUTO_ALIGN_KEY = "hush.lyrics.autoAlign";
 const ALIGN_MODEL_KEY = "hush.lyrics.alignModel";
+const ALIGN_VOCAL_SEPARATION_KEY = "hush.lyrics.alignVocalSeparation";
 
 export type LyricsSyncKind = "word" | "line" | "plain" | "none";
 
@@ -149,6 +150,14 @@ function initialAlignNwRefine(): boolean {
   }
 }
 
+function initialAlignVocalSeparation(): boolean {
+  try {
+    return localStorage.getItem(ALIGN_VOCAL_SEPARATION_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 function initialAlignSyncMode(): AlignSyncMode {
   try {
     const saved = localStorage.getItem(ALIGN_SYNC_MODE_KEY);
@@ -176,6 +185,7 @@ interface LyricsProviderStore {
   alignModelId: AlignModelId;
   alignNwRefine: boolean;
   alignSyncMode: AlignSyncMode;
+  alignVocalSeparation: boolean;
   stripLyricsTiming: boolean;
   aligningTrackId: string | null;
   alignStatusText: string | null;
@@ -188,6 +198,7 @@ interface LyricsProviderStore {
   setAlignModelId: (modelId: AlignModelId) => void;
   setAlignNwRefine: (enabled: boolean) => void;
   setAlignSyncMode: (mode: AlignSyncMode) => void;
+  setAlignVocalSeparation: (enabled: boolean) => void;
   setStripLyricsTiming: (enabled: boolean) => void;
   setAligning: (
     trackId: string | null,
@@ -206,6 +217,7 @@ export const useLyricsProvider = create<LyricsProviderStore>((set, get) => ({
   alignModelId: initialAlignModel(),
   alignNwRefine: initialAlignNwRefine(),
   alignSyncMode: initialAlignSyncMode(),
+  alignVocalSeparation: initialAlignVocalSeparation(),
   stripLyricsTiming: initialStripTiming(),
   aligningTrackId: null,
   alignStatusText: null,
@@ -274,6 +286,15 @@ export const useLyricsProvider = create<LyricsProviderStore>((set, get) => ({
       // Storage can be unavailable in private/locked-down contexts.
     }
     set({ alignSyncMode });
+  },
+
+  setAlignVocalSeparation: (alignVocalSeparation) => {
+    try {
+      localStorage.setItem(ALIGN_VOCAL_SEPARATION_KEY, alignVocalSeparation ? "1" : "0");
+    } catch {
+      // Storage can be unavailable in private/locked-down contexts.
+    }
+    set({ alignVocalSeparation });
   },
 
   setStripLyricsTiming: (stripLyricsTiming) => {
