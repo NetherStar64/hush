@@ -2,6 +2,7 @@ import {
   Captions,
   ChevronDown,
   Heart,
+  ListMusic,
   Pause,
   Play,
   Repeat,
@@ -51,6 +52,8 @@ export function NowPlaying() {
   const status = usePlayer((state) => state.status);
   const queue = usePlayer((state) => state.queue);
   const currentIndex = usePlayer((state) => state.currentIndex);
+  const queueOpen = usePlayer((state) => state.queueOpen);
+  const setQueueOpen = usePlayer((state) => state.setQueueOpen);
 
   const toggle = usePlayer((state) => state.toggle);
   const next = usePlayer((state) => state.next);
@@ -171,6 +174,17 @@ export function NowPlaying() {
       >
         <div className={fullscreen.topActions}>
           <JamReactButton className={fullscreen.ctrlBtn} placement="down" />
+
+          <button
+            type="button"
+            className={`${fullscreen.ctrlBtn} ${queueOpen ? fullscreen.ctrlActive : ""}`}
+            onClick={() => setQueueOpen(!queueOpen)}
+            aria-label={queueOpen ? "Close queue" : "Open queue"}
+            aria-pressed={queueOpen}
+            title={queueOpen ? "Close queue" : "Open queue"}
+          >
+            <ListMusic size={19} />
+          </button>
 
           <button
             type="button"

@@ -1,12 +1,11 @@
 import { ArrowRight, Play, Server, Sparkles } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import type { Album, ForYouMode, RewindStats, SearchResults } from "../lib/types";
 import { FOR_YOU_MODES } from "./ForYouView";
 import { useToast } from "../store/toast";
 import forYouStyles from "../styles/foryou.module.css";
-import { formatTime } from "../lib/format";
 import { formatListenTimeLong } from "../lib/rewind";
 import { useConfigured } from "../lib/hooks";
 import { api } from "../lib/ipc";
@@ -14,7 +13,6 @@ import { useAsync, type AsyncState } from "../lib/useAsync";
 import { usePlayer } from "../store/player";
 import { AlbumCard } from "../components/library/AlbumCard";
 import { TrackList } from "../components/library/TrackList";
-import { Artwork } from "../components/ui/Artwork";
 import { AsyncContent } from "../components/ui/AsyncContent";
 import { ErrorState } from "../components/ui/ErrorState";
 import { CardSkeletonGrid } from "../components/ui/States";
@@ -65,46 +63,20 @@ function AlbumShelf({
   );
 }
 
-function ResumeCard() {
-  const track = usePlayer((state) => state.track);
-  const restoredPosition = usePlayer((state) => state.restoredPosition);
-  const position = usePlayer((state) => state.position);
-  const duration = usePlayer((state) => state.duration);
-  const resume = usePlayer((state) => state.resumeRestored);
+const REWIND_BANNER_SEEN_KEY = "hush.home.rewind-banner-seen";
 
-  if (!track || restoredPosition == null) return null;
+function localDayKey(date = new Date()): string {
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
 
-  const total = duration || track.duration || 0;
-  const subtitle = [track.artist, track.album].filter(Boolean).join(" · ");
-
-  return (
-    <section className={styles.resumeCard}>
-      <div className={styles.resumeArt}>
-        <Artwork
-          src={track.coverUrl}
-          coverId={track.coverArt}
-          size={160}
-          alt={track.album ?? ""}
-        />
-      </div>
-      <div className={styles.resumeMain}>
-        <div className={styles.resumeLabel}>Continue listening</div>
-        <div className={styles.resumeTitle}>{track.title}</div>
-        <div className={styles.resumeMeta}>
-          {subtitle ? `${subtitle} · ` : ""}
-          {formatTime(position)} / {formatTime(total)}
-        </div>
-      </div>
-      <button
-        type="button"
-        className={`${ui.button} ${ui.primary}`}
-        onClick={() => resume()}
-      >
-        <Play size={15} fill="currentColor" strokeWidth={0} />
-        Resume
-      </button>
-    </section>
-  );
+function hasSeenRewindBannerToday(): boolean {
+  try {
+    return localStorage.getItem(REWIND_BANNER_SEEN_KEY) === localDayKey();
+  } catch {
+    return false;
+  }
 }
 
 function RewindCard() {
@@ -113,7 +85,18 @@ function RewindCard() {
     [],
   );
   const stats = state.data;
-  if (!stats || stats.totalMs <= 0) return null;
+  const [showToday, setShowToday] = useState(() => !hasSeenRewindBannerToday());
+
+  useEffect(() => {
+    if (!showToday || !stats || stats.totalMs <= 0) return;
+    try {
+      localStorage.setItem(REWIND_BANNER_SEEN_KEY, localDayKey());
+    } catch {
+      // Keep the banner available when storage is disabled.
+    }
+  }, [showToday, stats]);
+
+  if (!showToday || !stats || stats.totalMs <= 0) return null;
 
   const topArtist = stats.topArtists[0]?.name;
 
@@ -280,24 +263,8 @@ export function Home() {
         </div>
       </div>
 
-      <ResumeCard />
       <RewindCard />
       <ForYouStations />
-
-      <AlbumShelf title="Recently added" state={newest} allLink="/albums" />
-      <AlbumShelf title="Recently played" state={recent} allLink="/albums" />
-      <AlbumShelf title="Most played" state={mostPlayed} />
-      {starred.loading || (starred.data?.albums.length ?? 0) > 0 ? (
-        <AlbumShelf
-          title="Starred albums"
-          state={{
-            data: starred.data?.albums ?? null,
-            loading: starred.loading,
-            error: starred.error,
-            reload: starred.reload,
-          }}
-        />
-      ) : null}
 
       <section className={styles.section}>
         <div className={styles.sectionHead}>
@@ -318,6 +285,21 @@ export function Home() {
           }
         </AsyncContent>
       </section>
+
+      <AlbumShelf title="Recently added" state={newest} allLink="/albums" />
+      <AlbumShelf title="Recently played" state={recent} allLink="/albums" />
+      <AlbumShelf title="Most played" state={mostPlayed} />
+      {starred.loading || (starred.data?.albums.length ?? 0) > 0 ? (
+        <AlbumShelf
+          title="Liked albums"
+          state={{
+            data: starred.data?.albums ?? null,
+            loading: starred.loading,
+            error: starred.error,
+            reload: starred.reload,
+          }}
+        />
+      ) : null}
     </div>
   );
 }

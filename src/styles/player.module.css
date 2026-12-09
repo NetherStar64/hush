@@ -411,6 +411,10 @@
   overflow: hidden;
   animation: queue-in 180ms ease;
 }
+.queuePanelFullscreen {
+  top: 14px;
+  bottom: 14px;
+}
 @keyframes queue-in {
   from {
     opacity: 0;

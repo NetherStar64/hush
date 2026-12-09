@@ -15,6 +15,7 @@ import { ExplicitBadge } from "./ui/ExplicitBadge";
 
 export function QueuePanel() {
   const open = usePlayer((state) => state.queueOpen);
+  const fullscreen = usePlayer((state) => state.nowPlayingOpen);
   const setOpen = usePlayer((state) => state.setQueueOpen);
   const queue = usePlayer((state) => state.queue);
   const currentIndex = usePlayer((state) => state.currentIndex);
@@ -79,8 +80,8 @@ export function QueuePanel() {
     <>
     <aside
       className={`${styles.queuePanel} ${
-        closing ? styles.queuePanelClosing : ""
-      }`}
+        fullscreen ? styles.queuePanelFullscreen : ""
+      } ${closing ? styles.queuePanelClosing : ""}`}
       aria-label="Play queue"
     >
       <div className={styles.queueHead}>

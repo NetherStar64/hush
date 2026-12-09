@@ -647,9 +647,8 @@ pub fn aggregate(events: &[PlayEvent], year: i32) -> Rewind {
 
     let mut artist_list: Vec<ArtistAcc> = artists.into_values().collect();
     artist_list.sort_by(|a, b| {
-        b.plays
-            .cmp(&a.plays)
-            .then(b.ms.cmp(&a.ms))
+        b.ms.cmp(&a.ms)
+            .then(b.plays.cmp(&a.plays))
             .then(a.name.cmp(&b.name))
     });
     stats.top_artists = artist_list
@@ -880,6 +879,63 @@ mod tests {
         assert_eq!(stats.days_listened, 4);
         assert_eq!(stats.busiest_day.as_ref().unwrap().date, "2025-01-02");
         assert_eq!(stats.longest_streak, 2);
+    }
+
+    #[test]
+    fn top_artists_are_ranked_by_listen_time_before_play_count() {
+        let events = vec![
+            event(
+                "Short 1",
+                "Artist 37",
+                "Album",
+                "Pop",
+                2025,
+                1,
+                1,
+                10,
+                12 * 60_000 + 20_000,
+            ),
+            event(
+                "Short 2",
+                "Artist 37",
+                "Album",
+                "Pop",
+                2025,
+                1,
+                2,
+                10,
+                12 * 60_000 + 20_000,
+            ),
+            event(
+                "Short 3",
+                "Artist 37",
+                "Album",
+                "Pop",
+                2025,
+                1,
+                3,
+                10,
+                12 * 60_000 + 20_000,
+            ),
+            event(
+                "Long",
+                "Artist 39",
+                "Album",
+                "Pop",
+                2025,
+                1,
+                4,
+                10,
+                39 * 60_000,
+            ),
+        ];
+
+        let stats = aggregate(&events, 2025);
+
+        assert_eq!(stats.top_artists[0].name, "Artist 39");
+        assert_eq!(stats.top_artists[0].ms, 39 * 60_000);
+        assert_eq!(stats.top_artists[1].name, "Artist 37");
+        assert_eq!(stats.top_artists[1].ms, 37 * 60_000);
     }
 
     #[test]
