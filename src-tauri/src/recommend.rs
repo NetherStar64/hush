@@ -987,14 +987,18 @@ impl LinearPreferenceProbe {
 struct SonicTasteModel {
     clusters: Vec<SonicCluster>,
     probe: Option<LinearPreferenceProbe>,
+    /// Confidence in [0, 1] scaled by positive/negative training evidence.
+    probe_confidence: f64,
 }
 
 impl SonicTasteModel {
+    #[allow(clippy::too_many_arguments)]
     fn build(
         cache: &CatalogCache,
         features: &[TrackFeatures],
         profile: &TasteProfile,
         active_anchors: &[(String, f64)],
+        recent_song_ids: &[String],
         skipped_ids: &HashSet<&str>,
         liked_ids: &HashSet<&str>,
         embeddings: &HashMap<String, Vec<f32>>,
@@ -1018,7 +1022,7 @@ impl SonicTasteModel {
             let hist = profile.track_history.get(&song.id);
             let local_plays = hist.map(|h| h.plays).unwrap_or(0);
             let local_skips = hist.map(|h| h.skips).unwrap_or(0);
-            if local_skips > 0 && local_skips >= local_plays {
+            if local_skips >= 2 && local_skips > local_plays {
                 continue;
             }
             let mut w = 0.0;
@@ -1046,76 +1050,154 @@ impl SonicTasteModel {
             return None;
         }
 
-        let clusters = fit_spherical_kmeans(&pos_samples);
+        let mut clusters = fit_spherical_kmeans(&pos_samples);
 
-        // Build labeled dataset for the L2-regularized personal preference probe.
+        // Session mood locking: if the user has recent non-skipped or liked tracks
+        // in the current session with embeddings, softly boost the mood cluster(s)
+        // that match the current session vibe so the radio stays coherent instead of
+        // ping-ponging across all 5 moods.
+        let mut session_vecs: Vec<&[f32]> = Vec::new();
+        for id in liked_ids.iter().take(3) {
+            if let Some(v) = embeddings.get(*id) {
+                session_vecs.push(v.as_slice());
+            }
+        }
+        for id in recent_song_ids.iter().rev().take(3) {
+            if !skipped_ids.contains(id.as_str()) {
+                if let Some(v) = embeddings.get(id.as_str()) {
+                    session_vecs.push(v.as_slice());
+                }
+            }
+        }
+        if !session_vecs.is_empty() && clusters.len() > 1 {
+            let dim = session_vecs[0].len();
+            let mut sess_centroid = vec![0.0_f32; dim];
+            for v in &session_vecs {
+                if v.len() == dim {
+                    for (dst, &val) in sess_centroid.iter_mut().zip(v.iter()) {
+                        *dst += val;
+                    }
+                }
+            }
+            let norm = sess_centroid.iter().map(|&x| x * x).sum::<f32>().sqrt();
+            if norm > 1e-8 {
+                for x in &mut sess_centroid {
+                    *x /= norm;
+                }
+                for c in &mut clusters {
+                    let s_match =
+                        crate::embeddings::cosine_similarity(&c.centroid, &sess_centroid).max(0.0);
+                    // Blend long-term cluster share with active session mood alignment.
+                    c.weight = (c.weight * 0.55 + s_match * 0.45).clamp(0.0, 1.0);
+                }
+                let max_w = clusters
+                    .iter()
+                    .map(|c| c.weight)
+                    .fold(0.0_f64, f64::max)
+                    .max(1e-6);
+                for c in &mut clusters {
+                    c.weight = (c.weight / max_w).clamp(0.0, 1.0);
+                }
+            }
+        }
+
+        // Build labeled dataset for the class-balanced L2-regularized personal
+        // preference probe. Always include a deterministic background sample of
+        // low-affinity unplayed embedded tracks alongside explicit skips to prevent
+        // exposure bias (where skips occur mainly in the user's most-played genre).
         let mut train: Vec<(&[f32], f64, f64)> = Vec::new();
         for &(vec, w) in &pos_samples {
             train.push((vec, 1.0, w.clamp(0.4, 2.5)));
         }
 
-        let mut neg_count = 0usize;
+        let mut explicit_negs: Vec<(&[f32], f64)> = Vec::new();
         for f in features {
             let song = &cache.songs[f.idx];
             let Some(vec) = embeddings.get(&song.id) else {
                 continue;
             };
             if skipped_ids.contains(song.id.as_str()) {
-                train.push((vec.as_slice(), -1.0, 2.2));
-                neg_count += 1;
+                explicit_negs.push((vec.as_slice(), 1.4));
                 continue;
             }
             if let Some(hist) = profile.track_history.get(&song.id) {
-                if hist.skips > 0 && hist.skips >= hist.plays && !f.starred {
-                    train.push((vec.as_slice(), -1.0, 1.3));
-                    neg_count += 1;
+                if hist.skips >= 2 && hist.skips > hist.plays && !f.starred {
+                    explicit_negs.push((vec.as_slice(), 1.0));
                 }
             }
         }
 
-        // If we have enough positives but few explicit skips, add gentle implicit
-        // negatives from zero-affinity unplayed embedded tracks so the probe can
-        // still learn contrast without overfitting.
-        if pos_samples.len() >= 6 && neg_count < 3 {
-            let mut implicit_added = 0usize;
-            let max_implicit = pos_samples.len().min(12);
-            for f in features {
-                if implicit_added >= max_implicit {
-                    break;
-                }
-                let song = &cache.songs[f.idx];
-                if pos_weights.contains_key(song.id.as_str()) || f.starred {
-                    continue;
-                }
-                let Some(vec) = embeddings.get(&song.id) else {
-                    continue;
-                };
-                let a_aff = profile
-                    .artist_affinity
-                    .get(&f.primary_artist)
-                    .copied()
-                    .unwrap_or(0.0);
-                let g_aff = f
-                    .genres
-                    .iter()
-                    .filter_map(|g| profile.genre_affinity.get(g))
-                    .copied()
-                    .fold(0.0_f64, f64::max);
-                if a_aff < 0.05 && g_aff < 0.15 {
-                    train.push((vec.as_slice(), -1.0, 0.35));
-                    neg_count += 1;
-                    implicit_added += 1;
-                }
+        // Gather unplayed, low-affinity embedded tracks across the library as
+        // contrastive background negatives (PU-learning style).
+        let mut bg_pool: Vec<&[f32]> = Vec::new();
+        for f in features {
+            let song = &cache.songs[f.idx];
+            if pos_weights.contains_key(song.id.as_str())
+                || skipped_ids.contains(song.id.as_str())
+                || f.starred
+                || f.server_plays > 0
+            {
+                continue;
+            }
+            if profile.track_history.contains_key(&song.id) {
+                continue;
+            }
+            let Some(vec) = embeddings.get(&song.id) else {
+                continue;
+            };
+            let a_aff = profile
+                .artist_affinity
+                .get(&f.primary_artist)
+                .copied()
+                .unwrap_or(0.0);
+            if a_aff < 0.15 {
+                bg_pool.push(vec.as_slice());
             }
         }
 
-        let probe = if pos_samples.len() >= 4 && neg_count >= 2 {
+        let target_bg = pos_samples.len().clamp(10, 48).min(bg_pool.len());
+        let mut bg_negs: Vec<&[f32]> = Vec::with_capacity(target_bg);
+        if target_bg > 0 {
+            let step = bg_pool.len() as f64 / target_bg as f64;
+            for i in 0..target_bg {
+                let idx = ((i as f64 * step).floor() as usize).min(bg_pool.len() - 1);
+                bg_negs.push(bg_pool[idx]);
+            }
+        }
+
+        // Balance explicit skips vs. background negatives: when explicit skips are
+        // few, cap their share of negative mass so a handful of skips in the user's
+        // favorite genre can't invert the entire genre negative.
+        let bg_total_w = bg_negs.len() as f64 * 0.45;
+        let explicit_raw_w: f64 = explicit_negs.iter().map(|&(_, w)| w).sum();
+        let explicit_scale = if bg_total_w > 0.0 && explicit_raw_w > 0.0 {
+            let max_explicit_share = (explicit_negs.len() as f64 / 20.0).clamp(0.25, 0.70);
+            let max_explicit_w = bg_total_w * (max_explicit_share / (1.0 - max_explicit_share));
+            (max_explicit_w / explicit_raw_w).min(1.0)
+        } else {
+            1.0
+        };
+
+        for (vec, w) in &explicit_negs {
+            train.push((*vec, -1.0, *w * explicit_scale));
+        }
+        for vec in &bg_negs {
+            train.push((*vec, -1.0, 0.45));
+        }
+
+        let total_negs = explicit_negs.len() + bg_negs.len();
+        let probe = if pos_samples.len() >= 4 && total_negs >= 2 {
             fit_logistic_probe(&train)
         } else {
             None
         };
+        let probe_confidence = (pos_samples.len() as f64 / 20.0).clamp(0.35, 1.0);
 
-        Some(Self { clusters, probe })
+        Some(Self {
+            clusters,
+            probe,
+            probe_confidence,
+        })
     }
 
     fn cluster_similarity(&self, vec: &[f32]) -> f64 {
@@ -1123,7 +1205,7 @@ impl SonicTasteModel {
             .iter()
             .map(|c| {
                 let sim = crate::embeddings::cosine_similarity(&c.centroid, vec).max(0.0);
-                sim * (0.88 + 0.12 * c.weight)
+                sim * (0.68 + 0.32 * c.weight)
             })
             .fold(0.0_f64, f64::max)
     }
@@ -1165,9 +1247,11 @@ fn fit_spherical_kmeans(samples: &[(&[f32], f64)]) -> Vec<SonicCluster> {
     }
 
     let mut cluster_weights = vec![0.0_f64; k];
+    let mut cluster_counts = vec![0usize; k];
     for _iter in 0..8 {
         let mut sums = vec![vec![0.0_f32; dim]; k];
         cluster_weights.fill(0.0);
+        cluster_counts.fill(0);
         for &(vec, w) in samples {
             let mut best_c = 0usize;
             let mut best_sim = f64::NEG_INFINITY;
@@ -1179,6 +1263,7 @@ fn fit_spherical_kmeans(samples: &[(&[f32], f64)]) -> Vec<SonicCluster> {
                 }
             }
             cluster_weights[best_c] += w;
+            cluster_counts[best_c] += 1;
             let wf = w as f32;
             for (dst, &val) in sums[best_c].iter_mut().zip(vec.iter()) {
                 *dst += val * wf;
@@ -1197,16 +1282,25 @@ fn fit_spherical_kmeans(samples: &[(&[f32], f64)]) -> Vec<SonicCluster> {
         }
     }
 
+    // Drop singleton outlier clusters when multiple clusters exist so a single
+    // stray listen cannot hijack one of the mood centroids.
+    let has_multi_member = cluster_counts.iter().any(|&c| c >= 2);
+    let min_members = if k > 1 && has_multi_member { 2 } else { 1 };
+
     let max_w = cluster_weights
         .iter()
-        .copied()
+        .zip(cluster_counts.iter())
+        .filter(|(_, &cnt)| cnt >= min_members)
+        .map(|(&w, _)| w)
         .fold(0.0_f64, f64::max)
         .max(1e-6);
+
     centroids
         .into_iter()
         .zip(cluster_weights)
-        .filter(|(_, w)| *w > 0.0)
-        .map(|(centroid, w)| SonicCluster {
+        .zip(cluster_counts)
+        .filter(|((_, w), cnt)| *w > 0.0 && *cnt >= min_members)
+        .map(|((centroid, w), _)| SonicCluster {
             centroid,
             weight: (w / max_w).clamp(0.0, 1.0),
         })
@@ -1384,6 +1478,7 @@ pub fn generate_recommendations(
         &features,
         &profile,
         &active_anchors,
+        &ctx.recent_song_ids,
         &skipped_ids,
         &liked_ids,
         embeddings,
@@ -1407,12 +1502,12 @@ pub fn generate_recommendations(
             }
         }
         if count >= 4 {
-            (sum / count as f64).clamp(0.35, 0.80)
+            (sum / count as f64).clamp(0.35, 0.95)
         } else {
-            0.55
+            0.60
         }
     } else {
-        0.55
+        0.60
     };
 
     // Score every eligible candidate track in the library.
@@ -1537,16 +1632,30 @@ pub fn generate_recommendations(
             0.0
         };
 
+        let sparse_tags_boost = if f.genres.is_empty() && f.contributors.is_empty() {
+            1.25
+        } else if f.genres.is_empty() || f.contributors.is_empty() {
+            1.10
+        } else {
+            1.0
+        };
+
         let (sonic_sim, sonic_delta, sonic_prob) = match (&sonic_model, embeddings.get(&song.id)) {
             (Some(model), Some(vec)) => {
                 let sim = model.cluster_similarity(vec);
                 let cluster_delta = (sim - sonic_baseline).clamp(-0.35, 0.35);
-                if let Some(prob) = model.preference_prob(vec) {
+                let raw_delta = if let Some(prob) = model.preference_prob(vec) {
                     let probe_delta = ((prob - 0.5) * 0.70).clamp(-0.35, 0.35);
-                    (sim, 0.55 * cluster_delta + 0.45 * probe_delta, Some(prob))
+                    let probe_w = 0.45 * model.probe_confidence;
+                    (1.0 - probe_w) * cluster_delta + probe_w * probe_delta
                 } else {
-                    (sim, cluster_delta, None)
-                }
+                    cluster_delta
+                };
+                (
+                    sim,
+                    (raw_delta * sparse_tags_boost).clamp(-0.40, 0.40),
+                    model.preference_prob(vec),
+                )
             }
             _ => (0.0, 0.0, None),
         };
@@ -1588,10 +1697,17 @@ pub fn generate_recommendations(
             _ => 0.0,
         };
 
-        // Chronic skip penalty.
+        // Chronic skip penalty: a single "not right now" skip only adds a mild
+        // dip, while repeated skips (>= 3 with high skip ratio) penalize strongly.
         let skip_ratio_penalty = if local_skips > 0 {
             let ratio = local_skips as f64 / (local_plays + local_skips) as f64;
-            ratio * 0.65
+            if local_skips >= 3 && ratio >= 0.60 {
+                ratio * 0.65
+            } else if local_skips >= 2 && ratio >= 0.50 {
+                ratio * 0.30
+            } else {
+                ratio * 0.14
+            }
         } else {
             0.0
         };
@@ -2039,7 +2155,7 @@ fn transition_flow(
     // penalized, and pairs where either track is unembedded stay neutral (0.0).
     if let (Some(a), Some(b)) = (prev_emb, cand_emb) {
         let sim = crate::embeddings::cosine_similarity(a, b);
-        flow += ((sim - 0.55) * 0.36).clamp(-0.18, 0.22);
+        flow += ((sim - 0.65) * 0.40).clamp(-0.18, 0.22);
     }
 
     // Loudness / energy smoothness via ReplayGain trackGain (free acoustic proxy).
@@ -2767,5 +2883,90 @@ mod tests {
         let p_skip = probe.predict_prob(&[0.05, 0.95, 0.0, 0.0]);
         assert!(p_like > 0.65, "expected p_like > 0.65, got {p_like}");
         assert!(p_skip < 0.35, "expected p_skip < 0.35, got {p_skip}");
+    }
+
+    #[test]
+    fn session_mood_locking_favors_active_session_cluster() {
+        let now = 1_800_000_000_000u64;
+        let mut songs = Vec::new();
+        let mut embeddings = HashMap::new();
+        let mut events = Vec::new();
+        for i in 0..6 {
+            let id = format!("trap_{i}");
+            songs.push(make_song(&id, &id, "Artist A", "AlbA", "Rap", 2020, 5, &[]));
+            embeddings.insert(id.clone(), vec![1.0, 0.0, 0.0, 0.0]);
+            events.push(make_event(
+                &id,
+                &id,
+                "Artist A",
+                "Rap",
+                now - 86_400_000 * 5,
+                180_000,
+            ));
+        }
+        for i in 0..6 {
+            let id = format!("soul_{i}");
+            songs.push(make_song(
+                &id,
+                &id,
+                "Artist B",
+                "AlbB",
+                "Soul",
+                1965,
+                5,
+                &[],
+            ));
+            embeddings.insert(id.clone(), vec![0.0, 1.0, 0.0, 0.0]);
+            events.push(make_event(
+                &id,
+                &id,
+                "Artist B",
+                "Soul",
+                now - 86_400_000 * 5,
+                180_000,
+            ));
+        }
+        songs.push(make_song(
+            "cand_trap",
+            "CT",
+            "Artist C",
+            "AlbC",
+            "Pop",
+            2020,
+            0,
+            &[],
+        ));
+        embeddings.insert("cand_trap".to_string(), vec![0.99, 0.14, 0.0, 0.0]);
+        songs.push(make_song(
+            "cand_soul",
+            "CS",
+            "Artist D",
+            "AlbD",
+            "Pop",
+            2020,
+            0,
+            &[],
+        ));
+        embeddings.insert("cand_soul".to_string(), vec![0.14, 0.99, 0.0, 0.0]);
+
+        let cache = CatalogCache {
+            server_key: "test".to_string(),
+            synced_at: now,
+            songs,
+            ..Default::default()
+        };
+        let mut exclude: Vec<String> = (0..6).map(|i| format!("trap_{i}")).collect();
+        exclude.extend((0..6).map(|i| format!("soul_{i}")));
+        let ctx = SessionContext {
+            mode: ForYouMode::ForYou,
+            limit: Some(2),
+            exclude_song_ids: exclude,
+            recent_song_ids: vec!["soul_0".to_string(), "soul_1".to_string()],
+            seed_offset: Some(1),
+            ..Default::default()
+        };
+        let res =
+            generate_recommendations(&cache, &events, &ctx, &HashSet::new(), &embeddings, now);
+        assert_eq!(res.tracks[0].song.id, "cand_soul");
     }
 }
