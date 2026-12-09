@@ -2,7 +2,7 @@
 
 All notable changes to hush are documented here. The 0.4.8 notes cover the features and fixes accumulated since 0.4.0; the release has not yet been published.
 
-## [0.4.8] — unreleased
+## \[0.4.8\]
 
 ### Added
 
