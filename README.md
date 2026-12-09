@@ -2,7 +2,7 @@
 
 A calm desktop music player for Navidrome and other Subsonic-compatible servers. hush uses a native Rust/GStreamer playback engine, so audio decoding and ReplayGain do not depend on the WebView.
 
-**Platforms:** Linux and Windows 10/11 (x64). **Next release:** 0.4.8.
+**Platforms:** Linux and Windows 10/11 (x64).
 
 ## Features
 
