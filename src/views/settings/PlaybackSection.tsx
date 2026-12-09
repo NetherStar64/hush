@@ -279,6 +279,21 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
 
       <div className={styles.rowBetween}>
         <div>
+          <div className={styles.rowLabel}>Fullscreen player glass panel</div>
+          <div className={styles.rowHint}>
+            Frame the artwork and playback controls in a dark translucent card in
+            fullscreen mode.
+          </div>
+        </div>
+        <Switch
+          checked={form.fullscreenGlassPanel ?? true}
+          onChange={(value) => update({ fullscreenGlassPanel: value })}
+          label="Fullscreen player glass panel"
+        />
+      </div>
+
+      <div className={styles.rowBetween}>
+        <div>
           <div className={styles.rowLabel}>Auto-hide fullscreen bar &amp; cursor</div>
           <div className={styles.rowHint}>
             Hide the top controls and mouse pointer after a period of inactivity

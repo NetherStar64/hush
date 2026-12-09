@@ -71,6 +71,9 @@ export function NowPlaying() {
   const autoHideSeconds = useSettings(
     (state) => state.settings?.fullscreenAutoHideSeconds ?? 4,
   );
+  const glassPanel = useSettings(
+    (state) => state.settings?.fullscreenGlassPanel ?? true,
+  );
   const [chromeIdle, setChromeIdle] = useState(false);
   const topBarHoverRef = useRef(false);
 
@@ -215,7 +218,11 @@ export function NowPlaying() {
           lyricsVisible ? "" : fullscreen.ambientBodySolo
         }`}
       >
-        <div className={fullscreen.ambientLeft}>
+        <div
+          className={`${fullscreen.ambientLeft} ${
+            glassPanel ? "" : fullscreen.ambientLeftFrameless
+          }`}
+        >
           <div
             className={`${fullscreen.ambientArt} ${playing ? fullscreen.ambientArtPlaying : ""}`}
           >

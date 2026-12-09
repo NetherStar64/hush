@@ -226,6 +226,8 @@ pub struct Settings {
     pub fullscreen_auto_hide_chrome: bool,
     /// Seconds of inactivity before hiding the fullscreen top bar and cursor (2–15).
     pub fullscreen_auto_hide_seconds: u32,
+    /// Wrap the fullscreen artwork and controls in a translucent glass panel.
+    pub fullscreen_glass_panel: bool,
     /// Fullscreen ambient backdrop vividness multiplier (0.5–2.0).
     pub ambient_vividness: f64,
     /// Fullscreen ambient backdrop motion speed multiplier (0.25–3.0).
@@ -287,6 +289,7 @@ impl Default for Settings {
             lyrics_interlude_dots: true,
             fullscreen_auto_hide_chrome: true,
             fullscreen_auto_hide_seconds: 4,
+            fullscreen_glass_panel: true,
             ambient_vividness: 1.25,
             ambient_speed: 1.5,
             ambient_dither: true,
@@ -340,6 +343,7 @@ pub struct PublicSettings {
     pub lyrics_interlude_dots: bool,
     pub fullscreen_auto_hide_chrome: bool,
     pub fullscreen_auto_hide_seconds: u32,
+    pub fullscreen_glass_panel: bool,
     pub ambient_vividness: f64,
     pub ambient_speed: f64,
     pub ambient_dither: bool,
@@ -394,6 +398,7 @@ impl PublicSettings {
             lyrics_interlude_dots: settings.lyrics_interlude_dots,
             fullscreen_auto_hide_chrome: settings.fullscreen_auto_hide_chrome,
             fullscreen_auto_hide_seconds: settings.fullscreen_auto_hide_seconds,
+            fullscreen_glass_panel: settings.fullscreen_glass_panel,
             ambient_vividness: settings.ambient_vividness,
             ambient_speed: settings.ambient_speed,
             ambient_dither: settings.ambient_dither,
@@ -440,6 +445,7 @@ impl PublicSettings {
         settings.lyrics_interlude_dots = self.lyrics_interlude_dots;
         settings.fullscreen_auto_hide_chrome = self.fullscreen_auto_hide_chrome;
         settings.fullscreen_auto_hide_seconds = self.fullscreen_auto_hide_seconds.clamp(2, 15);
+        settings.fullscreen_glass_panel = self.fullscreen_glass_panel;
         settings.ambient_vividness = self.ambient_vividness.clamp(0.5, 2.0);
         settings.ambient_speed = self.ambient_speed.clamp(0.25, 3.0);
         settings.ambient_dither = self.ambient_dither;

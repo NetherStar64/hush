@@ -482,6 +482,7 @@ export interface Settings {
   lyricsInterludeDots: boolean;
   fullscreenAutoHideChrome: boolean;
   fullscreenAutoHideSeconds: number;
+  fullscreenGlassPanel: boolean;
   ambientVividness: number;
   ambientSpeed: number;
   ambientDither: boolean;
