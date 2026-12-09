@@ -386,38 +386,55 @@ impl OnnxModel {
 
     #[cfg(feature = "directml")]
     fn build_directml_session(config: &ModelConfig) -> Result<Session> {
-        // Try normal DirectML first (with mem-pattern disabled and sequential
-        // execution as required by DirectML). Some drivers (notably Intel iGPU
-        // D3D12 drivers) reject fused graphs or metacommands during
-        // `DmlGraphFusionHelper` with E_INVALIDARG (0x80070057); fall back to
-        // disabling metacommands / graph fusion before giving up on GPU.
-        match Self::build_session_inner(config, ExecutionProvider::DirectMl, None, false) {
-            Ok(session) => Ok(session),
-            Err(first_err) => {
-                log::warn!(
-                    "DirectML session init failed ({first_err}); retrying with metacommands disabled and Basic optimization"
-                );
-                match Self::build_session_inner(
-                    config,
-                    ExecutionProvider::DirectMl,
-                    Some(GraphOptimizationLevel::Level1),
-                    true,
-                ) {
-                    Ok(session) => Ok(session),
-                    Err(second_err) => {
-                        log::warn!(
-                            "DirectML Basic-opt retry failed ({second_err}); retrying with graph optimization disabled"
-                        );
-                        Self::build_session_inner(
-                            config,
-                            ExecutionProvider::DirectMl,
-                            Some(GraphOptimizationLevel::Disable),
-                            true,
-                        )
+        use std::sync::atomic::{AtomicU8, Ordering};
+        // Cache the highest DirectML tier that initialized successfully in this
+        // process so subsequent songs skip the ~2-3s failed probe:
+        //   0 = default (configured opt level, metacommands enabled)
+        //   1 = Basic (Level1) + ep.dml.disable_metacommands=1
+        //   2 = Disable (Level0) + ep.dml.disable_metacommands=1
+        static DML_TIER: AtomicU8 = AtomicU8::new(0);
+
+        let start_tier = DML_TIER.load(Ordering::Relaxed);
+        let tiers: [(u8, Option<GraphOptimizationLevel>, bool, &str); 3] = [
+            (0, None, false, "default"),
+            (
+                1,
+                Some(GraphOptimizationLevel::Level1),
+                true,
+                "Basic + metacommands disabled",
+            ),
+            (
+                2,
+                Some(GraphOptimizationLevel::Disable),
+                true,
+                "Disable + metacommands disabled",
+            ),
+        ];
+
+        let mut last_err = None;
+        for &(tier, opt_override, disable_mc, label) in &tiers {
+            if tier < start_tier {
+                continue;
+            }
+            match Self::build_session_inner(
+                config,
+                ExecutionProvider::DirectMl,
+                opt_override,
+                disable_mc,
+            ) {
+                Ok(session) => {
+                    if tier > start_tier {
+                        DML_TIER.store(tier, Ordering::Relaxed);
                     }
+                    return Ok(session);
+                }
+                Err(err) => {
+                    log::warn!("DirectML session init ({label}) failed: {err}");
+                    last_err = Some(err);
                 }
             }
         }
+        Err(last_err.expect("DirectML tier list is non-empty"))
     }
 
     fn build_session_inner(
