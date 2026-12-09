@@ -37,6 +37,20 @@ libdw.so*
 libunwind.so*
 libsystemd.so*
 
+# CUDA execution-provider dependencies are supplied by the NVIDIA driver/CUDA
+# installation on the host, not by the AppImage build runner. The CUDA provider
+# remains bundled, but linuxdeploy must not require or package the GPU runtime.
+libcublas*.so*
+libcudart.so*
+libcurand.so*
+libcusparse.so*
+libcufft.so*
+libcudnn*.so*
+libnvrtc*.so*
+libnvJitLink.so*
+libcuda.so*
+libnvidia-*.so*
+
 # Dependencies of libsoup / glib-networking / TLS
 libsoup-3.0.so*
 libbrotli*.so*
