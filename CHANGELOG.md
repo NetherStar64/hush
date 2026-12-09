@@ -2,7 +2,20 @@
 
 All notable changes to hush are documented here.
 
-## \[0.4.9\]
+## \[0.5.0\]
+
+### Added
+
+- **Bulk lyrics paste:** paste a full set of lyrics into the editor at once; non-empty lines are appended as untimed lines.
+- **Optional HTDemucs vocal separation** before automatic line, word, or syllable sync. Models are downloaded on demand, verified, and run locally.
+- GPU acceleration for vocal separation where supported: DirectML on Windows and CUDA on Linux, with automatic CPU fallback.
+
+### Changed
+
+- Improved the lyric editor’s sync workflow with a remembered vocal-separation option and progress reporting for model downloads and separation.
+- GPU separation requires compatible runtime support; Linux CUDA acceleration requires CUDA/cuDNN libraries. macOS uses the CPU path.
+
+## [0.4.9]
 
 ### Changed
 
