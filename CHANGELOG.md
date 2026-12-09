@@ -2,6 +2,18 @@
 
 All notable changes to hush are documented here. The 0.4.8 notes cover the features and fixes accumulated since 0.4.0; the release has not yet been published.
 
+## \[0.4.9\]
+
+### Changed
+
+- Refreshed the home page layout: moved Quick picks ahead of the album shelves, renamed Starred albums to Liked albums, and removed the Continue listening card.
+- Rewind’s top artists are now ranked by total listening time, with play count used as a tiebreaker.
+
+### Added
+
+- A Rewind banner on the home page that appears once per day when listening stats are available.
+- A queue toggle in the fullscreen player, with the queue panel sized to fit the fullscreen view.
+
 ## \[0.4.8\]
 
 ### Added
