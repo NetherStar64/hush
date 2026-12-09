@@ -102,6 +102,9 @@ jobs:
     runs-on: windows-latest
     env:
       WINDOWS_GSTREAMER_VERSION: "1.28.9"
+      # GPU provider DLLs are optional and aren't needed for unit tests.
+      # Release builds keep the normal Tauri resource configuration and bundle them.
+      TAURI_CONFIG: '{"bundle":{"resources":null}}'
     steps:
       - uses: actions/checkout@v4
 
