@@ -1247,11 +1247,13 @@ fn sha256_file(path: &std::path::Path) -> Result<String> {
 
 #[cfg(target_os = "linux")]
 fn cuda_runtime_available() -> bool {
-    // The ONNX Runtime CUDA provider requires CUDA 13 and cuDNN at runtime.
+    // The ONNX Runtime CUDA provider requires CUDA 13 and cuDNN 9 at runtime.
     // Check these loader names before downloading the GPU-only model.
+    // Most Linux distros only ship the unversioned `libcudnn.so` symlink in
+    // `-dev` packages, while runtime installs provide `libcudnn.so.9`.
     unsafe {
         Library::new("libcudart.so.13").is_ok()
-            && Library::new("libcudnn.so").is_ok()
+            && (Library::new("libcudnn.so.9").is_ok() || Library::new("libcudnn.so").is_ok())
             && Library::new("libcublas.so.13").is_ok()
             && Library::new("libcublasLt.so.13").is_ok()
             && Library::new("libcurand.so.10").is_ok()
