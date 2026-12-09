@@ -50,12 +50,12 @@ build() {
 
   export CARGO_TARGET_DIR="$srcdir/cargo-target"
 
-  # The CUDA execution provider is optional at runtime. Arch builds may not
-  # have a matching provider library available, so don't make Tauri require
-  # CUDA resource files; vocal separation falls back to CPU in that case.
-  # --no-bundle: makepkg does the packaging. The updater artifacts are
-  # pointless here (a pacman install cannot self-update), and signing them
-  # would require the release key.
+  # --no-bundle: makepkg does the packaging. Disable Tauri's resource glob
+  # check here because CARGO_TARGET_DIR is outside src-tauri/target; package()
+  # installs the staged ONNX Runtime CUDA provider libraries directly into
+  # /usr/lib/hush/onnxruntime/ (Tauri's Linux resource_dir). The updater
+  # artifacts are pointless here (a pacman install cannot self-update), and
+  # signing them would require the release key.
   npx tauri build --no-bundle \
     -c '{"bundle":{"createUpdaterArtifacts":false,"resources":null}}'
 }
@@ -64,6 +64,13 @@ package() {
   cd "$pkgname-$pkgver"
 
   install -Dm755 "$srcdir/cargo-target/release/hush" "$pkgdir/usr/bin/hush"
+
+  for provider in libonnxruntime_providers_cuda.so libonnxruntime_providers_shared.so; do
+    if [[ -f "$srcdir/cargo-target/release/$provider" ]]; then
+      install -Dm755 "$srcdir/cargo-target/release/$provider" \
+        "$pkgdir/usr/lib/hush/onnxruntime/$provider"
+    fi
+  done
 
   install -Dm644 src-tauri/icons/32x32.png \
     "$pkgdir/usr/share/icons/hicolor/32x32/apps/hush.png"
