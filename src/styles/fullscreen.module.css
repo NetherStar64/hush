@@ -563,6 +563,56 @@
   min-height: 0;
 }
 
+/* Shorter viewports (e.g. 1920x1200 at 150% DPI = 1280x800 CSS px, or
+   1080p at 125% scaling): scale the player card and artwork with viewport
+   height so the card stays centered and never clips off the bottom edge.
+   Widescreen / full-height displays (1920x1080, 3440x1440 at 100%) are
+   above 900px tall and remain completely unchanged. */
+@media (max-height: 900px) {
+  .top {
+    padding: 12px 24px;
+  }
+
+  .ambientBody {
+    grid-template-columns: minmax(320px, min(460px, calc(100vh - 350px))) minmax(0, 1fr);
+    padding: 4px clamp(36px, 5vw, 80px) 24px;
+  }
+
+  .ambientBodySolo {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ambientBodySolo .ambientLeft {
+    width: min(460px, max(320px, calc(100vh - 350px)), 100%);
+  }
+
+  .ambientLeft {
+    gap: clamp(10px, 2vh, 18px);
+    padding: clamp(14px, 2.2vh, 22px) clamp(16px, 2.2vw, 26px);
+    max-height: 100%;
+  }
+
+  .ambientArt {
+    width: min(380px, max(160px, calc(100vh - 440px)), 100%);
+  }
+
+  .ambientTitle {
+    font-size: clamp(19px, 2.6vh, 23px);
+  }
+
+  .ambientArtist {
+    font-size: clamp(13.5px, 1.8vh, 15px);
+  }
+
+  .ambientControls {
+    gap: clamp(4px, 1vh, 8px);
+  }
+
+  .likeRow {
+    margin-top: clamp(2px, 0.8vh, 8px);
+  }
+}
+
 @media (max-width: 860px) {
   .ambientBody {
     grid-template-columns: 1fr;
