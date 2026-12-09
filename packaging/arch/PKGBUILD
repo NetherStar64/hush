@@ -50,11 +50,14 @@ build() {
 
   export CARGO_TARGET_DIR="$srcdir/cargo-target"
 
+  # The CUDA execution provider is optional at runtime. Arch builds may not
+  # have a matching provider library available, so don't make Tauri require
+  # CUDA resource files; vocal separation falls back to CPU in that case.
   # --no-bundle: makepkg does the packaging. The updater artifacts are
   # pointless here (a pacman install cannot self-update), and signing them
   # would require the release key.
   npx tauri build --no-bundle \
-    -c '{"bundle":{"createUpdaterArtifacts":false}}'
+    -c '{"bundle":{"createUpdaterArtifacts":false,"resources":null}}'
 }
 
 package() {

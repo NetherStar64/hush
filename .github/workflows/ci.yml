@@ -65,6 +65,9 @@ jobs:
     env:
       RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
       CARGO_PROFILE_DEV_DEBUG: 0
+      # The CUDA provider is optional and isn't needed for linting or unit tests.
+      # Release builds keep the normal Tauri resource configuration and bundle it.
+      TAURI_CONFIG: '{"bundle":{"resources":null}}'
     steps:
       - uses: actions/checkout@v4
 

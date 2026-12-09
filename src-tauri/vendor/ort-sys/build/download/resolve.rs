@@ -17,7 +17,7 @@ impl Distribution {
 
 fn parse_dist_table(target: &str) -> impl Iterator<Item = Distribution> + '_ {
 	include_str!("dist.tsv")
-		.split('\n')
+		.lines()
 		.skip(1)
 		.filter(|c| !c.is_empty() && !c.starts_with('#'))
 		.map(|c| c.split('\t').collect::<Vec<_>>())
