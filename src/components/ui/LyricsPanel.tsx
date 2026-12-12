@@ -1310,12 +1310,12 @@ export function LyricsPanel({
           })}
 
           {lyrics?.songWriters?.length ? (
-            <div className={styles.lyricsCredits}>
+            <div className={styles.lyricsCredits} data-lyrics-credits="true">
               Written by {lyrics.songWriters.join(", ")}
             </div>
           ) : null}
           {effectiveLyrics?.source === "lrcred" ? (
-            <div className={styles.lyricsCredits}>
+            <div className={styles.lyricsCredits} data-lyrics-credits="true">
               Lyrics provided by{" "}
               <a
                 href={effectiveLyrics.sourceUrl ?? "https://lrc.red"}
@@ -1344,7 +1344,7 @@ export function LyricsPanel({
         <AlignStatusBanner trackId={trackId} />
         <div className={styles.lyricsPlain}>{lyrics.plain}</div>
         {effectiveLyrics?.source === "lrcred" ? (
-          <div className={styles.lyricsCredits}>
+          <div className={styles.lyricsCredits} data-lyrics-credits="true">
             Lyrics provided by{" "}
             <a
               href={effectiveLyrics.sourceUrl ?? "https://lrc.red"}

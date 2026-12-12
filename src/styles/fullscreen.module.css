@@ -571,6 +571,14 @@
   filter: blur(0)
     drop-shadow(0 0 calc(10px + var(--vis-kick, 0) * 20px) rgba(255, 255, 255, 0.45));
 }
+.visualizerMode .ambientLyricsBody [data-lyrics-credits="true"] {
+  align-self: center;
+  text-align: center;
+  margin-left: 0;
+  margin-right: 0;
+  pointer-events: auto;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+}
 
 /* Minimal editorial centerpiece when a track has no synced lyrics. */
 .visualizerCenterpiece {
