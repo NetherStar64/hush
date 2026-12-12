@@ -255,13 +255,13 @@ float liquidHeight(vec2 p, float t, float motion) {
   float eAir  = smoothstep(0.06, 0.74, sampleSpectrum(0.82)); // ~6.5 kHz hi-hats / shimmer
 
   float h = 0.0;
-  // Multi-scale Cartesian Faraday water waves: smooth, clean water motion.
-  float wt = t * 1.45;
-  h += faradayHex(q,  6.2, 0.18 + t * 0.03,  wt * 1.15) * (0.04 + eSub  * 0.18);
-  h += faradayHex(q, 11.0, 0.72 - t * 0.02, -wt * 1.35) * (0.025 + eBass * 0.12);
-  h += faradayHex(q, 17.5, 1.18 + t * 0.02,  wt * 1.60) * (0.012 + eMid  * 0.072);
-  h += faradayHex(q, 26.0, 0.44 - t * 0.01, -wt * 1.85) * (0.006 + eHiM  * 0.042);
-  h += faradayHex(q, 38.0, 0.96 + t * 0.01,  wt * 2.10) * (eAir * 0.024);
+  // Multi-scale Cartesian Faraday water waves: light, fluid, low-viscosity motion.
+  float wt = t * 1.80;
+  h += faradayHex(q,  6.2, 0.18 + t * 0.03,  wt * 1.20) * (0.04 + eSub  * 0.18);
+  h += faradayHex(q, 11.2, 0.72 - t * 0.02, -wt * 1.45) * (0.025 + eBass * 0.125);
+  h += faradayHex(q, 18.0, 1.18 + t * 0.02,  wt * 1.75) * (0.014 + eMid  * 0.082);
+  h += faradayHex(q, 27.0, 0.44 - t * 0.01, -wt * 2.05) * (0.008 + eHiM  * 0.050);
+  h += faradayHex(q, 40.0, 0.96 + t * 0.01,  wt * 2.35) * (eAir * 0.030);
 
   // Sustained bass cymatic lock: when a bass/808 note is held steadily, organize
   // the water into crisp, steady Faraday standing-wave cells that breathe gently
@@ -339,9 +339,9 @@ void main() {
 
   float diff1 = max(dot(N, L1), 0.0);
   float diff2 = max(dot(N, L2), 0.0);
-  float spec1 = pow(max(dot(R, L1), 0.0), 42.0);
-  float spec2 = pow(max(dot(R, L2), 0.0), 52.0);
-  float sheen = pow(max(dot(R, L1), 0.0), 10.0);
+  float spec1 = pow(max(dot(R, L1), 0.0), 48.0);
+  float spec2 = pow(max(dot(R, L2), 0.0), 60.0);
+  float sheen = pow(max(dot(R, L1), 0.0), 11.0);
 
   // Deep dark liquid troughs with luminous refracted cover colors on wave crests.
   float crest = smoothstep(-0.22, 0.22, hC);

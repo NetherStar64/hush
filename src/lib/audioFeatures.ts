@@ -221,14 +221,14 @@ export class AudioFeatureTracker {
     for (let i = 0; i < SPECTRUM_DETAILED_BANDS; i += 1) {
       const target = this.raw32[i];
       // Two-stage cascade smooths velocity kinks between discrete 40ms FFT
-      // packets so liquid waves accelerate and settle smoothly without jerking.
-      this.stage1[i] = smoothStep(this.stage1[i], target, dt, 34, 12.0);
+      // packets while keeping low-viscosity water responsiveness.
+      this.stage1[i] = smoothStep(this.stage1[i], target, dt, 42, 15.0);
       this.features.spectrum[i] = smoothStep(
         this.features.spectrum[i],
         this.stage1[i],
         dt,
-        24,
-        10.5,
+        30,
+        13.5,
       );
       const val = this.features.spectrum[i];
       weightedSum += val * (i / (SPECTRUM_DETAILED_BANDS - 1));
