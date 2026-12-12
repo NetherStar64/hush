@@ -19,7 +19,7 @@ const POSITION_INTERVAL: Duration = Duration::from_millis(200);
 const MPRIS_POSITION_INTERVAL: Duration = Duration::from_millis(1000);
 const DISCORD_REFRESH: Duration = Duration::from_secs(12);
 const LEVELS_INTERVAL: Duration = Duration::from_millis(40);
-const SPECTRUM_INTERVAL: Duration = Duration::from_millis(30);
+const SPECTRUM_INTERVAL: Duration = Duration::from_millis(40);
 const PLAYBACK_POLL_INTERVAL: Duration = Duration::from_millis(16);
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(60);
 const TICK_INTERVAL: Duration = Duration::from_millis(60);
@@ -776,7 +776,7 @@ impl Engine {
         if let Ok(spectrum) = gst::ElementFactory::make("spectrum")
             .property("name", SPECTRUM_ELEMENT_NAME)
             .property("bands", SPECTRUM_BANDS)
-            .property("interval", 30_000_000u64)
+            .property("interval", 40_000_000u64)
             .property("threshold", -90i32)
             .property("post-messages", true)
             .property("message-magnitude", true)

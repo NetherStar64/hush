@@ -77,6 +77,7 @@ export class AudioFeatureTracker {
   private prevSubPower = 0;
   private energyFloor = 0;
   private raw32 = new Float32Array(SPECTRUM_DETAILED_BANDS);
+  private stage1 = new Float32Array(SPECTRUM_DETAILED_BANDS);
 
   /** Reset transient state (e.g. on mount or context restore). */
   reset(): void {
@@ -89,6 +90,7 @@ export class AudioFeatureTracker {
     this.features.energy = 0;
     this.features.centroid = 0.35;
     this.features.spectrum.fill(0);
+    this.stage1.fill(0);
     this.kickFloor = 0;
     this.prevSubPower = 0;
     this.energyFloor = 0;
@@ -218,13 +220,15 @@ export class AudioFeatureTracker {
     let totalWeight = 0;
     for (let i = 0; i < SPECTRUM_DETAILED_BANDS; i += 1) {
       const target = this.raw32[i];
-      // Crisp water-like responsiveness without raw FFT jitter.
+      // Two-stage cascade smooths velocity kinks between discrete 40ms FFT
+      // packets so liquid waves accelerate and settle smoothly without jerking.
+      this.stage1[i] = smoothStep(this.stage1[i], target, dt, 34, 12.0);
       this.features.spectrum[i] = smoothStep(
         this.features.spectrum[i],
-        target,
+        this.stage1[i],
         dt,
-        36,
-        11.5,
+        24,
+        10.5,
       );
       const val = this.features.spectrum[i];
       weightedSum += val * (i / (SPECTRUM_DETAILED_BANDS - 1));
