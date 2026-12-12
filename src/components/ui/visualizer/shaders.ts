@@ -197,7 +197,7 @@ vec3 finishColor(vec3 linCol, vec2 uv) {
  */
 const LIQUID_FRAGMENT = `${FRAGMENT_COMMON}
 
-// Isotropic 3-axis hexagonal Cartesian Faraday standing-wave lattice.
+// Isotropic 3-axis hexagonal Cartesian Faraday wave lattice.
 // Uniform everywhere across the screen — zero center singularity or pinch.
 float faradayHex(vec2 p, float freq, float angleOffset, float phase) {
   float c = cos(angleOffset);
@@ -211,6 +211,25 @@ float faradayHex(vec2 p, float freq, float angleOffset, float phase) {
     cos(dot(rp, k2) * freq - phase * 0.72) +
     cos(dot(rp, k3) * freq + phase * 0.54)
   ) * 0.333333;
+}
+
+// True resonant standing wave: spatial nodal pattern stays locked in place
+// while the crests vibrate rhythmically during held/sustained bass notes.
+float cymaticStanding(vec2 p, float freq, float angleOffset, float oscPhase) {
+  float c = cos(angleOffset);
+  float s = sin(angleOffset);
+  vec2 rp = mat2(c, -s, s, c) * p;
+  vec2 k1 = vec2(1.0, 0.0);
+  vec2 k2 = vec2(0.5, 0.8660254);
+  vec2 k3 = vec2(-0.5, 0.8660254);
+  // Standing wave product: cos(k·x) * cos(w·t) + subtle orthogonal harmonic
+  float hex = (
+    cos(dot(rp, k1) * freq) +
+    cos(dot(rp, k2) * freq) +
+    cos(dot(rp, k3) * freq)
+  ) * 0.333333;
+  float cross = cos(rp.x * freq * 0.866) * cos(rp.y * freq * 0.866);
+  return mix(hex, cross, 0.35) * (0.55 + 0.45 * cos(oscPhase));
 }
 
 // Physical 3D Cartesian cymatic heightfield calibrated to produce real 20..48 deg
@@ -236,15 +255,29 @@ float liquidHeight(vec2 p, float t, float motion) {
   float eAir  = smoothstep(0.06, 0.74, sampleSpectrum(0.82)); // ~6.5 kHz hi-hats / shimmer
 
   float h = 0.0;
-  // Multi-scale Cartesian Faraday water standing waves:
+  // Multi-scale Cartesian Faraday water waves:
   // Finer spatial scales + nimble water wave speed so it feels like real
   // low-viscosity water dancing on a speaker rather than thick oil.
   float wt = t * 2.4;
-  h += faradayHex(q,  6.2, 0.18 + t * 0.04,  wt * 1.35) * (0.04 + eSub  * 0.19);
-  h += faradayHex(q, 11.0, 0.72 - t * 0.03, -wt * 1.65) * (0.025 + eBass * 0.125);
+  h += faradayHex(q,  6.2, 0.18 + t * 0.04,  wt * 1.35) * (0.04 + eSub  * 0.18);
+  h += faradayHex(q, 11.0, 0.72 - t * 0.03, -wt * 1.65) * (0.025 + eBass * 0.12);
   h += faradayHex(q, 17.5, 1.18 + t * 0.03,  wt * 2.05) * (0.012 + eMid  * 0.072);
   h += faradayHex(q, 26.0, 0.44 - t * 0.02, -wt * 2.45) * (0.006 + eHiM  * 0.042);
   h += faradayHex(q, 38.0, 0.96 + t * 0.02,  wt * 2.95) * (eAir * 0.024);
+
+  // Sustained bass cymatic lock: when a bass/808 note is held steadily, excite
+  // true stationary standing-wave cells that vibrate in place like a real water
+  // dish on a resonating subwoofer, dissolving smoothly when the note releases.
+  float heldBass = smoothstep(0.24, 0.76, max(eSub, eBass * 0.95));
+  if (heldBass > 0.002) {
+    float osc1 = u_rawTime * 9.5;
+    float osc2 = u_rawTime * 14.5 + 1.1;
+    // Slight pitch-tracking spatial scale shifts the cymatic cell size subtly
+    // between deeper sub-bass notes and higher bass notes.
+    float noteScale = mix(1.0, 1.28, clamp(eBass - eSub * 0.5, 0.0, 1.0));
+    h += cymaticStanding(q, 10.5 * noteScale, 0.22 + t * 0.02, osc1) * heldBass * 0.115;
+    h += cymaticStanding(q, 18.5 * noteScale, 0.78 - t * 0.02, osc2) * heldBass * 0.052;
+  }
 
   return h;
 }
@@ -321,10 +354,11 @@ void main() {
   vec3 rimTint = mix(c0, c2, singerMix) + vec3(0.22);
   col += rimTint * fresnel * (0.36 + energy * 0.44 * motion + kick * 0.30 * motion);
 
-  // Crisp glossy water highlights catching the cymatic peaks.
-  col += mix(c0, c1, 0.5) * sheen * (0.14 + bass * 0.20 * motion);
-  col += mix(c0, vec3(1.0), 0.72) * spec1 * (0.55 + kick * 0.55 * motion + presence * 0.25 * motion);
-  col += mix(c2, vec3(1.0), 0.65) * spec2 * (0.40 + air * 0.45 * motion + singerMix * 0.14);
+  // Crisp glossy water highlights catching both kick hits and sustained cymatic nodes.
+  float heldGlow = smoothstep(0.22, 0.78, max(bass, sampleSpectrum(0.05))) * motion;
+  col += mix(c0, c1, 0.5) * sheen * (0.14 + bass * 0.22 * motion + heldGlow * 0.14);
+  col += mix(c0, vec3(1.0), 0.72) * spec1 * (0.50 + kick * 0.52 * motion + heldGlow * 0.34 + presence * 0.25 * motion);
+  col += mix(c2, vec3(1.0), 0.65) * spec2 * (0.38 + air * 0.42 * motion + heldGlow * 0.26 + singerMix * 0.14);
 
   // Luminous sweeping highlight wave when switching between duet singers.
   if (singerPulse > 0.002) {
