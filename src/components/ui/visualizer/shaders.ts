@@ -193,7 +193,7 @@ vec3 finishColor(vec3 linCol, vec2 uv) {
  * Preset 1: Liquid Cymatics
  * Isotropic Cartesian Faraday standing-wave liquid surface driven directly by
  * the song's live frequency bands (zero polar center pinch, zero coordinate
- * jerking), shaded as sleek dark liquid catching luminous cover-tinted light.
+ * jerking), with calibrated 3D wave normals and overhead liquid speculars.
  */
 const LIQUID_FRAGMENT = `${FRAGMENT_COMMON}
 
@@ -208,51 +208,43 @@ float faradayHex(vec2 p, float freq, float angleOffset, float phase) {
   vec2 k3 = vec2(-0.5, 0.8660254);
   return (
     cos(dot(rp, k1) * freq + phase) +
-    cos(dot(rp, k2) * freq - phase * 0.7) +
-    cos(dot(rp, k3) * freq + phase * 0.5)
+    cos(dot(rp, k2) * freq - phase * 0.72) +
+    cos(dot(rp, k3) * freq + phase * 0.54)
   ) * 0.333333;
 }
 
-// Physical 3D Cartesian cymatic heightfield driven directly by 5 live frequency
-// bands from the current song.
+// Physical 3D Cartesian cymatic heightfield calibrated to produce real 20..48 deg
+// 3D water slopes driven directly by the song's live frequency bands.
 float liquidHeight(vec2 p, float t, float motion) {
-  // Subtle organic fluid warp so waves feel like real water, not a rigid grid.
+  // Subtle organic fluid warp so standing waves feel like real water, not a rigid grid.
   vec2 warp = vec2(
-    snoise(p * 0.85 + vec2(t * 0.14, -t * 0.10)),
-    snoise(p * 0.85 + vec2(-t * 0.11 + 4.1, t * 0.13 + 2.3))
-  ) * 0.09;
+    snoise(p * 0.9 + vec2(t * 0.14, -t * 0.10)),
+    snoise(p * 0.9 + vec2(-t * 0.11 + 4.1, t * 0.13 + 2.3))
+  ) * 0.11;
   vec2 q = p + warp;
 
-  // Calm gentle baseline surface drift when audio is quiet.
-  float h = snoise(q * 1.15 + vec2(t * 0.15, -t * 0.11)) * 0.032;
-
   if (motion < 0.01) {
-    return h + faradayHex(q, 5.2, 0.3, 0.5) * 0.025;
+    return faradayHex(q, 5.5, 0.25, 0.6) * 0.14 + faradayHex(q, 9.5, 0.9, 1.2) * 0.06;
   }
 
-  // Sample 5 perceptually spaced frequency bands from the song's live 32-band
-  // spectrum and square them for crisp dynamic contrast (quiet = calm glass).
-  float bSub  = sampleSpectrum(0.05); // ~65 Hz   sub-bass / kick
-  float bBass = sampleSpectrum(0.16); // ~140 Hz  bass body
-  float bMid  = sampleSpectrum(0.36); // ~480 Hz  vocals / chords
-  float bHiM  = sampleSpectrum(0.58); // ~1.6 kHz synths / snare
-  float bAir  = sampleSpectrum(0.82); // ~6.5 kHz hi-hats / shimmer
+  // Remap live spectrum bands cleanly from [0.06..0.82] -> [0..1] so normal
+  // playback levels produce rich, clearly visible 3D standing waves.
+  float eSub  = smoothstep(0.06, 0.80, sampleSpectrum(0.05)); // ~65 Hz   sub-bass / kick
+  float eBass = smoothstep(0.06, 0.80, sampleSpectrum(0.16)); // ~140 Hz  bass body
+  float eMid  = smoothstep(0.06, 0.78, sampleSpectrum(0.36)); // ~480 Hz  vocals / chords
+  float eHiM  = smoothstep(0.06, 0.76, sampleSpectrum(0.58)); // ~1.6 kHz synths / snare
+  float eAir  = smoothstep(0.06, 0.74, sampleSpectrum(0.82)); // ~6.5 kHz hi-hats / shimmer
 
-  float eSub  = bSub * bSub;
-  float eBass = bBass * bBass;
-  float eMid  = bMid * bMid;
-  float eHiM  = bHiM * bHiM;
-  float eAir  = bAir * bAir;
-
+  float h = 0.0;
   // Multi-scale Cartesian Faraday standing waves:
-  // Low frequencies => broad, rolling liquid swells
-  // Mids => classic hexagonal speaker-water cymatic tessellation
-  // Highs => delicate glistening capillary ripples
-  h += faradayHex(q,  3.2, 0.15 + t * 0.03, t * 0.90) * eSub  * 0.135;
-  h += faradayHex(q,  5.6, 0.68 - t * 0.02, -t * 0.72) * eBass * 0.095;
-  h += faradayHex(q,  9.2, 1.12 + t * 0.02, t * 0.58) * eMid  * 0.062;
-  h += faradayHex(q, 14.5, 0.42 - t * 0.02, -t * 0.45) * eHiM  * 0.036;
-  h += faradayHex(q, 21.0, 0.95 + t * 0.01, t * 0.38) * eAir  * 0.018;
+  // Sub-bass => broad rolling speaker swells
+  // Bass & Mids => crisp hexagonal cymatic water cells
+  // Upper-mids & Air => fine glistening capillary ripples
+  h += faradayHex(q,  4.8, 0.18 + t * 0.03,  t * 1.15) * (0.07 + eSub  * 0.24);
+  h += faradayHex(q,  8.4, 0.72 - t * 0.02, -t * 0.92) * (0.04 + eBass * 0.15);
+  h += faradayHex(q, 13.5, 1.18 + t * 0.02,  t * 0.75) * (0.02 + eMid  * 0.085);
+  h += faradayHex(q, 20.0, 0.44 - t * 0.02, -t * 0.58) * (0.008 + eHiM * 0.048);
+  h += faradayHex(q, 28.0, 0.96 + t * 0.01,  t * 0.45) * (eAir * 0.028);
 
   return h;
 }
@@ -264,7 +256,7 @@ vec3 sampleLiquidPalette(vec2 rp, float t, vec3 c0, vec3 c1, vec3 c2, vec3 c3, f
   vec3 primary = mix(c0, c1, smoothstep(0.18, 0.82, n1));
   vec3 secondary = mix(c1, c2, smoothstep(0.18, 0.82, n2));
   vec3 col = mix(primary, secondary, clamp(0.32 + singerMix * 0.34, 0.1, 0.9));
-  return mix(c3 * 0.16, col, smoothstep(0.08, 0.88, n1 * 0.55 + n2 * 0.45));
+  return mix(c3 * 0.14, col, smoothstep(0.08, 0.88, n1 * 0.55 + n2 * 0.45));
 }
 
 void main() {
@@ -284,18 +276,19 @@ void main() {
   float singerPulse = u_singer.y;  // 0..1 sweep pulse on vocalist switch
   float singerMix = singerPan * 0.5 + 0.5;
 
-  float t = u_time * 0.42;
+  float t = u_time * 0.45;
 
-  // Central-difference 3D surface normal from the live Cartesian cymatic field.
-  float eps = 0.007;
+  // True central-difference gradient -> calibrated 3D surface normal.
+  float eps = 0.006;
   float hC  = liquidHeight(p, t, motion);
   float hX1 = liquidHeight(p + vec2(eps, 0.0), t, motion);
   float hX0 = liquidHeight(p - vec2(eps, 0.0), t, motion);
   float hY1 = liquidHeight(p + vec2(0.0, eps), t, motion);
   float hY0 = liquidHeight(p - vec2(0.0, eps), t, motion);
 
-  vec3 N = normalize(vec3(hX0 - hX1, hY0 - hY1, eps * 2.8));
-  vec3 V = normalize(vec3(-p * 0.18, 1.0));
+  vec2 grad = vec2(hX0 - hX1, hY0 - hY1) / (2.0 * eps);
+  vec3 N = normalize(vec3(grad * 0.72, 1.0));
+  vec3 V = normalize(vec3(-p * 0.16, 1.0));
   vec3 R = reflect(-V, N);
 
   vec3 c0 = balancePaletteColor(toLinear(u_c0));
@@ -303,36 +296,35 @@ void main() {
   vec3 c2 = balancePaletteColor(toLinear(u_c2));
   vec3 c3 = balancePaletteColor(toLinear(u_c3));
 
-  // Subtle optical refraction of the smooth cover palette through the waves.
-  vec3 refracted = sampleLiquidPalette(p + N.xy * 0.22, t, c0, c1, c2, c3, singerMix);
+  // Optical refraction of the album-cover palette through the 3D water waves.
+  vec3 refracted = sampleLiquidPalette(p + N.xy * 0.28, t, c0, c1, c2, c3, singerMix);
 
-  // Soft overhead studio lighting (like a softly diffused light panel over dark water)
-  // gliding smoothly left/right when duet singers switch.
-  float lightShift = singerPan * 0.42;
-  vec3 L1 = normalize(vec3(-0.45 + lightShift + cos(t * 0.22) * 0.15, 0.52 + sin(t * 0.18) * 0.12, 0.88));
-  vec3 L2 = normalize(vec3(0.50 + lightShift * 0.5 - sin(t * 0.19) * 0.15, -0.40 + cos(t * 0.24) * 0.12, 0.84));
+  // Dual overhead studio lights positioned so wave crests directly catch crisp
+  // glossy reflections (gliding smoothly left/right on duet singer switches).
+  float lightShift = singerPan * 0.38;
+  vec3 L1 = normalize(vec3(-0.34 + lightShift + cos(t * 0.22) * 0.12, 0.38 + sin(t * 0.18) * 0.10, 0.86));
+  vec3 L2 = normalize(vec3(0.38 + lightShift * 0.5 - sin(t * 0.19) * 0.12, -0.32 + cos(t * 0.24) * 0.10, 0.86));
 
   float diff1 = max(dot(N, L1), 0.0);
   float diff2 = max(dot(N, L2), 0.0);
-  // Crisp, fine wet-water glints (higher exponent = sleek pinpoints, not plastic blotches).
-  float spec1 = pow(max(dot(R, L1), 0.0), 68.0);
-  float spec2 = pow(max(dot(R, L2), 0.0), 84.0);
-  float softSheen = pow(max(dot(R, L1), 0.0), 14.0);
+  float spec1 = pow(max(dot(R, L1), 0.0), 28.0);
+  float spec2 = pow(max(dot(R, L2), 0.0), 36.0);
+  float sheen = pow(max(dot(R, L1), 0.0), 7.0);
 
-  // Deep obsidian liquid with refracted cover colors glowing softly on wave crests.
-  float crest = smoothstep(-0.08, 0.14, hC);
-  vec3 col = vec3(0.010, 0.010, 0.014) + c3 * 0.08;
-  col += refracted * (0.34 + crest * 0.36 + diff1 * 0.30 + diff2 * 0.18);
+  // Deep dark liquid troughs with luminous refracted cover colors on wave crests.
+  float crest = smoothstep(-0.22, 0.22, hC);
+  vec3 col = vec3(0.008, 0.008, 0.012) + c3 * 0.06;
+  col += refracted * (0.20 + crest * 0.48 + diff1 * 0.32 + diff2 * 0.18);
 
-  // Delicate Fresnel edge catch along the cymatic wave ridges.
-  float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.2);
-  vec3 rimTint = mix(c0, c2, singerMix) + vec3(0.18);
-  col += rimTint * fresnel * (0.24 + energy * 0.36 * motion + kick * 0.22 * motion);
+  // Luminous Fresnel rim lighting along every standing-wave slope.
+  float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.2);
+  vec3 rimTint = mix(c0, c2, singerMix) + vec3(0.22);
+  col += rimTint * fresnel * (0.36 + energy * 0.44 * motion + kick * 0.30 * motion);
 
-  // Sleek wet-water specular glints catching the standing-wave peaks.
-  col += mix(c0, c1, 0.5) * softSheen * (0.14 + bass * 0.18 * motion);
-  col += mix(c0, vec3(1.0), 0.65) * spec1 * (0.48 + kick * 0.50 * motion + presence * 0.25 * motion);
-  col += mix(c2, vec3(1.0), 0.60) * spec2 * (0.36 + air * 0.45 * motion + singerMix * 0.14);
+  // Crisp glossy water highlights catching the cymatic peaks.
+  col += mix(c0, c1, 0.5) * sheen * (0.14 + bass * 0.20 * motion);
+  col += mix(c0, vec3(1.0), 0.72) * spec1 * (0.55 + kick * 0.55 * motion + presence * 0.25 * motion);
+  col += mix(c2, vec3(1.0), 0.65) * spec2 * (0.40 + air * 0.45 * motion + singerMix * 0.14);
 
   // Luminous sweeping highlight wave when switching between duet singers.
   if (singerPulse > 0.002) {
