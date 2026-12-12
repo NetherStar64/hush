@@ -219,13 +219,13 @@ export class AudioFeatureTracker {
     let totalWeight = 0;
     for (let i = 0; i < SPECTRUM_DETAILED_BANDS; i += 1) {
       const target = this.raw32[i];
-      // Fast attack, graceful liquid decay per bar for silky ribbon/horizon curves.
+      // Liquid inertia: responsive attack on frequency hits, smooth surface-tension decay.
       this.features.spectrum[i] = smoothStep(
         this.features.spectrum[i],
         target,
         dt,
-        28,
-        7.0,
+        22,
+        5.5,
       );
       const val = this.features.spectrum[i];
       weightedSum += val * (i / (SPECTRUM_DETAILED_BANDS - 1));
