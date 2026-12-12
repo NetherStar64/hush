@@ -176,14 +176,13 @@ export class AudioFeatureTracker {
     const punch = clamp01(excess + flux * 4.5);
     const kickTarget = clamp01(subPower * 0.35 + punch * 0.95);
 
-    // Near-instant attack so kicks land on the exact frame; crisp release so it
-    // settles cleanly before the next beat.
-    this.features.kick = smoothStep(this.features.kick, kickTarget, dt, 120, 9.5);
+    // Fast attack so kicks land cleanly without raw FFT jitter; crisp release.
+    this.features.kick = smoothStep(this.features.kick, kickTarget, dt, 55, 9.5);
     this.features.kickImpulse = smoothStep(
       this.features.kickImpulse,
       punch,
       dt,
-      140,
+      68,
       11.5,
     );
     this.features.bass = smoothStep(this.features.bass, rawBass * rawBass, dt, 24, 6.5);
@@ -219,13 +218,12 @@ export class AudioFeatureTracker {
     let totalWeight = 0;
     for (let i = 0; i < SPECTRUM_DETAILED_BANDS; i += 1) {
       const target = this.raw32[i];
-      // Near-instant attack so water waves react on the exact beat frame,
-      // with nimble low-viscosity release.
+      // Crisp water-like responsiveness without raw FFT jitter.
       this.features.spectrum[i] = smoothStep(
         this.features.spectrum[i],
         target,
         dt,
-        120,
+        36,
         11.5,
       );
       const val = this.features.spectrum[i];
