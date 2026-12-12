@@ -213,8 +213,8 @@ float faradayHex(vec2 p, float freq, float angleOffset, float phase) {
   ) * 0.333333;
 }
 
-// True resonant standing wave: spatial nodal pattern stays locked in place
-// while the crests vibrate rhythmically during held/sustained bass notes.
+// True resonant standing wave: crisp geometric Chladni/Faraday cells that
+// vibrate rapidly in place during held/sustained bass notes.
 float cymaticStanding(vec2 p, float freq, float angleOffset, float oscPhase) {
   float c = cos(angleOffset);
   float s = sin(angleOffset);
@@ -222,14 +222,15 @@ float cymaticStanding(vec2 p, float freq, float angleOffset, float oscPhase) {
   vec2 k1 = vec2(1.0, 0.0);
   vec2 k2 = vec2(0.5, 0.8660254);
   vec2 k3 = vec2(-0.5, 0.8660254);
-  // Standing wave product: cos(k·x) * cos(w·t) + subtle orthogonal harmonic
   float hex = (
     cos(dot(rp, k1) * freq) +
     cos(dot(rp, k2) * freq) +
     cos(dot(rp, k3) * freq)
   ) * 0.333333;
-  float cross = cos(rp.x * freq * 0.866) * cos(rp.y * freq * 0.866);
-  return mix(hex, cross, 0.35) * (0.55 + 0.45 * cos(oscPhase));
+  float grid = cos(rp.x * freq * 0.92) * cos(rp.y * freq * 0.92);
+  // Rapid subwoofer-membrane standing oscillation: crests and troughs invert
+  // rhythmically in place while nodal lines stay crisp and visible.
+  return mix(hex, grid, 0.42) * cos(oscPhase);
 }
 
 // Physical 3D Cartesian cymatic heightfield calibrated to produce real 20..48 deg
@@ -265,18 +266,22 @@ float liquidHeight(vec2 p, float t, float motion) {
   h += faradayHex(q, 26.0, 0.44 - t * 0.02, -wt * 2.45) * (0.006 + eHiM  * 0.042);
   h += faradayHex(q, 38.0, 0.96 + t * 0.02,  wt * 2.95) * (eAir * 0.024);
 
-  // Sustained bass cymatic lock: when a bass/808 note is held steadily, excite
-  // true stationary standing-wave cells that vibrate in place like a real water
-  // dish on a resonating subwoofer, dissolving smoothly when the note releases.
-  float heldBass = smoothstep(0.24, 0.76, max(eSub, eBass * 0.95));
+  // Sustained bass cymatic lock: when a bass/808 note is held steadily, organize
+  // the water into crisp, vibrating Faraday standing-wave cells (evaluated on
+  // minimally warped coordinates so the geometric cymatic lattice stays sharp
+  // instead of getting blurred into random blobs).
+  float heldBass = smoothstep(0.20, 0.70, max(eSub, eBass * 0.95));
   if (heldBass > 0.002) {
-    float osc1 = u_rawTime * 9.5;
-    float osc2 = u_rawTime * 14.5 + 1.1;
-    // Slight pitch-tracking spatial scale shifts the cymatic cell size subtly
-    // between deeper sub-bass notes and higher bass notes.
-    float noteScale = mix(1.0, 1.28, clamp(eBass - eSub * 0.5, 0.0, 1.0));
-    h += cymaticStanding(q, 10.5 * noteScale, 0.22 + t * 0.02, osc1) * heldBass * 0.115;
-    h += cymaticStanding(q, 18.5 * noteScale, 0.78 - t * 0.02, osc2) * heldBass * 0.052;
+    vec2 cymP = p + warp * 0.16;
+    float osc1 = u_rawTime * 19.0;
+    float osc2 = u_rawTime * 27.0 + 1.2;
+    float noteScale = mix(1.0, 1.32, clamp(eBass - eSub * 0.4, 0.0, 1.0));
+    float cymH =
+      cymaticStanding(cymP, 14.5 * noteScale, 0.22 + t * 0.015, osc1) * 0.095 +
+      cymaticStanding(cymP, 24.0 * noteScale, 0.78 - t * 0.015, osc2) * 0.052;
+    // Gently calm the broad blobby waves slightly while cymatics crystallize
+    // so the crisp vibrating cells stand out unmistakably.
+    h = mix(h, h * 0.58 + cymH * 1.45, heldBass * 0.85);
   }
 
   return h;
