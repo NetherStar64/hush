@@ -59,7 +59,6 @@ float sampleSpectrum(float t) {
   float v2 = u_spectrum[i2];
   float v3 = u_spectrum[i3];
 
-  // Catmull-Rom spline clamped to avoid ringing below 0.
   float f2 = f * f;
   float f3 = f2 * f;
   float res = 0.5 * (
@@ -71,16 +70,21 @@ float sampleSpectrum(float t) {
   return clamp(res, 0.0, 1.0);
 }
 
+// Wide Gaussian-smoothed spectrum sample so curves are silky and never jagged.
+float sampleSpectrumSmooth(float t) {
+  return (
+    sampleSpectrum(t - 0.06) * 0.15 +
+    sampleSpectrum(t - 0.03) * 0.22 +
+    sampleSpectrum(t) * 0.26 +
+    sampleSpectrum(t + 0.03) * 0.22 +
+    sampleSpectrum(t + 0.06) * 0.15
+  );
+}
+
 // Interleaved Gradient Noise (Jorge Jimenez) — blue-noise-like screen-space
 // hash with zero vertical/horizontal striping artifacts.
 float ign(vec2 p) {
   return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
-}
-
-vec2 hash22(vec2 p) {
-  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.xx + p3.yz) * p3.zy);
 }
 
 // True 2D Simplex Noise (Gustavson / Ashima) — isotropic, C2-smooth, zero
@@ -91,10 +95,10 @@ vec3 permute(vec3 x) { return mod289(((x * 34.0) + 1.0) * x); }
 
 float snoise(vec2 v) {
   const vec4 C = vec4(
-    0.211324865405187,   // (3.0 - sqrt(3.0)) / 6.0
-    0.366025403784439,   // 0.5 * (sqrt(3.0) - 1.0)
-    -0.577350269189626,  // -1.0 + 2.0 * C.x
-    0.024390243902439    // 1.0 / 41.0
+    0.211324865405187,
+    0.366025403784439,
+    -0.577350269189626,
+    0.024390243902439
   );
   vec2 i  = floor(v + dot(v, C.yy));
   vec2 x0 = v - i + dot(i, C.xx);
@@ -123,51 +127,49 @@ float snoise(vec2 v) {
   return 130.0 * dot(m, g);
 }
 
-// Smooth 0..1 fractal Brownian motion built on 2D Simplex Noise.
-float fbm(vec2 p) {
-  float value = 0.0;
-  float amp = 0.52;
-  float norm = 0.0;
-  mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
-  for (int i = 0; i < 4; i++) {
-    value += amp * (snoise(p) * 0.5 + 0.5);
-    norm += amp;
-    p = rot * p * 1.95 + vec2(3.1, -2.3);
-    amp *= 0.48;
-  }
-  return value / norm;
+// Gentle 2-octave smooth noise (0..1) — broad, painterly, never chaotic.
+float softNoise(vec2 p) {
+  float a = snoise(p) * 0.5 + 0.5;
+  float b = snoise(p * 1.85 + vec2(4.2, -3.1)) * 0.5 + 0.5;
+  return a * 0.68 + b * 0.32;
 }
 
-// ACES-inspired soft filmic tone curve + vividness + grain + IGN dither.
+// Normalize overly bright/pastel palettes so dark velvet depth and white lyric
+// contrast are always preserved.
+vec3 balancePaletteColor(vec3 linCol) {
+  float lum = dot(linCol, vec3(0.2126, 0.7152, 0.0722));
+  float scale = lum > 0.24 ? (0.24 + (lum - 0.24) * 0.32) / max(lum, 1e-4) : 1.0;
+  return linCol * scale;
+}
+
+// Filmic tone curve + vividness + subtle vignette + IGN grain & dither.
 vec3 finishColor(vec3 linCol, vec2 uv) {
   float vividness = u_params.x;
   float grainAmt = u_params.y;
   float ditherAmt = u_params.z;
 
-  // Gentle saturation boost in linear light guided by user's ambientVividness.
   float luma = dot(linCol, vec3(0.2126, 0.7152, 0.0722));
-  float sat = mix(0.85, 1.38, clamp((vividness - 0.5) / 1.5, 0.0, 1.0));
+  float sat = mix(0.88, 1.32, clamp((vividness - 0.5) / 1.5, 0.0, 1.0));
   linCol = mix(vec3(luma), linCol, sat);
   linCol = max(linCol, vec3(0.0));
 
-  // Filmic roll-off so highlights glow instead of clipping harshly.
   vec3 mapped = (linCol * (2.51 * linCol + 0.03)) / (linCol * (2.43 * linCol + 0.59) + 0.14);
   vec3 srgb = toSrgb(clamp(mapped, 0.0, 1.0));
 
-  // Soft edge vignette to keep the frame cinematic and composed.
-  vec2 vig = (uv - 0.5) * vec2(1.15, 1.05);
-  float vigMask = 1.0 - smoothstep(0.30, 1.02, dot(vig, vig));
-  srgb *= mix(0.72, 1.0, vigMask);
+  // Cinematic edge vignette.
+  vec2 vig = (uv - 0.5) * vec2(1.12, 1.05);
+  float vigMask = 1.0 - smoothstep(0.25, 1.05, dot(vig, vig));
+  srgb *= mix(0.62, 1.0, vigMask);
 
-  // Subtle 24fps animated film grain using Interleaved Gradient Noise (no stripes).
+  // Subtle 24fps animated film grain via Interleaved Gradient Noise.
   if (grainAmt > 0.001) {
     float frame = mod(floor(u_rawTime * 24.0), 64.0);
     vec2 seed = gl_FragCoord.xy + vec2(frame * 5.588238, frame * 11.17647);
     float g = ign(seed) - 0.5;
-    srgb += g * grainAmt * 0.042;
+    srgb += g * grainAmt * 0.032;
   }
 
-  // Triangular-PDF 8-bit dithering via IGN to eliminate gradient banding cleanly.
+  // Triangular-PDF 8-bit dithering via IGN to eliminate gradient banding.
   if (ditherAmt > 0.001) {
     float tShift = mod(floor(u_rawTime * 60.0), 64.0);
     float n1 = ign(gl_FragCoord.xy + vec2(tShift * 3.17, tShift * 7.31));
@@ -181,8 +183,9 @@ vec3 finishColor(vec3 linCol, vec2 uv) {
 `;
 
 /**
- * Preset 1: Liquid Silk
- * Smooth Simplex domain-warped fluid with kick refractive ripples and silk caustics.
+ * Preset 1: Liquid
+ * Calm, vast, Apple-Music-inspired fluid mesh gradient with slow organic drift
+ * and gentle bass/kick luminance breathing.
  */
 const LIQUID_FRAGMENT = `${FRAGMENT_COMMON}
 void main() {
@@ -194,79 +197,56 @@ void main() {
   float kickImp = u_audio0.y;
   float bass = u_audio0.z;
   float mids = u_audio0.w;
-  float presence = u_audio1.x;
   float air = u_audio1.y;
-  float energy = u_audio1.z;
   float reduced = u_params.w;
   float motion = 1.0 - reduced;
 
-  float t = u_time * 0.20;
+  float t = u_time * 0.14;
 
-  // Kick-driven subtle refractive ripple expanding from center.
-  float dist = length(p);
-  float ripplePhase = dist * 7.5 - u_time * 3.0;
-  float rippleEnv = exp(-dist * 2.1) * kickImp * motion;
-  vec2 rippleOffset = normalize(p + vec2(1e-4)) * sin(ripplePhase) * rippleEnv * 0.045;
+  // Very gentle, large-scale organic flow field (no busy fractal marbling).
+  vec2 flow = vec2(
+    snoise(p * 0.65 + vec2(t * 0.55, -t * 0.35)),
+    snoise(p * 0.65 + vec2(-t * 0.42 + 5.2, t * 0.48 + 2.7))
+  ) * (0.24 + mids * 0.08 * motion);
 
-  // Gentle bass breathing scale.
-  float zoom = 1.15 - bass * 0.14 * motion;
-  vec2 q = (p + rippleOffset) * zoom;
+  vec2 q = p + flow;
 
-  // Smooth Simplex domain warp (two gentle layers, zero faceting).
-  vec2 w1 = vec2(
-    snoise(q + vec2(t * 0.65, -t * 0.42)),
-    snoise(q + vec2(-t * 0.48 + 4.3, t * 0.55 + 2.1))
-  );
+  vec3 c0 = balancePaletteColor(toLinear(u_c0));
+  vec3 c1 = balancePaletteColor(toLinear(u_c1));
+  vec3 c2 = balancePaletteColor(toLinear(u_c2));
+  vec3 c3 = balancePaletteColor(toLinear(u_c3));
 
-  float warpAmp = 0.72 + mids * 0.32 * motion + bass * 0.22 * motion;
-  vec2 w2 = vec2(
-    fbm(q + w1 * warpAmp + vec2(1.7, 5.2) + t * 0.28),
-    fbm(q + w1 * warpAmp + vec2(6.3, 2.4) - t * 0.24)
-  );
+  // Four slow-orbiting luminous color pools over deep dark obsidian.
+  float spread = 0.38 + bass * 0.07 * motion + kick * 0.05 * motion;
+  vec2 o0 = vec2(cos(t * 0.72), sin(t * 0.58)) * spread + vec2(-0.22, 0.08);
+  vec2 o1 = vec2(sin(t * 0.61 + 1.8), cos(t * 0.49 + 0.9)) * spread + vec2(0.26, -0.10);
+  vec2 o2 = vec2(cos(t * 0.53 + 3.4), sin(t * 0.67 + 2.5)) * spread + vec2(0.04, 0.22);
+  vec2 o3 = vec2(sin(t * 0.44 + 4.7), cos(t * 0.52 + 3.9)) * spread + vec2(-0.14, -0.22);
 
-  float field = fbm(q * 0.9 + (w2 - 0.5) * (1.35 + energy * 0.4 * motion));
+  float rScale = 1.0 + bass * 0.16 * motion;
+  float g0 = exp(-dot(q - o0, q - o0) / (0.42 * rScale));
+  float g1 = exp(-dot(q - o1, q - o1) / (0.48 * rScale));
+  float g2 = exp(-dot(q - o2, q - o2) / (0.38 * rScale));
+  float g3 = exp(-dot(q - o3, q - o3) / (0.55 * rScale));
 
-  // Convert album palette to linear light and keep rich velvet shadows so
-  // centered white lyrics remain crisp even on bright pastel covers.
-  vec3 c0 = toLinear(u_c0);
-  vec3 c1 = toLinear(u_c1);
-  vec3 c2 = toLinear(u_c2);
-  vec3 c3 = toLinear(u_c3);
+  // Deep velvet base so colors glow richly without washing out lyrics.
+  vec3 col = c3 * 0.08 + vec3(0.012, 0.012, 0.016);
+  col += c0 * g0 * (0.72 + kick * 0.28 * motion);
+  col += c1 * g1 * (0.64 + mids * 0.24 * motion);
+  col += c2 * g2 * (0.52 + air * 0.28 * motion);
+  col += c3 * g3 * 0.35;
 
-  // Cap overly bright palette components so bright covers stay rich, not washed out.
-  float avgLum = dot((c0 + c1 + c2) * 0.333, vec3(0.2126, 0.7152, 0.0722));
-  float exposure = mix(1.0, 0.52, smoothstep(0.18, 0.65, avgLum));
+  // Subtle broad silk sheen sweeping across the pools on melodic swells.
+  float veil = softNoise(q * 0.95 + vec2(t * 0.28, -t * 0.22));
+  col += mix(c0, c2, veil) * smoothstep(0.55, 0.95, veil) * (0.06 + kickImp * 0.16 * motion + air * 0.10 * motion);
 
-  vec3 col = c3 * (0.14 + bass * 0.08);
-
-  float m0 = smoothstep(0.22, 0.78, field);
-  float m1 = smoothstep(0.25, 0.80, w2.x);
-  float m2 = smoothstep(0.30, 0.85, w2.y);
-
-  col = mix(col, c0 * 0.95, m0 * 0.78);
-  col = mix(col, c1 * 0.92, m1 * 0.58);
-  col += c2 * pow(m2, 2.0) * (0.36 + mids * 0.38);
-
-  // Soft silk caustic ridges illuminated by presence & air.
-  float ridge = 1.0 - abs(field * 2.0 - 1.0);
-  float caustic = pow(clamp(ridge, 0.0, 1.0), 5.0);
-  float shimmer = pow(clamp(1.0 - abs(w2.x * 2.0 - 1.0), 0.0, 1.0), 7.0);
-  vec3 highlightTint = mix(c0, c2, 0.5) + vec3(0.18);
-  col += highlightTint * caustic * (0.10 + presence * 0.38 + air * 0.28);
-  col += (c1 + vec3(0.22)) * shimmer * (0.05 + air * 0.28);
-
-  // Warm cover-tinted central bloom on kick hits.
-  float centerBloom = exp(-dist * dist * 2.3);
-  col += (c0 * 0.65 + c2 * 0.30 + vec3(0.05)) * centerBloom * (0.06 + kick * 0.26 + kickImp * 0.20);
-
-  col *= exposure;
   fragColor = vec4(finishColor(col, uv), 1.0);
 }
 `;
 
 /**
  * Preset 2: Aurora Ribbons
- * Layered translucent spectral silk waveforms + subtle drifting bokeh motes.
+ * Three serene, silky translucent aurora waves gliding over a deep night field.
  */
 const RIBBONS_FRAGMENT = `${FRAGMENT_COMMON}
 void main() {
@@ -275,72 +255,50 @@ void main() {
   vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
 
   float kick = u_audio0.x;
-  float kickImp = u_audio0.y;
   float bass = u_audio0.z;
   float mids = u_audio0.w;
   float air = u_audio1.y;
   float energy = u_audio1.z;
   float reduced = u_params.w;
+  float motion = 1.0 - reduced;
 
-  vec3 c0 = toLinear(u_c0);
-  vec3 c1 = toLinear(u_c1);
-  vec3 c2 = toLinear(u_c2);
-  vec3 c3 = toLinear(u_c3);
+  vec3 c0 = balancePaletteColor(toLinear(u_c0));
+  vec3 c1 = balancePaletteColor(toLinear(u_c1));
+  vec3 c2 = balancePaletteColor(toLinear(u_c2));
+  vec3 c3 = balancePaletteColor(toLinear(u_c3));
 
-  // Atmospheric twilight nebula backdrop.
-  float neb = fbm(p * 1.15 + vec2(u_time * 0.08, -u_time * 0.05));
-  vec3 col = c3 * 0.18 + mix(c0, c1, neb) * (0.12 + bass * 0.10);
+  // Calm deep atmospheric backdrop.
+  float neb = softNoise(p * 0.85 + vec2(u_time * 0.06, -u_time * 0.04));
+  vec3 col = vec3(0.012, 0.012, 0.018) + c3 * 0.10 + mix(c0, c1, neb) * (0.09 + bass * 0.07 * motion);
 
-  // Six translucent silk ribbons sculpted by slices of the 32-band spectrum.
-  for (int i = 0; i < 6; i++) {
+  // Three wide, silky ribbons (balanced left/right, low-pass smoothed spectrum).
+  float symX = abs(uv.x - 0.5) * 1.65;
+  float xEnvelope = sin(uv.x * 3.14159265);
+
+  for (int i = 0; i < 3; i++) {
     float fi = float(i);
-    float normI = fi / 5.0;
+    float bandPos = clamp(symX * 0.55 + fi * 0.22, 0.0, 1.0);
+    float amp = sampleSpectrumSmooth(bandPos);
 
-    // Mirrored horizontal coordinate so curves stay balanced and architectural.
-    float specCoord = abs(uv.x - 0.5) * 1.75;
-    float bandPos = clamp(specCoord * 0.65 + normI * 0.35, 0.0, 1.0);
-    float amp = sampleSpectrum(bandPos);
+    float wave =
+      sin(uv.x * (2.4 + fi * 0.55) + u_time * (0.36 + fi * 0.09) + fi * 2.1) * 0.055 +
+      cos(uv.x * (4.1 - fi * 0.35) - u_time * (0.24 + fi * 0.06) + fi * 1.4) * 0.022;
 
-    float wave1 = sin(uv.x * (3.2 + fi * 0.65) + u_time * (0.55 + fi * 0.12) + fi * 1.9);
-    float wave2 = cos(uv.x * (5.5 - fi * 0.4) - u_time * (0.38 + fi * 0.08) + fi * 3.1);
-    float baseY = 0.5 + (normI - 0.5) * 0.34;
+    float baseY = 0.5 + (fi - 1.0) * 0.16;
+    float y = baseY + (wave * (0.65 + energy * 0.55) + (amp - 0.15) * 0.16 * xEnvelope) * motion;
 
-    float motionScale = (1.0 - reduced);
-    float displacement =
-      (wave1 * 0.065 + wave2 * 0.032) * (0.55 + energy * 0.85) * motionScale +
-      (amp - 0.18) * (0.24 + bass * 0.08) * sin(uv.x * 3.14159) * motionScale;
-
-    float y = baseY + displacement;
     float d = abs(uv.y - y);
+    float silkGlow = exp(-d * (6.0 + fi * 0.8)) * (0.18 + amp * 0.36 + kick * 0.08 * motion);
+    float silkEdge = exp(-d * (34.0 + fi * 4.0)) * (0.20 + amp * 0.52 + mids * 0.14 * motion);
 
-    // Wide soft silk glow + crisp luminous core thread.
-    float glow = exp(-d * (7.5 + fi * 0.9)) * (0.20 + amp * 0.50 + kick * 0.12);
-    float core = exp(-d * (48.0 + fi * 6.0)) * (0.26 + amp * 0.80 + mids * 0.22);
-
-    vec3 ribbonCol = i % 3 == 0 ? c0 : (i % 3 == 1 ? c1 : c2);
-    ribbonCol = mix(ribbonCol, c2 + vec3(0.20), smoothstep(0.35, 0.95, amp) * 0.42);
-
-    col += ribbonCol * glow * 0.68;
-    col += (ribbonCol + vec3(0.24)) * core * 0.52;
+    vec3 ribbonCol = i == 0 ? c0 : (i == 1 ? c1 : c2);
+    col += ribbonCol * silkGlow * 0.72;
+    col += (ribbonCol + vec3(0.16)) * silkEdge * 0.45;
   }
 
-  // Delicate drifting bokeh light motes energized by air/sparkle.
-  if (reduced < 0.5) {
-    float moteGlow = 0.0;
-    for (int layer = 0; layer < 2; layer++) {
-      float scale = layer == 0 ? 7.0 : 12.0;
-      vec2 gridUv = p * scale + vec2(sin(u_time * 0.18 + float(layer)) * 0.6, -u_time * (0.22 + float(layer) * 0.12));
-      vec2 id = floor(gridUv);
-      vec2 f = fract(gridUv) - 0.5;
-      vec2 rnd = hash22(id + float(layer) * 19.3);
-      vec2 pos = (rnd - 0.5) * 0.68;
-      float r = length(f - pos);
-      float twinkle = 0.5 + 0.5 * sin(u_rawTime * (1.8 + rnd.x * 3.0) + rnd.y * 6.283);
-      float size = mix(0.025, 0.075, rnd.y) * (1.0 + kickImp * 0.35);
-      moteGlow += smoothstep(size, 0.0, r) * twinkle * (0.18 + air * 0.65);
-    }
-    col += mix(c0, c2, 0.5) * moteGlow * 0.60 + vec3(0.22) * moteGlow * 0.22;
-  }
+  // Very subtle upper atmospheric shimmer on highs.
+  float topSheen = exp(-abs(uv.y - 0.5) * 3.2) * (0.04 + air * 0.08 * motion);
+  col += mix(c0, c2, uv.x) * topSheen;
 
   fragColor = vec4(finishColor(col, uv), 1.0);
 }
@@ -348,7 +306,8 @@ void main() {
 
 /**
  * Preset 3: Harmonic Halo
- * Luminous standing-wave plasma ring framing the center (lyrics or album medallion).
+ * Sleek, seamless solar-corona / eclipse ring framing the viewport cleanly.
+ * Strictly 2*PI periodic in angle (zero horizontal seam).
  */
 const HALO_FRAGMENT = `${FRAGMENT_COMMON}
 void main() {
@@ -364,64 +323,62 @@ void main() {
   float air = u_audio1.y;
   float energy = u_audio1.z;
   float reduced = u_params.w;
+  float motion = 1.0 - reduced;
 
-  vec3 c0 = toLinear(u_c0);
-  vec3 c1 = toLinear(u_c1);
-  vec3 c2 = toLinear(u_c2);
-  vec3 c3 = toLinear(u_c3);
+  vec3 c0 = balancePaletteColor(toLinear(u_c0));
+  vec3 c1 = balancePaletteColor(toLinear(u_c1));
+  vec3 c2 = balancePaletteColor(toLinear(u_c2));
+  vec3 c3 = balancePaletteColor(toLinear(u_c3));
 
   float r = length(p);
   float angle = atan(p.y, p.x); // -PI..PI
-  // Symmetrical 0..1 spectrum coordinate around the ring.
+  // Smooth, symmetric 0..1 spectrum lookup around the circumference.
   float symAngle = abs(angle) / 3.14159265;
-  float spec = sampleSpectrum(symAngle * 0.88);
+  float spec = sampleSpectrumSmooth(symAngle * 0.85);
 
-  // Soft swirling ambient field behind the halo.
-  float bgNoise = fbm(p * 1.45 + vec2(u_time * 0.14, -u_time * 0.11));
-  vec3 col = c3 * 0.16 + mix(c0, c1, bgNoise) * (0.12 + bass * 0.10) * exp(-r * 1.1);
-
-  float motion = 1.0 - reduced;
-  // Organic plasma ripple around the halo circumference.
+  // Seamless periodic unit vector on the circle (zero seam at +-PI).
   vec2 dir = vec2(cos(angle), sin(angle));
-  float plasma = fbm(dir * 1.9 + vec2(u_time * 0.26, -u_time * 0.20)) - 0.5;
-  float harmonic = sin(angle * 6.0 + u_time * 0.9) * 0.012 + cos(angle * 10.0 - u_time * 0.65) * 0.008;
 
-  float baseRadius = 0.29 + (bass * 0.038 + kick * 0.028) * motion;
-  float targetR = baseRadius + (spec * 0.115 + plasma * 0.065 + harmonic * (0.4 + mids)) * motion;
+  // Deep calm ambient field behind the halo.
+  float bgFlow = softNoise(p * 0.9 + vec2(u_time * 0.08, -u_time * 0.06));
+  vec3 col = vec3(0.010, 0.010, 0.015) + c3 * 0.08;
+  col += mix(c0, c1, bgFlow) * (0.09 + bass * 0.07 * motion) * exp(-r * 1.25);
+
+  // Sleek, wide, calm ring radius that frames centered lyrics gracefully.
+  float gentleWave =
+    (snoise(dir * 1.35 + vec2(u_time * 0.18, -u_time * 0.14)) * 0.018 +
+     sin(angle * 3.0 + u_time * 0.45) * 0.006) * motion;
+
+  float baseRadius = 0.36 + (bass * 0.028 + kick * 0.022) * motion;
+  float targetR = baseRadius + spec * 0.048 * motion + gentleWave;
 
   float ringDist = abs(r - targetR);
-  float outerHalo = exp(-ringDist * (7.0 - energy * 1.8));
-  float crispRing = exp(-ringDist * 42.0);
+  // Wide atmospheric corona + soft luminous rim (no jagged neon outline).
+  float aura = exp(-ringDist * (7.5 - energy * 1.2));
+  float rim = exp(-ringDist * 30.0);
 
-  // Secondary counter-rotating harmonic filament.
-  float spec2 = sampleSpectrum(clamp(1.0 - symAngle * 0.85, 0.0, 1.0));
-  float targetR2 = baseRadius * 0.92 + (spec2 * 0.075 - plasma * 0.04) * motion;
-  float ring2 = exp(-abs(r - targetR2) * 28.0) * (0.35 + presence * 0.55);
+  // Strictly integer-frequency angular color blend (2*PI periodic, zero seam).
+  float huePhase = 0.5 + 0.5 * sin(angle * 2.0 + u_time * 0.25);
+  float huePhase2 = 0.5 + 0.5 * cos(angle * 1.0 - u_time * 0.18);
+  vec3 ringCol = mix(c0, c1, huePhase);
+  ringCol = mix(ringCol, c2, huePhase2 * 0.45 + smoothstep(0.3, 0.9, spec) * 0.35);
 
-  // Color shifts smoothly around the circumference through the album palette.
-  float huePhase = 0.5 + 0.5 * sin(angle * 1.5 + u_time * 0.35);
-  vec3 ringColor = mix(c0, c1, huePhase);
-  ringColor = mix(ringColor, c2, smoothstep(0.25, 0.9, spec) * 0.65);
+  col += ringCol * aura * (0.38 + energy * 0.35 + kick * 0.18 * motion);
+  col += (ringCol + vec3(0.18)) * rim * (0.34 + spec * 0.55 + presence * 0.22 * motion);
 
-  col += ringColor * outerHalo * (0.45 + energy * 0.50 + kick * 0.22);
-  col += (ringColor + vec3(0.30)) * crispRing * (0.42 + spec * 0.80 + presence * 0.32);
-  col += mix(c1, c2, 0.6) * ring2 * 0.50;
-
-  // Expanding shockwave pulse on kick hits.
+  // Soft outer eclipse bloom on kick hits.
   if (reduced < 0.5) {
-    float waveR = baseRadius + fract(u_time * 0.42) * 0.55;
-    float shock = exp(-abs(r - waveR) * 34.0) * (1.0 - smoothstep(baseRadius, baseRadius + 0.55, waveR));
-    col += (c0 + c2) * shock * kickImp * 0.50;
+    float outerPulse = exp(-abs(r - (baseRadius + 0.06 + kickImp * 0.08)) * 12.0);
+    col += mix(c0, c2, 0.5) * outerPulse * kickImp * 0.24;
 
-    // Subtle radial light rays on air/sparkle.
-    float rays = pow(0.5 + 0.5 * sin(angle * 18.0 + u_time * 0.6), 4.0);
-    float rayMask = smoothstep(baseRadius * 0.75, baseRadius + 0.12, r) * exp(-r * 2.1);
-    col += (c2 + vec3(0.16)) * rays * rayMask * (0.05 + air * 0.34);
+    // Gentle, seamless radial corona sheen on air/sparkle.
+    float corona = (0.5 + 0.5 * snoise(dir * 2.8 + vec2(u_time * 0.12))) * exp(-abs(r - targetR) * 4.5);
+    col += (c2 + vec3(0.10)) * corona * (0.04 + air * 0.18);
   }
 
-  // Keep the interior softly grounded so centered lyrics remain effortlessly legible.
-  float innerShade = smoothstep(baseRadius + 0.02, baseRadius * 0.42, r);
-  col *= mix(1.0, 0.64, innerShade);
+  // Keep the interior deeply calm so centered lyrics pop with high contrast.
+  float innerShade = smoothstep(baseRadius + 0.03, baseRadius * 0.55, r);
+  col *= mix(1.0, 0.48, innerShade);
 
   fragColor = vec4(finishColor(col, uv), 1.0);
 }
@@ -429,7 +386,8 @@ void main() {
 
 /**
  * Preset 4: Prism Horizon
- * Minimalist mirrored frequency ridge along the lower third with a wet-glass reflection.
+ * Minimalist mirrored silk frequency horizon along the lower third with a calm
+ * wet-glass reflection and dark atmospheric sky above for lyrics.
  */
 const HORIZON_FRAGMENT = `${FRAGMENT_COMMON}
 void main() {
@@ -439,72 +397,66 @@ void main() {
   float kick = u_audio0.x;
   float kickImp = u_audio0.y;
   float bass = u_audio0.z;
-  float mids = u_audio0.w;
   float presence = u_audio1.x;
   float air = u_audio1.y;
   float energy = u_audio1.z;
   float reduced = u_params.w;
   float motion = 1.0 - reduced;
 
-  vec3 c0 = toLinear(u_c0);
-  vec3 c1 = toLinear(u_c1);
-  vec3 c2 = toLinear(u_c2);
-  vec3 c3 = toLinear(u_c3);
+  vec3 c0 = balancePaletteColor(toLinear(u_c0));
+  vec3 c1 = balancePaletteColor(toLinear(u_c1));
+  vec3 c2 = balancePaletteColor(toLinear(u_c2));
+  vec3 c3 = balancePaletteColor(toLinear(u_c3));
 
-  float horizonY = 0.34;
+  float horizonY = 0.29;
   bool isReflection = uv.y < horizonY;
   float dy = abs(uv.y - horizonY);
 
-  // Silky glass reflection warp below the horizon line (no harsh scanline bars).
   vec2 sampleUv = uv;
   if (isReflection) {
-    float rippleNoise = snoise(vec2(uv.x * 5.0, dy * 14.0 - u_time * 1.4));
-    float rippleAmp = (0.002 + dy * 0.022) * (0.65 + bass * 0.45) * motion;
+    float rippleNoise = snoise(vec2(uv.x * 4.0, dy * 10.0 - u_time * 1.0));
+    float rippleAmp = (0.002 + dy * 0.018) * (0.6 + bass * 0.4) * motion;
     sampleUv.x += rippleNoise * rippleAmp;
-    sampleUv.y = horizonY + dy * 1.12;
+    sampleUv.y = horizonY + dy * 1.15;
   }
 
-  // Atmospheric twilight sky & smooth aurora curtains above the horizon.
+  // Calm dark twilight sky above the horizon.
   vec2 skyP = vec2((sampleUv.x - 0.5) * aspect, sampleUv.y - horizonY);
-  float aurora = fbm(vec2(skyP.x * 1.25 + u_time * 0.11, skyP.y * 1.9 - u_time * 0.07));
-  float skyGrad = exp(-max(0.0, sampleUv.y - horizonY) * 2.5);
-  vec3 col = c3 * (0.14 + skyGrad * 0.20);
-  col += mix(c0, c1, aurora) * skyGrad * (0.26 + energy * 0.26);
-  col += c2 * pow(aurora, 2.4) * smoothstep(0.0, 0.55, sampleUv.y - horizonY) * (0.10 + air * 0.24);
+  float aurora = softNoise(vec2(skyP.x * 0.95 + u_time * 0.08, skyP.y * 1.4 - u_time * 0.05));
+  float skyGrad = exp(-max(0.0, sampleUv.y - horizonY) * 3.0);
+  vec3 col = vec3(0.010, 0.010, 0.015) + c3 * (0.08 + skyGrad * 0.14);
+  col += mix(c0, c1, aurora) * skyGrad * (0.20 + energy * 0.20 * motion);
+  col += c2 * pow(aurora, 2.2) * smoothstep(0.0, 0.55, sampleUv.y - horizonY) * (0.06 + air * 0.16 * motion);
 
-  // Mirrored frequency crest along the horizon (center = bass, edges = highs).
+  // Two sleek, Gaussian-smoothed mirrored frequency crests (calm, never jagged).
   float symX = abs(sampleUv.x - 0.5) * 2.0;
-  float edgeFade = smoothstep(1.0, 0.72, symX);
+  float edgeFade = smoothstep(1.0, 0.65, symX);
 
-  // Three layered translucent spectral ridges.
-  for (int layer = 0; layer < 3; layer++) {
+  for (int layer = 0; layer < 2; layer++) {
     float fl = float(layer);
-    float bandCoord = clamp(symX * (0.78 + fl * 0.1) + fl * 0.06, 0.0, 1.0);
-    float spec = sampleSpectrum(bandCoord);
-    float swell = 0.015 + (0.01 * sin(symX * 5.0 - u_time * (0.6 + fl * 0.2) + fl * 2.0)) * motion;
-    float height = (spec * (0.24 - fl * 0.045) + swell + kick * 0.025 * (1.0 - symX)) * edgeFade * motion;
+    float bandCoord = clamp(symX * (0.72 + fl * 0.14) + fl * 0.08, 0.0, 1.0);
+    float spec = sampleSpectrumSmooth(bandCoord);
+    float swell = 0.012 + 0.008 * sin(symX * 4.0 - u_time * (0.45 + fl * 0.15) + fl * 1.8) * motion;
+    float height = (spec * (0.21 - fl * 0.055) + swell + kick * 0.02 * (1.0 - symX)) * edgeFade * motion;
 
     float hDelta = (sampleUv.y - horizonY) - height;
-    vec3 layerCol = layer == 0 ? c0 : (layer == 1 ? c1 : c2);
+    vec3 layerCol = layer == 0 ? c0 : mix(c1, c2, 0.5);
 
-    // Soft translucent body under the ridge.
-    float body = smoothstep(0.015, -0.02, hDelta) * exp(-max(0.0, -hDelta) * 5.0);
-    // Crisp luminous crest line.
-    float crest = exp(-abs(hDelta) * (isReflection ? 30.0 : 82.0));
+    float body = smoothstep(0.014, -0.022, hDelta) * exp(-max(0.0, -hDelta) * 5.5);
+    float crest = exp(-abs(hDelta) * (isReflection ? 26.0 : 72.0));
 
-    col += layerCol * body * (0.26 + spec * 0.40);
-    col += (layerCol + vec3(0.28)) * crest * (0.34 + spec * 0.72 + presence * 0.24);
+    col += layerCol * body * (0.24 + spec * 0.34);
+    col += (layerCol + vec3(0.22)) * crest * (0.30 + spec * 0.60 + presence * 0.20 * motion);
   }
 
   // Luminous horizon seam line.
-  float seam = exp(-dy * 110.0) * (0.32 + energy * 0.42 + kickImp * 0.32);
-  col += (mix(c0, c2, 0.5) + vec3(0.30)) * seam * edgeFade;
+  float seam = exp(-dy * 95.0) * (0.28 + energy * 0.35 + kickImp * 0.28 * motion);
+  col += (mix(c0, c2, 0.5) + vec3(0.24)) * seam * edgeFade;
 
-  // Smoothly attenuate the wet-glass reflection with distance from the horizon.
   if (isReflection) {
-    float reflFade = exp(-dy * 3.6);
-    col *= reflFade * 0.66;
-    col += c3 * 0.07 * (1.0 - reflFade);
+    float reflFade = exp(-dy * 4.0);
+    col *= reflFade * 0.62;
+    col += c3 * 0.05 * (1.0 - reflFade);
   }
 
   fragColor = vec4(finishColor(col, uv), 1.0);

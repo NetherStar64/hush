@@ -483,9 +483,9 @@
 .visualizerMode .ambientBackdropScrim {
   background: radial-gradient(
     ellipse at center,
-    rgba(0, 0, 0, 0.1) 0%,
-    rgba(0, 0, 0, 0.04) 52%,
-    rgba(0, 0, 0, 0.26) 100%
+    rgba(0, 0, 0, 0.24) 0%,
+    rgba(0, 0, 0, 0.14) 55%,
+    rgba(0, 0, 0, 0.34) 100%
   );
 }
 .visualizerMode .ambientLyrics {
