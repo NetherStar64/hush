@@ -9,6 +9,7 @@ import {
 } from "../../../lib/ambientPalette";
 import { AudioFeatureTracker } from "../../../lib/audioFeatures";
 import { getSpectrumBands } from "../../../lib/spectrum";
+import { getActiveSinger } from "../../../lib/visualizerSignals";
 import { useSettings } from "../../../store/settings";
 import styles from "../../../styles/fullscreen.module.css";
 import type { VisualizerPresetId } from "./presets";
@@ -37,6 +38,7 @@ interface CompiledProgram {
   uAudio0: WebGLUniformLocation | null;
   uAudio1: WebGLUniformLocation | null;
   uParams: WebGLUniformLocation | null;
+  uSinger: WebGLUniformLocation | null;
   uSpectrum: WebGLUniformLocation | null;
 }
 
@@ -94,6 +96,7 @@ function buildProgram(
     uAudio0: gl.getUniformLocation(program, "u_audio0"),
     uAudio1: gl.getUniformLocation(program, "u_audio1"),
     uParams: gl.getUniformLocation(program, "u_params"),
+    uSinger: gl.getUniformLocation(program, "u_singer"),
     uSpectrum: gl.getUniformLocation(program, "u_spectrum[0]"),
   };
 }
@@ -244,6 +247,9 @@ export default function VisualizerCanvas({
     let prevTime = 0;
     let activeProgramId: VisualizerPresetId | null = null;
     let startTime = performance.now();
+    let singerPan = 0;
+    let singerPulse = 0;
+    let lastSingerSwitch = getActiveSinger().switchCount;
 
     const renderFrame = (now: number) => {
       if (contextLost || document.hidden) {
@@ -286,6 +292,22 @@ export default function VisualizerCanvas({
         spd,
       );
 
+      // Smoothly track singer switches (primary v1 <-> secondary v2) for
+      // directional spotlight & chromatic sweep choreography.
+      const singerState = getActiveSinger();
+      if (singerState.switchCount !== lastSingerSwitch) {
+        lastSingerSwitch = singerState.switchCount;
+        if (!reduced) singerPulse = 1.0;
+      }
+      const targetPan =
+        singerState.singer === "primary"
+          ? -1
+          : singerState.singer === "secondary"
+            ? 1
+            : 0;
+      singerPan += (targetPan - singerPan) * (1 - Math.exp(-dt * 3.4));
+      singerPulse *= Math.exp(-dt * 2.2);
+
       // Expose gentle reactive variables for synchronized lyrics / centerpiece glow.
       const host = reactiveHostRef?.current;
       if (host) {
@@ -323,6 +345,7 @@ export default function VisualizerCanvas({
           features.centroid,
         );
         gl.uniform4f(prog.uParams, v, gr, dith, reduced ? 1.0 : 0.0);
+        gl.uniform2f(prog.uSinger, reduced ? 0 : singerPan, reduced ? 0 : singerPulse);
         if (prog.uSpectrum) {
           gl.uniform1fv(prog.uSpectrum, features.spectrum);
         }

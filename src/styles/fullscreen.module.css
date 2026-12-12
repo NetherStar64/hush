@@ -541,15 +541,35 @@
     filter 320ms ease,
     visibility 0s linear 320ms;
 }
+.visualizerMode .ambientLyricsBody [data-singer="primary"]:not([data-line-state="active"]) {
+  transform: translate3d(-12px, 8px, 0) scale(0.975);
+}
+.visualizerMode .ambientLyricsBody [data-singer="secondary"]:not([data-line-state="active"]) {
+  transform: translate3d(16px, 8px, 0) scale(0.975);
+}
 .visualizerMode .ambientLyricsBody [data-line-state="active"] {
   opacity: 1;
-  transform: translateY(0) scale(calc(1 + var(--vis-mids, 0) * 0.025));
+  transform: translate3d(0, 0, 0) scale(calc(1 + var(--vis-mids, 0) * 0.025));
   filter: blur(0)
     drop-shadow(0 2px 10px rgba(0, 0, 0, 0.5))
     drop-shadow(0 0 28px rgba(0, 0, 0, 0.55));
   transition: opacity 380ms cubic-bezier(0.22, 1, 0.36, 1),
     transform 480ms cubic-bezier(0.22, 1, 0.36, 1),
     filter 380ms ease;
+}
+.visualizerMode .ambientLyricsBody [data-singer="secondary"][data-line-state="active"] {
+  font-style: italic;
+  filter: blur(0)
+    drop-shadow(0 2px 10px rgba(0, 0, 0, 0.55))
+    drop-shadow(0 0 26px rgba(255, 255, 255, 0.22));
+}
+.visualizerMode .ambientLyricsBody [data-bg="true"][data-line-state="active"] {
+  opacity: 0.78;
+}
+.visualizerMode .ambientLyricsBody [data-interlude="true"][data-line-state="active"] {
+  transform: translate3d(0, 0, 0) scale(calc(1 + var(--vis-kick, 0) * 0.08));
+  filter: blur(0)
+    drop-shadow(0 0 calc(10px + var(--vis-kick, 0) * 20px) rgba(255, 255, 255, 0.45));
 }
 
 /* Minimal editorial centerpiece when a track has no synced lyrics. */
