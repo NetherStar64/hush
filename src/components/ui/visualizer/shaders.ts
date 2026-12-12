@@ -236,15 +236,15 @@ float liquidHeight(vec2 p, float t, float motion) {
   float eAir  = smoothstep(0.06, 0.74, sampleSpectrum(0.82)); // ~6.5 kHz hi-hats / shimmer
 
   float h = 0.0;
-  // Multi-scale Cartesian Faraday standing waves:
-  // Sub-bass => broad rolling speaker swells
-  // Bass & Mids => crisp hexagonal cymatic water cells
-  // Upper-mids & Air => fine glistening capillary ripples
-  h += faradayHex(q,  4.8, 0.18 + t * 0.03,  t * 1.15) * (0.07 + eSub  * 0.24);
-  h += faradayHex(q,  8.4, 0.72 - t * 0.02, -t * 0.92) * (0.04 + eBass * 0.15);
-  h += faradayHex(q, 13.5, 1.18 + t * 0.02,  t * 0.75) * (0.02 + eMid  * 0.085);
-  h += faradayHex(q, 20.0, 0.44 - t * 0.02, -t * 0.58) * (0.008 + eHiM * 0.048);
-  h += faradayHex(q, 28.0, 0.96 + t * 0.01,  t * 0.45) * (eAir * 0.028);
+  // Multi-scale Cartesian Faraday water standing waves:
+  // Finer spatial scales + nimble water wave speed so it feels like real
+  // low-viscosity water dancing on a speaker rather than thick oil.
+  float wt = t * 2.4;
+  h += faradayHex(q,  6.2, 0.18 + t * 0.04,  wt * 1.35) * (0.04 + eSub  * 0.19);
+  h += faradayHex(q, 11.0, 0.72 - t * 0.03, -wt * 1.65) * (0.025 + eBass * 0.125);
+  h += faradayHex(q, 17.5, 1.18 + t * 0.03,  wt * 2.05) * (0.012 + eMid  * 0.072);
+  h += faradayHex(q, 26.0, 0.44 - t * 0.02, -wt * 2.45) * (0.006 + eHiM  * 0.042);
+  h += faradayHex(q, 38.0, 0.96 + t * 0.02,  wt * 2.95) * (eAir * 0.024);
 
   return h;
 }
@@ -278,8 +278,8 @@ void main() {
 
   float t = u_time * 0.45;
 
-  // True central-difference gradient -> calibrated 3D surface normal.
-  float eps = 0.006;
+  // True central-difference gradient -> calibrated 3D water surface normal.
+  float eps = 0.0045;
   float hC  = liquidHeight(p, t, motion);
   float hX1 = liquidHeight(p + vec2(eps, 0.0), t, motion);
   float hX0 = liquidHeight(p - vec2(eps, 0.0), t, motion);
@@ -287,7 +287,7 @@ void main() {
   float hY0 = liquidHeight(p - vec2(0.0, eps), t, motion);
 
   vec2 grad = vec2(hX0 - hX1, hY0 - hY1) / (2.0 * eps);
-  vec3 N = normalize(vec3(grad * 0.72, 1.0));
+  vec3 N = normalize(vec3(grad * 0.62, 1.0));
   vec3 V = normalize(vec3(-p * 0.16, 1.0));
   vec3 R = reflect(-V, N);
 
@@ -307,9 +307,9 @@ void main() {
 
   float diff1 = max(dot(N, L1), 0.0);
   float diff2 = max(dot(N, L2), 0.0);
-  float spec1 = pow(max(dot(R, L1), 0.0), 28.0);
-  float spec2 = pow(max(dot(R, L2), 0.0), 36.0);
-  float sheen = pow(max(dot(R, L1), 0.0), 7.0);
+  float spec1 = pow(max(dot(R, L1), 0.0), 42.0);
+  float spec2 = pow(max(dot(R, L2), 0.0), 52.0);
+  float sheen = pow(max(dot(R, L1), 0.0), 10.0);
 
   // Deep dark liquid troughs with luminous refracted cover colors on wave crests.
   float crest = smoothstep(-0.22, 0.22, hC);
