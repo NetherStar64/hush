@@ -12,13 +12,14 @@ import {
   SkipBack,
   SkipForward,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { formatTime, isExplicit } from "../lib/format";
 import type { TrackInfo } from "../lib/types";
 import { usePresence } from "../lib/usePresence";
 import { useLibrary } from "../store/library";
+import { useLyricsProvider } from "../store/lyrics";
 import { usePlayer } from "../store/player";
 import { useSettings } from "../store/settings";
 import fullscreen from "../styles/fullscreen.module.css";
@@ -32,6 +33,14 @@ import { LyricsPanel } from "./ui/LyricsPanel";
 import { TimelineSeek } from "./ui/TimelineSeek";
 import { VolumeControl } from "./ui/VolumeControl";
 import { WindowControls } from "./ui/WindowControls";
+import {
+  VISUALIZER_PRESETS,
+  loadVisualizerPreset,
+  saveVisualizerPreset,
+  type VisualizerPresetId,
+} from "./ui/visualizer/presets";
+
+const VisualizerCanvas = lazy(() => import("./ui/visualizer/VisualizerCanvas"));
 
 export const LYRICS_VISIBLE_KEY = "hush.fullscreen.lyrics";
 const VISUALIZER_MODE_KEY = "hush.fullscreen.visualizer";
@@ -50,6 +59,14 @@ export function NowPlaying() {
       return false;
     }
   });
+  const [visualizerPreset, setVisualizerPreset] =
+    useState<VisualizerPresetId>(loadVisualizerPreset);
+  const [webglFallback, setWebglFallback] = useState(false);
+  const overlayRef = useRef<HTMLElement>(null);
+  const resolvedLyrics = useLyricsProvider((state) => state.resolved);
+  const handleWebglFallback = useCallback((failed: boolean) => {
+    setWebglFallback(failed);
+  }, []);
   const [lyricsVisible, setLyricsVisible] = useState(() => {
     try {
       return localStorage.getItem(LYRICS_VISIBLE_KEY) !== "0";
@@ -136,6 +153,10 @@ export function NowPlaying() {
   }, [visualizerMode]);
 
   useEffect(() => {
+    saveVisualizerPreset(visualizerPreset);
+  }, [visualizerPreset]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(LYRICS_VISIBLE_KEY, lyricsVisible ? "1" : "0");
     } catch {
@@ -146,11 +167,41 @@ export function NowPlaying() {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !sourceMenuOpen) setOpen(false);
+      if (event.key === "Escape" && !sourceMenuOpen) {
+        setOpen(false);
+        return;
+      }
+      if (
+        sourceMenuOpen ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLTextAreaElement ||
+        event.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      if (event.key === "v" || event.key === "V") {
+        event.preventDefault();
+        setVisualizerMode((prev) => {
+          const next = !prev;
+          if (next) setLyricsVisible(true);
+          return next;
+        });
+        return;
+      }
+      if (visualizerMode) {
+        const matched = VISUALIZER_PRESETS.find((p) => p.shortcut === event.key);
+        if (matched) {
+          event.preventDefault();
+          setVisualizerPreset(matched.id);
+        }
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, setOpen, sourceMenuOpen]);
+  }, [open, setOpen, sourceMenuOpen, visualizerMode]);
 
   // The mini player can ask the main window to open straight into lyrics.
   useEffect(() => {
@@ -169,9 +220,18 @@ export function NowPlaying() {
       (stars[`song:${track.id}`] ??
         Boolean(currentSong?.id === track.id && currentSong.starred)),
   );
+  const visualizerActive = visualizerMode && open && !closing;
+  const hasSyncedLyrics = Boolean(
+    track &&
+      resolvedLyrics?.trackId === track.id &&
+      (resolvedLyrics.syncKind === "word" || resolvedLyrics.syncKind === "line"),
+  );
+  const showInstrumentalCenterpiece =
+    visualizerMode && lyricsVisible && hasTrack && !hasSyncedLyrics;
 
   return (
     <section
+      ref={overlayRef}
       className={`${fullscreen.overlay} ${fullscreen.overlayAmbient} ${
         visualizerMode ? fullscreen.visualizerMode : ""
       } ${closing ? fullscreen.overlayClosing : ""} ${chromeIdle ? fullscreen.overlayIdle : ""}`}
@@ -181,8 +241,20 @@ export function NowPlaying() {
         <AmbientBackdrop
           src={track?.coverUrl}
           playing={playing}
-          visualizer={visualizerMode && open && !closing}
+          visualizer={visualizerActive && webglFallback}
         />
+        {visualizerActive && !webglFallback ? (
+          <Suspense fallback={null}>
+            <VisualizerCanvas
+              src={track?.coverUrl}
+              playing={playing}
+              active={visualizerActive}
+              preset={visualizerPreset}
+              reactiveHostRef={overlayRef}
+              onFallback={handleWebglFallback}
+            />
+          </Suspense>
+        ) : null}
         <div className={fullscreen.ambientBackdropScrim} />
       </div>
 
@@ -197,6 +269,33 @@ export function NowPlaying() {
           topBarHoverRef.current = false;
         }}
       >
+        {visualizerMode ? (
+          <div
+            className={fullscreen.visualizerPresetBar}
+            role="radiogroup"
+            aria-label="Visualizer preset"
+          >
+            {VISUALIZER_PRESETS.map((preset) => {
+              const selected = visualizerPreset === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className={`${fullscreen.visualizerPresetBtn} ${
+                    selected ? fullscreen.visualizerPresetBtnActive : ""
+                  }`}
+                  onClick={() => setVisualizerPreset(preset.id)}
+                  title={`${preset.description} (Press ${preset.shortcut})`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
         <div className={fullscreen.topActions}>
           <JamReactButton className={fullscreen.ctrlBtn} placement="down" />
 
@@ -414,8 +513,40 @@ export function NowPlaying() {
         </div>
         ) : null}
 
+        {showInstrumentalCenterpiece && track ? (
+          <div className={fullscreen.visualizerCenterpiece}>
+            <div
+              className={`${fullscreen.visualizerCenterArt} ${
+                playing ? fullscreen.visualizerCenterArtPlaying : ""
+              }`}
+            >
+              <Artwork
+                src={track.coverUrl}
+                coverId={track.coverArt}
+                size={512}
+                alt={track.album ?? "Album art"}
+                eager
+              />
+            </div>
+            <div className={fullscreen.visualizerCenterMeta}>
+              <div className={fullscreen.visualizerCenterTitle}>
+                {track.title || "Unknown title"}
+              </div>
+              {track.artist ? (
+                <div className={fullscreen.visualizerCenterArtist}>
+                  {track.artist}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
         {lyricsVisible ? (
-          <div className={fullscreen.ambientLyrics}>
+          <div
+            className={`${fullscreen.ambientLyrics} ${
+              showInstrumentalCenterpiece ? fullscreen.visualizerLyricsHidden : ""
+            }`}
+          >
             <div
               className={`${fullscreen.lyricsProviderBar} ${
                 sourceMenuOpen ? fullscreen.lyricsProviderBarOpen : ""
