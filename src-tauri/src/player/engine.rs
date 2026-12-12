@@ -16,12 +16,14 @@ use crate::player::waveform::WaveformHandle;
 use super::{Command, PlaybackStatus, PlayerSnapshot, TrackInfo};
 
 const POSITION_INTERVAL: Duration = Duration::from_millis(200);
+const BACKGROUND_POSITION_INTERVAL: Duration = Duration::from_millis(1000);
+const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const PAUSED_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const MPRIS_POSITION_INTERVAL: Duration = Duration::from_millis(1000);
 const DISCORD_REFRESH: Duration = Duration::from_secs(12);
 const LEVELS_INTERVAL: Duration = Duration::from_millis(40);
 const SPECTRUM_INTERVAL: Duration = Duration::from_millis(40);
 const PLAYBACK_POLL_INTERVAL: Duration = Duration::from_millis(16);
-const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(60);
 const TICK_INTERVAL: Duration = Duration::from_millis(60);
 const SPECTRUM_BANDS: u32 = 512;
 const SPECTRUM_OUTPUT_BANDS: usize = 5;
@@ -187,6 +189,8 @@ struct Engine {
     rg_el: Option<gst::Element>,
     eq_preamp_el: Option<gst::Element>,
     eq_el: Option<gst::Element>,
+    level_el: Option<gst::Element>,
+    spectrum_el: Option<gst::Element>,
     eq_applied: Option<AppliedEqState>,
     uri: Option<String>,
 
@@ -222,6 +226,12 @@ struct Engine {
     last_levels: Option<(f64, f64)>,
     last_level_emit: Instant,
 
+    ui_visible: bool,
+    spectrum_requested: bool,
+    /// Shared lock-free gate read by the `spec_queue` pad probe so the FFT
+    /// branch drops buffers before `audioconvert`/`spectrum` whenever no
+    /// visible UI needs spectrum data.
+    spectrum_active: Arc<AtomicBool>,
     last_spectrum: [f32; SPECTRUM_OUTPUT_BANDS],
     last_detailed_spectrum: [f32; SPECTRUM_DETAILED_BANDS],
     last_analyzer_spectrum: Vec<f32>,
@@ -278,6 +288,8 @@ pub fn run(
         rg_el: None,
         eq_preamp_el: None,
         eq_el: None,
+        level_el: None,
+        spectrum_el: None,
         eq_applied: None,
         uri: None,
         rg_mode: replaygain,
@@ -305,6 +317,9 @@ pub fn run(
         last_levels: None,
         last_level_emit: Instant::now() - LEVELS_INTERVAL,
 
+        ui_visible: true,
+        spectrum_requested: false,
+        spectrum_active: Arc::new(AtomicBool::new(false)),
         last_spectrum: [0.0; SPECTRUM_OUTPUT_BANDS],
         last_detailed_spectrum: [0.0; SPECTRUM_DETAILED_BANDS],
         last_analyzer_spectrum: vec![0.0; SPECTRUM_ANALYZER_BANDS],
@@ -324,13 +339,13 @@ pub fn run(
     let mut last_tick = Instant::now() - TICK_INTERVAL;
 
     loop {
-        let playing = engine.snap().status == PlaybackStatus::Playing;
-        let poll_timeout = if playing {
-            PLAYBACK_POLL_INTERVAL
-        } else {
-            IDLE_POLL_INTERVAL
+        let next = match engine.poll_timeout() {
+            Some(timeout) => rx.recv_timeout(timeout),
+            None => rx
+                .recv()
+                .map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
         };
-        match rx.recv_timeout(poll_timeout) {
+        match next {
             Ok(command) => engine.handle(command),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -416,8 +431,38 @@ impl Engine {
             Command::ClearPreload => self.clear_preload(),
             Command::SetLevelsEnabled(enabled) => {
                 self.levels_enabled = enabled;
+                if let Some(level) = self.level_el.clone() {
+                    level.set_property("post-messages", enabled);
+                }
                 if !enabled {
                     self.last_levels = None;
+                }
+            }
+            Command::SetSpectrumEnabled(enabled) => {
+                self.spectrum_requested = enabled;
+                self.sync_spectrum_active();
+            }
+            Command::SetUiVisible(visible) => {
+                let was_visible = self.ui_visible;
+                self.ui_visible = visible;
+                self.sync_spectrum_active();
+                if visible && !was_visible {
+                    let status = self.snap().status;
+                    if status == PlaybackStatus::Playing || status == PlaybackStatus::Paused {
+                        if let Some(seconds) = self.playback_position() {
+                            if seconds.is_finite() {
+                                let duration = self.snap().duration;
+                                let clamped = if duration > 0.0 {
+                                    seconds.clamp(0.0, duration)
+                                } else {
+                                    seconds.max(0.0)
+                                };
+                                self.mutate(|state| state.position = clamped);
+                            }
+                        }
+                        self.emit_position();
+                        self.last_position_emit = Instant::now();
+                    }
                 }
             }
             Command::SetTransition(mode, seconds) => {
@@ -651,6 +696,7 @@ impl Engine {
 
         let level = match gst::ElementFactory::make("level")
             .property("interval", 40_000_000u64)
+            .property("post-messages", self.levels_enabled)
             .build()
         {
             Ok(level) => {
@@ -759,6 +805,17 @@ impl Engine {
             .ok_or_else(|| "queue has no sink pad".to_string())?;
         tap_src.link(&tap_queue_sink).map_err(|e| e.to_string())?;
 
+        let waveforms_gate = self.waveforms.clone();
+        if let Some(pad) = tap_queue.static_pad("src") {
+            pad.add_probe(gst::PadProbeType::BUFFER, move |_pad, _info| {
+                if waveforms_gate.is_playing_complete() {
+                    gst::PadProbeReturn::Drop
+                } else {
+                    gst::PadProbeReturn::Ok
+                }
+            });
+        }
+
         let waveforms = self.waveforms.clone();
         if let Some(pad) = tap_filter.static_pad("src") {
             pad.add_probe(gst::PadProbeType::BUFFER, move |_pad, info| {
@@ -773,12 +830,13 @@ impl Engine {
         }
 
         // Spectrum visualizer branch (pre-volume so it dances even when muted).
-        if let Ok(spectrum) = gst::ElementFactory::make("spectrum")
+        let spectrum_active_now = self.is_spectrum_active();
+        let spectrum_el = if let Ok(spectrum) = gst::ElementFactory::make("spectrum")
             .property("name", SPECTRUM_ELEMENT_NAME)
             .property("bands", SPECTRUM_BANDS)
             .property("interval", 40_000_000u64)
             .property("threshold", -90i32)
-            .property("post-messages", true)
+            .property("post-messages", spectrum_active_now)
             .property("message-magnitude", true)
             .build()
         {
@@ -789,6 +847,16 @@ impl Engine {
             // here: it returns `NO_PREROLL` on READY->PAUSED, which clobbers
             // the real audio sink's `ASYNC` state change inside `playsink`.
             let spec_queue = make_leaky_branch_queue()?;
+            let spec_active_gate = self.spectrum_active.clone();
+            if let Some(pad) = spec_queue.static_pad("src") {
+                pad.add_probe(gst::PadProbeType::BUFFER, move |_pad, _info| {
+                    if spec_active_gate.load(Ordering::Relaxed) {
+                        gst::PadProbeReturn::Ok
+                    } else {
+                        gst::PadProbeReturn::Drop
+                    }
+                });
+            }
             let spec_convert = gst::ElementFactory::make("audioconvert")
                 .build()
                 .map_err(|err| element_error("audioconvert", err))?;
@@ -806,9 +874,11 @@ impl Engine {
                 .static_pad("sink")
                 .ok_or_else(|| "queue has no sink pad".to_string())?;
             spec_src.link(&spec_queue_sink).map_err(|e| e.to_string())?;
+            Some(spectrum)
         } else {
             eprintln!("[hush] spectrum element unavailable; visualizer will fall back");
-        }
+            None
+        };
 
         let tee_sink = tee
             .static_pad("sink")
@@ -858,6 +928,8 @@ impl Engine {
         self.rg_el = rg_el;
         self.eq_preamp_el = eq_preamp_el;
         self.eq_el = eq_el;
+        self.level_el = level;
+        self.spectrum_el = spectrum_el;
         self.eq_applied = eq_applied;
         Ok(())
     }
@@ -1566,6 +1638,9 @@ impl Engine {
         }
 
         if name == SPECTRUM_ELEMENT_NAME && structure_name == "spectrum" {
+            if !self.is_spectrum_active() {
+                return;
+            }
             let (bands, detailed, analyzer) = read_spectrum(structure, self.spectrum_boost);
             self.last_spectrum = bands;
             self.last_detailed_spectrum = detailed;
@@ -1644,7 +1719,12 @@ impl Engine {
                 }
             }
 
-            if self.last_position_emit.elapsed() >= POSITION_INTERVAL {
+            let position_interval = if self.ui_visible {
+                POSITION_INTERVAL
+            } else {
+                BACKGROUND_POSITION_INTERVAL
+            };
+            if self.last_position_emit.elapsed() >= position_interval {
                 self.emit_position();
                 self.last_position_emit = Instant::now();
             }
@@ -1671,22 +1751,70 @@ impl Engine {
             self.settle_until = None;
         }
 
-        if let Some(element) = self.rg_el.clone() {
-            let gain = element.property::<f64>("result-gain");
-            let changed = self
-                .last_gain
-                .map(|previous| (previous - gain).abs() > 0.05)
-                .unwrap_or(true);
-            if changed {
-                self.last_gain = Some(gain);
-                let _ = self.app.emit(
-                    "player://gain",
-                    GainEvent {
-                        applied: Some(gain),
-                        mode: self.rg_mode,
-                        effective: self.effective_rg_mode(),
-                    },
-                );
+        if status == PlaybackStatus::Playing {
+            if let Some(element) = self.rg_el.clone() {
+                let gain = element.property::<f64>("result-gain");
+                let changed = self
+                    .last_gain
+                    .map(|previous| (previous - gain).abs() > 0.05)
+                    .unwrap_or(true);
+                if changed {
+                    self.last_gain = Some(gain);
+                    let _ = self.app.emit(
+                        "player://gain",
+                        GainEvent {
+                            applied: Some(gain),
+                            mode: self.rg_mode,
+                            effective: self.effective_rg_mode(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn is_spectrum_active(&self) -> bool {
+        self.ui_visible && self.spectrum_requested
+    }
+
+    fn sync_spectrum_active(&mut self) {
+        let active = self.is_spectrum_active();
+        self.spectrum_active.store(active, Ordering::Relaxed);
+        if let Some(spectrum) = self.spectrum_el.clone() {
+            spectrum.set_property("post-messages", active);
+        }
+        if !active {
+            self.last_spectrum = [0.0; SPECTRUM_OUTPUT_BANDS];
+            self.last_detailed_spectrum = [0.0; SPECTRUM_DETAILED_BANDS];
+            self.last_analyzer_spectrum.fill(0.0);
+        }
+    }
+
+    fn poll_timeout(&self) -> Option<Duration> {
+        let snapshot = self.snap();
+        if self.pipeline.is_none() && snapshot.status == PlaybackStatus::Stopped {
+            return None;
+        }
+        if self.fade_ramp.is_some() || self.awaiting_advance.is_some() {
+            return Some(TICK_INTERVAL);
+        }
+        match snapshot.status {
+            PlaybackStatus::Stopped => None,
+            PlaybackStatus::Paused => Some(PAUSED_POLL_INTERVAL),
+            PlaybackStatus::Playing => {
+                if self.is_spectrum_active() {
+                    return Some(PLAYBACK_POLL_INTERVAL);
+                }
+                if self.ui_visible {
+                    return Some(TICK_INTERVAL);
+                }
+                let near_end = snapshot.duration > 0.0
+                    && (snapshot.duration - snapshot.position) <= (self.fade_seconds + 5.0);
+                if near_end {
+                    Some(TICK_INTERVAL)
+                } else {
+                    Some(BACKGROUND_POLL_INTERVAL)
+                }
             }
         }
     }
@@ -1703,7 +1831,7 @@ impl Engine {
     }
 
     fn emit_spectrum(&mut self) {
-        if self.last_spectrum_emit.elapsed() < SPECTRUM_INTERVAL {
+        if !self.is_spectrum_active() || self.last_spectrum_emit.elapsed() < SPECTRUM_INTERVAL {
             return;
         }
         self.last_spectrum_emit = Instant::now();
@@ -1874,6 +2002,8 @@ impl Engine {
         self.rg_el = None;
         self.eq_preamp_el = None;
         self.eq_el = None;
+        self.level_el = None;
+        self.spectrum_el = None;
         self.eq_applied = None;
         self.last_gain = None;
         self.last_levels = None;

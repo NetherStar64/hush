@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
 
 import { formatTime } from "../../lib/format";
+import { useWindowVisible } from "../../lib/power";
 import { usePlayer } from "../../store/player";
 import styles from "../../styles/ui.module.css";
 
@@ -196,9 +197,12 @@ export function WaveformSeek({
     return () => observer.disconnect();
   }, []);
 
+  const windowVisible = useWindowVisible();
+
   useEffect(() => {
+    if (!windowVisible) return;
     drawRef.current();
-  }, [data, ratio, hoverRatio, height]);
+  }, [data, ratio, hoverRatio, height, windowVisible]);
 
   const valueFromClientX = (clientX: number) => {
     const wrapper = wrapperRef.current;

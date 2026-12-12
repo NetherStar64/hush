@@ -22,6 +22,7 @@ import { Loading } from "../components/ui/States";
 import { Switch } from "../components/ui/Switch";
 import { formatTime } from "../lib/format";
 import { api } from "../lib/ipc";
+import { useWindowVisible } from "../lib/power";
 import type {
   PublicListener,
   SessionMember,
@@ -582,6 +583,8 @@ export function TogetherView() {
   const leave = useSession((state) => state.leave);
   const setPrivate = useSession((state) => state.setPrivate);
 
+  const windowVisible = useWindowVisible();
+  const nowPlayingOpen = usePlayer((state) => state.nowPlayingOpen);
   const playerTrack = usePlayer((state) => state.track);
   const position = usePlayer((state) => state.position);
   const duration = usePlayer((state) => state.duration);
@@ -610,12 +613,13 @@ export function TogetherView() {
 
   useEffect(() => {
     if (session?.role && session.role !== "none") return;
+    if (!windowVisible || nowPlayingOpen) return;
     void refreshListeners();
     const timer = window.setInterval(() => {
       void refreshListeners();
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [session?.role, refreshListeners]);
+  }, [session?.role, refreshListeners, windowVisible, nowPlayingOpen]);
 
   useEffect(() => {
     if (invite.length === 6) setCode(invite);

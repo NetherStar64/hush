@@ -10,6 +10,7 @@ import {
 import { Link } from "react-router-dom";
 
 import { formatTime, isExplicit } from "../../lib/format";
+import { useSpectrumDemand, useWindowVisible } from "../../lib/power";
 import { getSpectrumBands, SPECTRUM_BANDS } from "../../lib/spectrum";
 import type { Song } from "../../lib/types";
 import { useContextMenu } from "../../store/contextMenu";
@@ -28,12 +29,17 @@ const REDUCED_MOTION =
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 function SpectrumBars({ playing }: { playing: boolean }) {
+  const windowVisible = useWindowVisible();
+  const nowPlayingOpen = usePlayer((state) => state.nowPlayingOpen);
+  const active = playing && windowVisible && !nowPlayingOpen && !REDUCED_MOTION;
+  useSpectrumDemand(active);
+
   const barsRef = useRef<(HTMLSpanElement | null)[]>([]);
   const currentRef = useRef<number[]>(new Array(BAR_COUNT).fill(MIN_BAR));
   const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!playing || REDUCED_MOTION) {
+    if (!active) {
       if (rafRef.current != null) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
@@ -82,7 +88,7 @@ function SpectrumBars({ playing }: { playing: boolean }) {
     return () => {
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
     };
-  }, [playing]);
+  }, [active]);
 
   if (REDUCED_MOTION) {
     return (

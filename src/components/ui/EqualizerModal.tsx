@@ -41,6 +41,7 @@ import {
   qToOctaves,
 } from "../../lib/eqMath";
 import { api, subscribePlayerEvents } from "../../lib/ipc";
+import { useSpectrumDemand, useWindowVisible } from "../../lib/power";
 import type {
   AudioDevice,
   EqBand,
@@ -49,6 +50,7 @@ import type {
   EqProfile,
 } from "../../lib/types";
 import { useEqModal } from "../../store/eq";
+import { usePlayer } from "../../store/player";
 import { useSettings } from "../../store/settings";
 import { useToast } from "../../store/toast";
 import styles from "../../styles/equalizer.module.css";
@@ -188,12 +190,22 @@ export function EqualizerModal() {
   }, []);
 
   // High-resolution 96-bin 20 Hz–20 kHz monochrome RTA + peak-hold trace behind the EQ curve.
+  const windowVisible = useWindowVisible();
+  const playing = usePlayer((state) => state.status === "playing");
+  useSpectrumDemand(open && windowVisible && playing);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open || !windowVisible) return;
     const target = new Float32Array(ANALYZER_BINS);
     const smoothed = new Float32Array(ANALYZER_BINS);
     const peaks = new Float32Array(ANALYZER_BINS);
     let rafId = 0;
+
+    const schedule = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(draw);
+      }
+    };
 
     const unsubscribe = subscribePlayerEvents({
       spectrum: (event) => {
@@ -208,10 +220,17 @@ export function EqualizerModal() {
           const v = (src[i0] ?? 0) * (1 - frac) + (src[i1] ?? 0) * frac;
           target[i] = Math.max(0, Math.min(1, v));
         }
+        schedule();
       },
     });
 
     const draw = () => {
+      rafId = 0;
+      const isPlaying = usePlayer.getState().status === "playing";
+      if (!isPlaying) {
+        target.fill(0);
+      }
+      let activeEnergy = 0;
       const canvas = canvasRef.current;
       if (canvas) {
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -242,6 +261,7 @@ export function EqualizerModal() {
               }
               energy += peaks[i];
             }
+            activeEnergy = energy;
 
             if (energy > 0.01) {
               const scaleX = w / SVG_W;
@@ -299,15 +319,17 @@ export function EqualizerModal() {
           }
         }
       }
-      rafId = window.requestAnimationFrame(draw);
+      if (isPlaying || activeEnergy > 0.01) {
+        schedule();
+      }
     };
 
-    rafId = window.requestAnimationFrame(draw);
+    schedule();
     return () => {
-      window.cancelAnimationFrame(rafId);
+      if (rafId) window.cancelAnimationFrame(rafId);
       unsubscribe();
     };
-  }, [open]);
+  }, [open, windowVisible, playing]);
 
   const currentDeviceName = useMemo(() => {
     if (!currentDeviceId) return "System default";

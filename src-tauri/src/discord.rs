@@ -127,7 +127,15 @@ fn run(rx: Receiver<DiscordCommand>) {
     };
 
     loop {
-        match rx.recv_timeout(Duration::from_secs(2)) {
+        // Only poll while disconnected and retrying an active presence update.
+        let needs_retry =
+            state.client.is_none() && state.config.enabled && state.presence.is_some();
+        let next = if needs_retry {
+            rx.recv_timeout(Duration::from_secs(5))
+        } else {
+            rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        };
+        match next {
             Ok(DiscordCommand::Configure(config)) => {
                 if state.config.client_id != config.client_id {
                     if let Some(mut client) = state.client.take() {

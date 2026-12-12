@@ -221,9 +221,22 @@ pub async fn run(
                 }
             }
             _ = local_notify.notified() => controller.on_local_change(),
-            _ = host_tick.tick() => controller.on_host_tick(),
-            _ = drift_tick.tick() => controller.on_drift_tick(),
-            _ = sync_tick.tick() => controller.on_sync_tick(),
+            _ = host_tick.tick(), if controller.role == SessionRole::Host && controller.connected => {
+                controller.on_host_tick();
+            }
+            _ = drift_tick.tick(), if controller.role == SessionRole::Guest && controller.connected => {
+                controller.on_drift_tick();
+            }
+            _ = sync_tick.tick(), if controller.role == SessionRole::Guest && controller.connected => {
+                controller.on_sync_tick();
+            }
+            _ = async {
+                if let Some(when) = controller.reconnect_at {
+                    tokio::time::sleep_until(tokio::time::Instant::from_std(when)).await;
+                }
+            }, if controller.reconnect_at.is_some() && controller.connection.is_none() => {
+                controller.on_reconnect_timer();
+            }
         }
     }
 
@@ -992,13 +1005,17 @@ impl Controller {
         }
     }
 
-    fn on_drift_tick(&mut self) {
+    fn on_reconnect_timer(&mut self) {
         if let Some(when) = self.reconnect_at {
             if Instant::now() >= when && self.connection.is_none() {
                 self.reconnect_at = None;
                 self.ensure_presence_connection();
             }
         }
+    }
+
+    fn on_drift_tick(&mut self) {
+        self.on_reconnect_timer();
         if self.role != SessionRole::Guest
             || !self.connected
             || self.local_paused

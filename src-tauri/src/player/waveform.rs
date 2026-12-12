@@ -128,7 +128,8 @@ pub struct WaveformHandle {
     path: Arc<PathBuf>,
     inner: Arc<Mutex<Inner>>,
     queue: Arc<Queue>,
-    save_dirty: Arc<AtomicBool>,
+    save_signal: Arc<(Mutex<bool>, Condvar)>,
+    playing_complete: Arc<AtomicBool>,
 }
 
 impl WaveformHandle {
@@ -173,7 +174,8 @@ impl WaveformHandle {
                 items: Mutex::new(VecDeque::new()),
                 signal: Condvar::new(),
             }),
-            save_dirty: Arc::new(AtomicBool::new(false)),
+            save_signal: Arc::new((Mutex::new(false), Condvar::new())),
+            playing_complete: Arc::new(AtomicBool::new(false)),
         };
         handle.spawn_saver();
         handle.spawn_worker();
@@ -239,10 +241,13 @@ impl WaveformHandle {
                 if !complete {
                     inner.builder(id, duration);
                 }
+                self.playing_complete.store(complete, Ordering::Relaxed);
                 inner.playing = Some(Playing {
                     id: id.to_string(),
                     duration,
                 });
+            } else {
+                self.playing_complete.store(true, Ordering::Relaxed);
             }
         }
         if let Some((id, data)) = finished {
@@ -270,6 +275,13 @@ impl WaveformHandle {
         if let Some(builder) = inner.builders.get_mut(&id) {
             builder.duration = duration;
         }
+    }
+
+    /// Lock-free check for the GStreamer playthrough tap pad probe: returns
+    /// `true` when the currently playing track already has a complete waveform
+    /// (or nothing is playing), so `audioconvert`/`audioresample` can be skipped.
+    pub fn is_playing_complete(&self) -> bool {
+        self.playing_complete.load(Ordering::Relaxed)
     }
 
     /// Feed decoded playback audio (4 kHz mono S16LE) at the given PTS.
@@ -406,9 +418,18 @@ impl WaveformHandle {
         }
         inner.seq += 1;
         let lru = inner.seq;
+        let is_complete = data.complete;
+        let is_playing = inner
+            .playing
+            .as_ref()
+            .map(|p| p.id == track_id)
+            .unwrap_or(false);
         inner
             .entries
             .insert(track_id.to_string(), Entry { data, lru });
+        if is_playing && is_complete {
+            self.playing_complete.store(true, Ordering::Relaxed);
+        }
         while inner.entries.len() > MAX_ENTRIES {
             let oldest = inner
                 .entries
@@ -422,7 +443,17 @@ impl WaveformHandle {
                 None => break,
             }
         }
-        self.save_dirty.store(true, Ordering::Relaxed);
+        self.mark_save_dirty();
+    }
+
+    fn mark_save_dirty(&self) {
+        let (lock, cvar) = &*self.save_signal;
+        if let Ok(mut dirty) = lock.lock() {
+            if !*dirty {
+                *dirty = true;
+                cvar.notify_one();
+            }
+        }
     }
 
     fn emit(&self, track_id: &str, data: &WaveformData) {
@@ -441,13 +472,29 @@ impl WaveformHandle {
         let _ = std::thread::Builder::new()
             .name("hush-waveform-save".to_string())
             .spawn(move || loop {
+                {
+                    let (lock, cvar) = &*this.save_signal;
+                    let Ok(mut dirty) = lock.lock() else {
+                        break;
+                    };
+                    while !*dirty {
+                        dirty = match cvar.wait(dirty) {
+                            Ok(guard) => guard,
+                            Err(_) => return,
+                        };
+                    }
+                }
+                // Coalesce bursts of waveform completions before writing to disk.
                 std::thread::sleep(SAVE_INTERVAL);
-                if !this.save_dirty.swap(false, Ordering::Relaxed) {
-                    continue;
+                {
+                    let (lock, _) = &*this.save_signal;
+                    if let Ok(mut dirty) = lock.lock() {
+                        *dirty = false;
+                    }
                 }
                 if let Err(err) = this.save() {
                     eprintln!("[hush] could not save waveforms: {err}");
-                    this.save_dirty.store(true, Ordering::Relaxed);
+                    this.mark_save_dirty();
                 }
             });
     }

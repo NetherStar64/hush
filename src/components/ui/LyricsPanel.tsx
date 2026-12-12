@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useWindowInFocus } from "../../lib/hooks";
 import { api } from "../../lib/ipc";
+import { useEcoMode, useWindowVisible } from "../../lib/power";
 import { setActiveSinger } from "../../lib/visualizerSignals";
 import {
   cachedLyrics,
@@ -115,7 +116,12 @@ export function LyricsPanel({
   active = true,
 }: LyricsPanelProps) {
   const windowInFocus = useWindowInFocus();
+  const windowVisible = useWindowVisible();
+  const ecoMode = useEcoMode();
   const lyricsInFocus = active && windowInFocus;
+  const lyricsVisible = active && windowVisible;
+  const ecoModeRef = useRef(ecoMode);
+  ecoModeRef.current = ecoMode;
   const duration = usePlayer((state) => state.duration);
   const track = usePlayer((state) => state.track);
   const status = usePlayer((state) => state.status);
@@ -714,10 +720,22 @@ export function LyricsPanel({
         letters: n.letters,
       }));
 
+    if (!lyricsVisible) {
+      wakeLoopRef.current = null;
+      return;
+    }
+
+    let lastPaintAt = 0;
     const tick = () => {
       rafId = 0;
       const playing = usePlayer.getState().status === "playing";
       const now = performance.now();
+      // Pace active lyrics to ~30 fps in Eco Mode.
+      if (ecoModeRef.current && playing && lastPaintAt > 0 && now - lastPaintAt < 30) {
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+      lastPaintAt = now;
       const clock = clockRef.current;
       const dtMs = Math.min(Math.max(1, now - clock.lastFrameAt), 64);
       const dt = dtMs / 1000;
@@ -1089,7 +1107,7 @@ export function LyricsPanel({
       resizeObserver?.disconnect();
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [items, status]);
+  }, [items, status, lyricsVisible]);
 
   const handleLineClick = (startMs: number) => {
     manualScrollUntilRef.current = 0;

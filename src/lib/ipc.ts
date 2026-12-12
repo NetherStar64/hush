@@ -279,6 +279,10 @@ export const api = {
   playerPreload: (track: TrackInfo) =>
     invoke<void>("player_preload", { track }),
   playerClearPreload: () => invoke<void>("player_clear_preload"),
+  playerSetSpectrumEnabled: (enabled: boolean) =>
+    invoke<void>("player_set_spectrum_enabled", { enabled }),
+  playerSetUiVisible: (visible: boolean) =>
+    invoke<void>("player_set_ui_visible", { visible }),
   playerSetTransition: (mode: TransitionMode, seconds: number) =>
     invoke<void>("player_set_transition", { mode, seconds }),
   playerFadeOut: (seconds: number, pauseAfter = true) =>

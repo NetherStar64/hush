@@ -12,6 +12,7 @@ import {
   type RGB,
 } from "../../lib/ambientPalette";
 import { getSpectrumBands } from "../../lib/spectrum";
+import { useSpectrumDemand, useWindowVisible } from "../../lib/power";
 import { useSettings } from "../../store/settings";
 import styles from "../../styles/fullscreen.module.css";
 
@@ -169,6 +170,7 @@ export function AmbientBackdrop({
     Math.min(2200, Math.max(450, BASE_CROSSFADE_MS / clampedSpeed)),
   );
 
+  const windowVisible = useWindowVisible();
   const rootRef = useRef<HTMLDivElement>(null);
   const [palette, setPalette] = useState<Palette>(DEFAULT_PALETTE);
   const [layers, setLayers] = useState<BackdropLayer[]>(() => [
@@ -176,13 +178,15 @@ export function AmbientBackdrop({
   ]);
   const nextLayerId = useRef(1);
 
+  const visualizerRunning = Boolean(visualizer && playing && windowVisible);
+  useSpectrumDemand(visualizerRunning);
+
   // Read the shared audio frame without React updates. The bass envelope drives
   // only a compositor-friendly scale on the three colour blobs.
   useEffect(() => {
     const root = rootRef.current;
     if (
-      !visualizer ||
-      !playing ||
+      !visualizerRunning ||
       !root ||
       window.matchMedia("(prefers-reduced-motion: reduce)").matches
     ) {
@@ -214,7 +218,7 @@ export function AmbientBackdrop({
 
     raf = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(raf);
-  }, [visualizer, playing]);
+  }, [visualizerRunning]);
 
   useEffect(() => {
     // A track transition briefly loses the resolved cover URL (the queue entry
@@ -257,7 +261,7 @@ export function AmbientBackdrop({
   const rootClass = [
     styles.ambientGlowLayer,
     visualizer ? styles.ambientVisualizer : "",
-    playing ? "" : styles.ambientGlowPaused,
+    playing && windowVisible ? "" : styles.ambientGlowPaused,
     className,
   ]
     .filter(Boolean)

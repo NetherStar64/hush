@@ -59,6 +59,10 @@
   transform: translateY(-10px);
   pointer-events: none;
 }
+.topHidden .topActions {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
 .topActions {
   display: flex;
   align-items: center;
@@ -260,6 +264,11 @@
   animation: ambientGrainJitter 0.42s steps(1) infinite;
 }
 
+:global([data-eco-mode="true"]) .ambientGrain {
+  animation: none;
+  will-change: auto;
+}
+
 @keyframes ambientGrainJitter {
   0% {
     transform: translate3d(0, 0, 0);
@@ -401,6 +410,10 @@
   opacity: 0;
   transform: translateY(-10px);
   pointer-events: none;
+}
+.topHidden .topActions {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .ambientBody {

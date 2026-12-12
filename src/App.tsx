@@ -17,6 +17,7 @@ import { UpdateDialog } from "./components/ui/UpdateDialog";
 import { WindowResizeHandles } from "./components/ui/WindowResizeHandles";
 import { dataCache } from "./lib/cache";
 import { api, subscribePlayerEvents } from "./lib/ipc";
+import { initPowerManagement } from "./lib/power";
 import {
   VOLUME_FINE_STEP_DB,
   VOLUME_KEY_STEP_DB,
@@ -262,6 +263,7 @@ function useAppBootstrap() {
   }, [loaded]);
 
   useEffect(() => {
+    initPowerManagement();
     const unsubscribe = subscribePlayerEvents({
       state: (snapshot) => usePlayer.getState().applySnapshot(snapshot),
       position: (event) =>
@@ -509,7 +511,7 @@ function AppShell() {
       <div
         className={`${styles.app} ${nowPlayingOpen ? styles.appImmersive : ""}`}
       >
-        <AmbientShellBackdrop />
+        {!nowPlayingOpen ? <AmbientShellBackdrop /> : null}
         <TitleBar />
         <Sidebar />
         <main className={styles.main} data-main>

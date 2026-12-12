@@ -348,6 +348,8 @@ pub fn run() {
             commands::player_preload,
             commands::player_clear_preload,
             commands::player_set_levels_enabled,
+            commands::player_set_spectrum_enabled,
+            commands::player_set_ui_visible,
             commands::player_set_transition,
             commands::player_fade_out,
             commands::player_set_replaygain,

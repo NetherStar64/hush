@@ -71,6 +71,7 @@ export function NowPlaying() {
     useState<VisualizerTuning>(loadVisualizerTuning);
   const [tuningOpen, setTuningOpen] = useState(false);
   const [webglFallback, setWebglFallback] = useState(false);
+  const [webglReady, setWebglReady] = useState(false);
   const overlayRef = useRef<HTMLElement>(null);
   const tuningAnchorRef = useRef<HTMLDivElement>(null);
   const tuningOpenRef = useRef(false);
@@ -78,6 +79,7 @@ export function NowPlaying() {
   const resolvedLyrics = useLyricsProvider((state) => state.resolved);
   const handleWebglFallback = useCallback((failed: boolean) => {
     setWebglFallback(failed);
+    setWebglReady(!failed);
   }, []);
   const [lyricsVisible, setLyricsVisible] = useState(() => {
     try {
@@ -173,7 +175,10 @@ export function NowPlaying() {
   }, [visualizerTuning]);
 
   useEffect(() => {
-    if (!visualizerMode || !open) setTuningOpen(false);
+    if (!visualizerMode || !open) {
+      setTuningOpen(false);
+      setWebglReady(false);
+    }
   }, [visualizerMode, open]);
 
   useEffect(() => {
@@ -277,11 +282,13 @@ export function NowPlaying() {
       aria-label="Fullscreen player"
     >
       <div className={fullscreen.ambientBackdrop} aria-hidden="true">
-        <AmbientBackdrop
-          src={track?.coverUrl}
-          playing={playing}
-          visualizer={visualizerActive && webglFallback}
-        />
+        {!(visualizerActive && !webglFallback && webglReady) ? (
+          <AmbientBackdrop
+            src={track?.coverUrl}
+            playing={playing}
+            visualizer={visualizerActive && webglFallback}
+          />
+        ) : null}
         {visualizerActive && !webglFallback ? (
           <Suspense fallback={null}>
             <VisualizerCanvas

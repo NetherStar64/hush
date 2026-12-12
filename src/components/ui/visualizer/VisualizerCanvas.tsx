@@ -8,6 +8,14 @@ import {
   type Palette,
 } from "../../../lib/ambientPalette";
 import { AudioFeatureTracker } from "../../../lib/audioFeatures";
+import {
+  isEcoMode,
+  isWindowVisible,
+  subscribeWindowVisible,
+  useEcoMode,
+  useSpectrumDemand,
+  useWindowVisible,
+} from "../../../lib/power";
 import { getSpectrumBands } from "../../../lib/spectrum";
 import { getActiveSinger } from "../../../lib/visualizerSignals";
 import { useSettings } from "../../../store/settings";
@@ -124,7 +132,12 @@ export default function VisualizerCanvas({
   );
   const grain = useSettings((state) => state.settings?.ambientGrain ?? 0.15);
 
+  const windowVisible = useWindowVisible();
+  const ecoMode = useEcoMode();
+  useSpectrumDemand(active && playing && windowVisible);
+
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const wakeRef = useRef<(() => void) | null>(null);
   const targetPaletteRef = useRef<Palette>(clonePalette(DEFAULT_PALETTE));
   const currentPaletteRef = useRef<Palette>(clonePalette(DEFAULT_PALETTE));
   const presetRef = useRef<VisualizerPresetId>(preset);
@@ -156,6 +169,7 @@ export default function VisualizerCanvas({
     img.onload = () => {
       if (!cancelled) {
         targetPaletteRef.current = sanitizePalette(extractPaletteFromImage(img));
+        wakeRef.current?.();
       }
     };
     img.src = src;
@@ -163,6 +177,10 @@ export default function VisualizerCanvas({
       cancelled = true;
     };
   }, [src]);
+
+  useEffect(() => {
+    wakeRef.current?.();
+  }, [playing, preset, tuning, vividness, speed, grain, dither, ditherStrength, ecoMode]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -174,7 +192,7 @@ export default function VisualizerCanvas({
       depth: false,
       stencil: false,
       preserveDrawingBuffer: false,
-      powerPreference: "high-performance",
+      powerPreference: "low-power",
     });
 
     if (!gl) {
@@ -223,15 +241,19 @@ export default function VisualizerCanvas({
     }
     onFallback?.(false);
 
-    let dprCap = Math.min(window.devicePixelRatio || 1, 1.5);
+    let dprCap = Math.min(window.devicePixelRatio || 1, isEcoMode() ? 1.0 : 1.5);
     let slowFrameAvgMs = 16;
     let canvasWidth = 1;
     let canvasHeight = 1;
 
     const syncSize = () => {
+      const targetCap = Math.min(
+        window.devicePixelRatio || 1,
+        isEcoMode() ? 1.0 : dprCap,
+      );
       const rect = canvas.getBoundingClientRect();
-      const w = Math.max(1, Math.round(rect.width * dprCap));
-      const h = Math.max(1, Math.round(rect.height * dprCap));
+      const w = Math.max(1, Math.round(rect.width * targetCap));
+      const h = Math.max(1, Math.round(rect.height * targetCap));
       if (w !== canvasWidth || h !== canvasHeight) {
         canvasWidth = w;
         canvasHeight = h;
@@ -252,6 +274,10 @@ export default function VisualizerCanvas({
     let raf = 0;
     let contextLost = false;
     let prevTime = 0;
+    let lastDrawAt = 0;
+    let idleFramesAfterPause = 0;
+    let lastKickCss = "";
+    let lastMidsCss = "";
     let activeProgramId: VisualizerPresetId | null = null;
     let startTime = performance.now();
     let singerPan = 0;
@@ -259,18 +285,26 @@ export default function VisualizerCanvas({
     let lastSingerSwitch = getActiveSinger().switchCount;
 
     const renderFrame = (now: number) => {
-      if (contextLost || document.hidden) {
+      if (contextLost || !isWindowVisible()) {
         prevTime = 0;
         raf = 0;
         return;
       }
+
+      const eco = isEcoMode();
+      if (eco && lastDrawAt > 0 && now - lastDrawAt < 30) {
+        raf = window.requestAnimationFrame(renderFrame);
+        return;
+      }
+      lastDrawAt = now;
+      syncSize();
 
       const dt = prevTime ? Math.min(0.1, (now - prevTime) / 1000) : 0.016;
       const frameMs = prevTime ? now - prevTime : 16;
       prevTime = now;
 
       // Gently downscale DPR cap to 1.0 if GPU frame times are consistently slow.
-      if (dprCap > 1.05 && frameMs < 200) {
+      if (!eco && dprCap > 1.05 && frameMs < 200) {
         slowFrameAvgMs += (frameMs - slowFrameAvgMs) * 0.06;
         if (slowFrameAvgMs > 24) {
           dprCap = 1.0;
@@ -320,8 +354,16 @@ export default function VisualizerCanvas({
       // Expose gentle reactive variables for synchronized lyrics / centerpiece glow.
       const host = reactiveHostRef?.current;
       if (host) {
-        host.style.setProperty("--vis-kick", reduced ? "0" : features.kick.toFixed(3));
-        host.style.setProperty("--vis-mids", reduced ? "0" : features.mids.toFixed(3));
+        const kickCss = reduced ? "0" : features.kick.toFixed(3);
+        const midsCss = reduced ? "0" : features.mids.toFixed(3);
+        if (kickCss !== lastKickCss) {
+          lastKickCss = kickCss;
+          host.style.setProperty("--vis-kick", kickCss);
+        }
+        if (midsCss !== lastMidsCss) {
+          lastMidsCss = midsCss;
+          host.style.setProperty("--vis-mids", midsCss);
+        }
       }
 
       const presetId = presetRef.current;
@@ -368,18 +410,43 @@ export default function VisualizerCanvas({
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
 
-      raf = window.requestAnimationFrame(renderFrame);
+      if (playingRef.current) {
+        idleFramesAfterPause = 0;
+        raf = window.requestAnimationFrame(renderFrame);
+      } else {
+        // Let ripples and palette transitions settle cleanly, then park the GPU loop.
+        let paletteDelta = 0;
+        for (let i = 0; i < 4; i += 1) {
+          paletteDelta +=
+            Math.abs(tgt[i][0] - cur[i][0]) +
+            Math.abs(tgt[i][1] - cur[i][1]) +
+            Math.abs(tgt[i][2] - cur[i][2]);
+        }
+        const settling =
+          paletteDelta > 0.015 ||
+          features.energy > 0.008 ||
+          singerPulse > 0.015;
+        if (settling && idleFramesAfterPause < 90) {
+          idleFramesAfterPause += 1;
+          raf = window.requestAnimationFrame(renderFrame);
+        } else {
+          prevTime = 0;
+          raf = 0;
+        }
+      }
     };
 
     const startLoop = () => {
-      if (!raf && !contextLost && !document.hidden) {
+      if (!raf && !contextLost && isWindowVisible()) {
+        idleFramesAfterPause = 0;
         prevTime = 0;
         raf = window.requestAnimationFrame(renderFrame);
       }
     };
+    wakeRef.current = startLoop;
 
     const onVisibility = () => {
-      if (document.hidden) {
+      if (!isWindowVisible()) {
         if (raf) {
           window.cancelAnimationFrame(raf);
           raf = 0;
@@ -410,16 +477,17 @@ export default function VisualizerCanvas({
       startLoop();
     };
 
-    document.addEventListener("visibilitychange", onVisibility);
+    const unsubscribeVisible = subscribeWindowVisible(onVisibility);
     canvas.addEventListener("webglcontextlost", onContextLost);
     canvas.addEventListener("webglcontextrestored", onContextRestored);
 
     startLoop();
 
     return () => {
+      wakeRef.current = null;
       if (raf) window.cancelAnimationFrame(raf);
       resizeObserver.disconnect();
-      document.removeEventListener("visibilitychange", onVisibility);
+      unsubscribeVisible();
       canvas.removeEventListener("webglcontextlost", onContextLost);
       canvas.removeEventListener("webglcontextrestored", onContextRestored);
       for (const compiled of programs.values()) {
