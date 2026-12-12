@@ -35,6 +35,74 @@ export const VISUALIZER_PRESETS: VisualizerPreset[] = [
 ];
 
 export const VISUALIZER_PRESET_KEY = "hush.fullscreen.visualizerPreset";
+export const VISUALIZER_TUNING_KEY = "hush.fullscreen.visualizerTuning";
+
+export interface VisualizerTuning {
+  /** 0 = light lively water, 1 = thick slow velvet/oil. */
+  viscosity: number;
+  /** Audio-reactive wave/motion intensity (0.3 .. 1.6). */
+  reactivity: number;
+  /** Sustained-bass cymatic standing-wave strength (0 .. 1.5). */
+  cymatics: number;
+  /** Surface specular & Fresnel rim sheen (0.2 .. 1.6). */
+  gloss: number;
+}
+
+export const DEFAULT_VISUALIZER_TUNING: VisualizerTuning = {
+  viscosity: 0.35,
+  reactivity: 1.0,
+  cymatics: 1.0,
+  gloss: 1.0,
+};
+
+function clamp(v: number, min: number, max: number): number {
+  return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : min;
+}
+
+export function sanitizeVisualizerTuning(
+  raw?: Partial<VisualizerTuning> | null,
+): VisualizerTuning {
+  return {
+    viscosity: clamp(
+      raw?.viscosity ?? DEFAULT_VISUALIZER_TUNING.viscosity,
+      0,
+      1,
+    ),
+    reactivity: clamp(
+      raw?.reactivity ?? DEFAULT_VISUALIZER_TUNING.reactivity,
+      0.3,
+      1.6,
+    ),
+    cymatics: clamp(
+      raw?.cymatics ?? DEFAULT_VISUALIZER_TUNING.cymatics,
+      0,
+      1.5,
+    ),
+    gloss: clamp(raw?.gloss ?? DEFAULT_VISUALIZER_TUNING.gloss, 0.2, 1.6),
+  };
+}
+
+export function loadVisualizerTuning(): VisualizerTuning {
+  try {
+    const stored = localStorage.getItem(VISUALIZER_TUNING_KEY);
+    if (!stored) return { ...DEFAULT_VISUALIZER_TUNING };
+    const parsed = JSON.parse(stored) as Partial<VisualizerTuning>;
+    return sanitizeVisualizerTuning(parsed);
+  } catch {
+    return { ...DEFAULT_VISUALIZER_TUNING };
+  }
+}
+
+export function saveVisualizerTuning(tuning: VisualizerTuning): void {
+  try {
+    localStorage.setItem(
+      VISUALIZER_TUNING_KEY,
+      JSON.stringify(sanitizeVisualizerTuning(tuning)),
+    );
+  } catch {
+    // Storage can be unavailable in private/locked-down contexts.
+  }
+}
 
 export function isVisualizerPresetId(value: string | null): value is VisualizerPresetId {
   return (

@@ -12,7 +12,8 @@ import { getSpectrumBands } from "../../../lib/spectrum";
 import { getActiveSinger } from "../../../lib/visualizerSignals";
 import { useSettings } from "../../../store/settings";
 import styles from "../../../styles/fullscreen.module.css";
-import type { VisualizerPresetId } from "./presets";
+import type { VisualizerPresetId, VisualizerTuning } from "./presets";
+import { DEFAULT_VISUALIZER_TUNING } from "./presets";
 import { FRAGMENT_SHADERS, VERTEX_SHADER_SOURCE } from "./shaders";
 
 interface VisualizerCanvasProps {
@@ -20,6 +21,7 @@ interface VisualizerCanvasProps {
   playing: boolean;
   active: boolean;
   preset: VisualizerPresetId;
+  tuning?: VisualizerTuning;
   /** Optional element receiving `--vis-kick` and `--vis-mids` CSS variables. */
   reactiveHostRef?: React.RefObject<HTMLElement | null>;
   /** Called if WebGL2 cannot initialize or loses its context permanently. */
@@ -39,6 +41,7 @@ interface CompiledProgram {
   uAudio1: WebGLUniformLocation | null;
   uParams: WebGLUniformLocation | null;
   uSinger: WebGLUniformLocation | null;
+  uTuning: WebGLUniformLocation | null;
   uSpectrum: WebGLUniformLocation | null;
 }
 
@@ -97,6 +100,7 @@ function buildProgram(
     uAudio1: gl.getUniformLocation(program, "u_audio1"),
     uParams: gl.getUniformLocation(program, "u_params"),
     uSinger: gl.getUniformLocation(program, "u_singer"),
+    uTuning: gl.getUniformLocation(program, "u_tuning"),
     uSpectrum: gl.getUniformLocation(program, "u_spectrum[0]"),
   };
 }
@@ -106,6 +110,7 @@ export default function VisualizerCanvas({
   playing,
   active,
   preset,
+  tuning = DEFAULT_VISUALIZER_TUNING,
   reactiveHostRef,
   onFallback,
 }: VisualizerCanvasProps) {
@@ -123,6 +128,7 @@ export default function VisualizerCanvas({
   const targetPaletteRef = useRef<Palette>(clonePalette(DEFAULT_PALETTE));
   const currentPaletteRef = useRef<Palette>(clonePalette(DEFAULT_PALETTE));
   const presetRef = useRef<VisualizerPresetId>(preset);
+  const tuningRef = useRef<VisualizerTuning>(tuning);
   const playingRef = useRef<boolean>(playing);
   const paramsRef = useRef({
     vividness: Math.min(2, Math.max(0.5, vividness)),
@@ -132,6 +138,7 @@ export default function VisualizerCanvas({
   });
 
   presetRef.current = preset;
+  tuningRef.current = tuning;
   playingRef.current = playing;
   paramsRef.current = {
     vividness: Math.min(2, Math.max(0.5, vividness)),
@@ -284,12 +291,14 @@ export default function VisualizerCanvas({
         cur[i][2] += (tgt[i][2] - cur[i][2]) * blend;
       }
 
+      const currentTuning = tuningRef.current;
       const features = tracker.update(
         getSpectrumBands(),
         now,
         dt,
         playingRef.current && !reduced,
         spd,
+        currentTuning.viscosity,
       );
 
       // Smoothly track singer switches (primary v1 <-> secondary v2) for
@@ -346,6 +355,13 @@ export default function VisualizerCanvas({
         );
         gl.uniform4f(prog.uParams, v, gr, dith, reduced ? 1.0 : 0.0);
         gl.uniform2f(prog.uSinger, reduced ? 0 : singerPan, reduced ? 0 : singerPulse);
+        gl.uniform4f(
+          prog.uTuning,
+          currentTuning.viscosity,
+          currentTuning.reactivity,
+          currentTuning.cymatics,
+          currentTuning.gloss,
+        );
         if (prog.uSpectrum) {
           gl.uniform1fv(prog.uSpectrum, features.spectrum);
         }

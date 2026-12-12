@@ -109,6 +109,7 @@ export class AudioFeatureTracker {
     dtSec: number,
     playing: boolean,
     speedMultiplier = 1,
+    viscosity = 0.35,
   ): AudioFeatures {
     const dt = Math.min(0.1, Math.max(0.001, dtSec));
     const fresh = playing && nowMs - frame.receivedAt < 500;
@@ -216,19 +217,26 @@ export class AudioFeatureTracker {
     );
 
     // Weighted spectral centroid in [0, 1].
+    const clampedVisc = clamp01(viscosity);
+    // Low viscosity (0) => snappy light water; high viscosity (1) => thick silky oil.
+    const s1Atk = 58 - clampedVisc * 40;
+    const s1Rel = 20 - clampedVisc * 14;
+    const s2Atk = 42 - clampedVisc * 30;
+    const s2Rel = 18 - clampedVisc * 13;
+
     let weightedSum = 0;
     let totalWeight = 0;
     for (let i = 0; i < SPECTRUM_DETAILED_BANDS; i += 1) {
       const target = this.raw32[i];
       // Two-stage cascade smooths velocity kinks between discrete 40ms FFT
-      // packets while keeping low-viscosity water responsiveness.
-      this.stage1[i] = smoothStep(this.stage1[i], target, dt, 42, 15.0);
+      // packets while honoring user-tuned viscosity.
+      this.stage1[i] = smoothStep(this.stage1[i], target, dt, s1Atk, s1Rel);
       this.features.spectrum[i] = smoothStep(
         this.features.spectrum[i],
         this.stage1[i],
         dt,
-        30,
-        13.5,
+        s2Atk,
+        s2Rel,
       );
       const val = this.features.spectrum[i];
       weightedSum += val * (i / (SPECTRUM_DETAILED_BANDS - 1));

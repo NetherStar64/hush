@@ -437,6 +437,9 @@
   }
 }
 
+.visualizerPresetAnchor {
+  position: relative;
+}
 .visualizerPresetBar {
   display: flex;
   align-items: center;
@@ -450,6 +453,136 @@
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
     0 12px 32px rgba(0, 0, 0, 0.32);
+}
+.visualizerPresetDivider {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.16);
+}
+.visualizerTuneBtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(255, 250, 244, 0.72);
+  transition: background var(--t), color var(--t), border-color var(--t),
+    box-shadow var(--t);
+}
+.visualizerTuneBtn:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.12);
+}
+.visualizerTunePopover {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: 244px;
+  padding: 14px 16px 16px;
+  border-radius: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: rgba(16, 16, 20, 0.76);
+  backdrop-filter: var(--glass-blur-heavy);
+  -webkit-backdrop-filter: var(--glass-blur-heavy);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 20px 48px rgba(0, 0, 0, 0.48);
+  animation: visualizerPopoverIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes visualizerPopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.visualizerTuneHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.visualizerTuneTitle {
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: rgba(255, 250, 244, 0.64);
+}
+.visualizerTuneReset {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 250, 244, 0.8);
+  font-size: 11px;
+  font-weight: 550;
+  transition: background var(--t), color var(--t);
+}
+.visualizerTuneReset:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+.visualizerTuneRow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.visualizerTuneLabel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: rgba(255, 250, 244, 0.9);
+}
+.visualizerTuneVal {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 250, 244, 0.56);
+}
+.visualizerTuneSlider {
+  width: 100%;
+  height: 4px;
+  appearance: none;
+  -webkit-appearance: none;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.18);
+  outline: none;
+  cursor: pointer;
+}
+.visualizerTuneSlider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+  transition: transform 140ms ease;
+}
+.visualizerTuneSlider::-webkit-slider-thumb:hover {
+  transform: scale(1.16);
+}
+.visualizerTuneSlider::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border: none;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
 }
 .visualizerPresetBtn {
   height: 30px;

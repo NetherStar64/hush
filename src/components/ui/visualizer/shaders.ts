@@ -37,6 +37,8 @@ uniform vec4 u_audio1;
 uniform vec4 u_params;
 // x: singerPan (-1 primary .. +1 secondary, 0 neutral), y: singerSwitchPulse (0..1)
 uniform vec2 u_singer;
+// x: viscosity (0..1), y: reactivity (0.3..1.6), z: cymatics (0..1.5), w: gloss (0.2..1.6)
+uniform vec4 u_tuning;
 uniform float u_spectrum[32];
 
 vec3 toLinear(vec3 c) {
@@ -246,36 +248,44 @@ float liquidHeight(vec2 p, float t, float motion) {
     return faradayHex(q, 5.5, 0.25, 0.6) * 0.14 + faradayHex(q, 9.5, 0.9, 1.2) * 0.06;
   }
 
+  float visc = clamp(u_tuning.x, 0.0, 1.0);
+  float react = clamp(u_tuning.y, 0.3, 1.6);
+  float cymAmt = clamp(u_tuning.z, 0.0, 1.5);
+
   // Remap live spectrum bands cleanly from [0.06..0.82] -> [0..1] so normal
   // playback levels produce rich, clearly visible 3D standing waves.
-  float eSub  = smoothstep(0.06, 0.80, sampleSpectrum(0.05)); // ~65 Hz   sub-bass / kick
-  float eBass = smoothstep(0.06, 0.80, sampleSpectrum(0.16)); // ~140 Hz  bass body
-  float eMid  = smoothstep(0.06, 0.78, sampleSpectrum(0.36)); // ~480 Hz  vocals / chords
-  float eHiM  = smoothstep(0.06, 0.76, sampleSpectrum(0.58)); // ~1.6 kHz synths / snare
-  float eAir  = smoothstep(0.06, 0.74, sampleSpectrum(0.82)); // ~6.5 kHz hi-hats / shimmer
+  float eSub  = smoothstep(0.06, 0.80, sampleSpectrum(0.05)) * react; // ~65 Hz   sub-bass / kick
+  float eBass = smoothstep(0.06, 0.80, sampleSpectrum(0.16)) * react; // ~140 Hz  bass body
+  float eMid  = smoothstep(0.06, 0.78, sampleSpectrum(0.36)) * react; // ~480 Hz  vocals / chords
+  float eHiM  = smoothstep(0.06, 0.76, sampleSpectrum(0.58)) * react; // ~1.6 kHz synths / snare
+  float eAir  = smoothstep(0.06, 0.74, sampleSpectrum(0.82)) * react; // ~6.5 kHz hi-hats / shimmer
 
   float h = 0.0;
-  // Multi-scale Cartesian Faraday water waves: light, fluid, low-viscosity motion.
-  float wt = t * 1.80;
+  // Viscosity controls wave propagation speed and fine capillary ripple damping.
+  float speedFactor = mix(2.35, 0.85, visc);
+  float capillary = mix(1.35, 0.35, visc);
+  float wt = t * speedFactor;
+
   h += faradayHex(q,  6.2, 0.18 + t * 0.03,  wt * 1.20) * (0.04 + eSub  * 0.18);
   h += faradayHex(q, 11.2, 0.72 - t * 0.02, -wt * 1.45) * (0.025 + eBass * 0.125);
-  h += faradayHex(q, 18.0, 1.18 + t * 0.02,  wt * 1.75) * (0.014 + eMid  * 0.082);
-  h += faradayHex(q, 27.0, 0.44 - t * 0.01, -wt * 2.05) * (0.008 + eHiM  * 0.050);
-  h += faradayHex(q, 40.0, 0.96 + t * 0.01,  wt * 2.35) * (eAir * 0.030);
+  h += faradayHex(q, 18.0, 1.18 + t * 0.02,  wt * 1.75) * (0.014 + eMid  * 0.082) * mix(1.0, capillary, 0.45);
+  h += faradayHex(q, 27.0, 0.44 - t * 0.01, -wt * 2.05) * (0.008 + eHiM  * 0.050) * capillary;
+  h += faradayHex(q, 40.0, 0.96 + t * 0.01,  wt * 2.35) * (eAir * 0.030) * capillary;
 
   // Sustained bass cymatic lock: when a bass/808 note is held steadily, organize
   // the water into crisp, steady Faraday standing-wave cells that breathe gently
   // without rapid strobing.
   float heldBass = smoothstep(0.22, 0.72, max(eSub, eBass * 0.95));
-  if (heldBass > 0.002) {
+  if (heldBass > 0.002 && cymAmt > 0.005) {
     vec2 cymP = p + warp * 0.16;
-    float osc1 = u_rawTime * 3.6;
-    float osc2 = u_rawTime * 5.2 + 1.2;
+    float osc1 = u_rawTime * mix(4.2, 2.2, visc);
+    float osc2 = u_rawTime * mix(6.0, 3.2, visc) + 1.2;
     float noteScale = mix(1.0, 1.26, clamp(eBass - eSub * 0.4, 0.0, 1.0));
     float cymH =
       cymaticStanding(cymP, 14.0 * noteScale, 0.22 + t * 0.015, osc1) * 0.085 +
-      cymaticStanding(cymP, 23.0 * noteScale, 0.78 - t * 0.015, osc2) * 0.042;
-    h = mix(h, h * 0.62 + cymH * 1.35, heldBass * 0.80);
+      cymaticStanding(cymP, 23.0 * noteScale, 0.78 - t * 0.015, osc2) * 0.042 * mix(1.0, capillary, 0.5);
+    float blend = clamp(heldBass * 0.80 * min(cymAmt, 1.25), 0.0, 0.92);
+    h = mix(h, h * 0.62 + cymH * 1.35 * cymAmt, blend);
   }
 
   return h;
@@ -337,10 +347,15 @@ void main() {
   vec3 L1 = normalize(vec3(-0.34 + lightShift + cos(t * 0.22) * 0.12, 0.38 + sin(t * 0.18) * 0.10, 0.86));
   vec3 L2 = normalize(vec3(0.38 + lightShift * 0.5 - sin(t * 0.19) * 0.12, -0.32 + cos(t * 0.24) * 0.10, 0.86));
 
+  float visc = clamp(u_tuning.x, 0.0, 1.0);
+  float gloss = clamp(u_tuning.w, 0.2, 1.6);
+
   float diff1 = max(dot(N, L1), 0.0);
   float diff2 = max(dot(N, L2), 0.0);
-  float spec1 = pow(max(dot(R, L1), 0.0), 48.0);
-  float spec2 = pow(max(dot(R, L2), 0.0), 60.0);
+  float specPow1 = mix(58.0, 24.0, visc);
+  float specPow2 = mix(72.0, 32.0, visc);
+  float spec1 = pow(max(dot(R, L1), 0.0), specPow1);
+  float spec2 = pow(max(dot(R, L2), 0.0), specPow2);
   float sheen = pow(max(dot(R, L1), 0.0), 11.0);
 
   // Deep dark liquid troughs with luminous refracted cover colors on wave crests.
@@ -351,13 +366,13 @@ void main() {
   // Luminous Fresnel rim lighting along every standing-wave slope.
   float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.2);
   vec3 rimTint = mix(c0, c2, singerMix) + vec3(0.22);
-  col += rimTint * fresnel * (0.36 + energy * 0.44 * motion + kick * 0.30 * motion);
+  col += rimTint * fresnel * (0.36 + energy * 0.44 * motion + kick * 0.30 * motion) * gloss;
 
   // Crisp glossy water highlights catching both kick hits and sustained cymatic nodes.
   float heldGlow = smoothstep(0.22, 0.78, max(bass, sampleSpectrum(0.05))) * motion;
-  col += mix(c0, c1, 0.5) * sheen * (0.14 + bass * 0.22 * motion + heldGlow * 0.14);
-  col += mix(c0, vec3(1.0), 0.72) * spec1 * (0.50 + kick * 0.52 * motion + heldGlow * 0.34 + presence * 0.25 * motion);
-  col += mix(c2, vec3(1.0), 0.65) * spec2 * (0.38 + air * 0.42 * motion + heldGlow * 0.26 + singerMix * 0.14);
+  col += mix(c0, c1, 0.5) * sheen * (0.14 + bass * 0.22 * motion + heldGlow * 0.14) * gloss;
+  col += mix(c0, vec3(1.0), 0.72) * spec1 * (0.50 + kick * 0.52 * motion + heldGlow * 0.34 + presence * 0.25 * motion) * gloss;
+  col += mix(c2, vec3(1.0), 0.65) * spec2 * (0.38 + air * 0.42 * motion + heldGlow * 0.26 + singerMix * 0.14) * gloss;
 
   // Luminous sweeping highlight wave when switching between duet singers.
   if (singerPulse > 0.002) {
@@ -418,12 +433,12 @@ void main() {
       cos(uv.x * (4.1 - fi * 0.35) - u_time * (0.24 + fi * 0.06) + fi * 1.4) * 0.022;
 
     float baseY = 0.5 + (fi - 1.0) * 0.16;
-    float y = baseY + (wave * (0.65 + energy * 0.55) + (amp - 0.15) * 0.16 * xEnvelope) * motion;
+    float y = baseY + (wave * (0.65 + energy * 0.55) + (amp - 0.15) * 0.16 * u_tuning.y * xEnvelope) * motion;
 
     float d = abs(uv.y - y);
     float focusBoost = 0.82 + singerSpot * 0.38 + singerPulse * 0.25;
-    float silkGlow = exp(-d * (6.0 + fi * 0.8)) * (0.18 + amp * 0.36 + kick * 0.08 * motion) * focusBoost;
-    float silkEdge = exp(-d * (34.0 + fi * 4.0)) * (0.20 + amp * 0.52 + mids * 0.14 * motion) * focusBoost;
+    float silkGlow = exp(-d * (6.0 + fi * 0.8)) * (0.18 + amp * 0.36 * u_tuning.y + kick * 0.08 * motion) * focusBoost;
+    float silkEdge = exp(-d * (34.0 + fi * 4.0)) * (0.20 + amp * 0.52 * u_tuning.y + mids * 0.14 * motion) * focusBoost * u_tuning.w;
 
     vec3 ribbonCol = i == 0 ? mix(c0, c2, singerMix * 0.45) : (i == 1 ? c1 : mix(c2, c0, singerMix * 0.45));
     col += ribbonCol * silkGlow * 0.72;
@@ -481,12 +496,12 @@ void main() {
     (snoise(dir * 1.35 + vec2(u_time * 0.18, -u_time * 0.14)) * 0.018 +
      sin(angle * 3.0 + u_time * 0.45) * 0.006) * motion;
 
-  float baseRadius = 0.36 + (bass * 0.028 + kick * 0.022 + singerPulse * 0.016) * motion;
-  float targetR = baseRadius + spec * 0.048 * motion + gentleWave;
+  float baseRadius = 0.36 + (bass * 0.028 + kick * 0.022 + singerPulse * 0.016) * u_tuning.y * motion;
+  float targetR = baseRadius + spec * 0.048 * u_tuning.y * motion + gentleWave;
 
   float ringDist = abs(r - targetR);
   float aura = exp(-ringDist * (7.5 - energy * 1.2));
-  float rim = exp(-ringDist * 30.0);
+  float rim = exp(-ringDist * 30.0) * u_tuning.w;
 
   // Crescent spotlight along the ring that follows the active singer smoothly.
   float crescent = 1.0 + dir.x * singerPan * 0.42;
@@ -572,13 +587,13 @@ void main() {
     float bandCoord = clamp(symX * (0.72 + fl * 0.14) + fl * 0.08, 0.0, 1.0);
     float spec = sampleSpectrumSmooth(bandCoord);
     float swell = 0.012 + 0.008 * sin(symX * 4.0 - u_time * (0.45 + fl * 0.15) + fl * 1.8) * motion;
-    float height = (spec * (0.21 - fl * 0.055) + swell + kick * 0.02 * (1.0 - symX)) * edgeFade * motion;
+    float height = (spec * (0.21 - fl * 0.055) * u_tuning.y + swell + kick * 0.02 * u_tuning.y * (1.0 - symX)) * edgeFade * motion;
 
     float hDelta = (sampleUv.y - horizonY) - height;
     vec3 layerCol = layer == 0 ? mix(c0, c2, singerMix * 0.4) : mix(c1, c2, 0.5);
 
     float body = smoothstep(0.014, -0.022, hDelta) * exp(-max(0.0, -hDelta) * 5.5);
-    float crest = exp(-abs(hDelta) * (isReflection ? 26.0 : 72.0));
+    float crest = exp(-abs(hDelta) * (isReflection ? 26.0 : 72.0)) * u_tuning.w;
 
     col += layerCol * body * (0.24 + spec * 0.34);
     col += (layerCol + vec3(0.22)) * crest * (0.30 + spec * 0.60 + presence * 0.20 * motion + singerPulse * 0.24);
