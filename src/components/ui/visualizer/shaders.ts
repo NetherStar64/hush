@@ -198,38 +198,63 @@ vec3 finishColor(vec3 linCol, vec2 uv) {
 const LIQUID_FRAGMENT = `${FRAGMENT_COMMON}
 
 // Sculptural 3D liquid surface heightfield: glossy merging metaball domes
-// + broad silky ocean folds + real 3D radial kick ripples.
-float liquidHeight(vec2 p, float t, float kickImp, float bass, float mids, float motion) {
-  float spread = 0.42 + bass * 0.06 * motion;
-  vec2 m0 = vec2(cos(t * 0.62), sin(t * 0.48)) * spread + vec2(-0.24, 0.06);
-  vec2 m1 = vec2(sin(t * 0.51 + 2.1), cos(t * 0.43 + 1.1)) * spread + vec2(0.28, -0.08);
-  vec2 m2 = vec2(cos(t * 0.45 + 4.0), sin(t * 0.58 + 2.7)) * spread + vec2(0.02, 0.18);
-  vec2 m3 = vec2(sin(t * 0.39 + 5.2), cos(t * 0.47 + 3.8)) * spread + vec2(-0.12, -0.20);
+// + full-frame Faraday / speaker-cone standing waves + traveling beat swells.
+float liquidHeight(vec2 p, float t, float kick, float kickImp, float bass, float mids, float motion) {
+  // Whole-surface speaker-cone heave: domes surge outward and swell on kicks.
+  float heave = (kick * 0.14 + kickImp * 0.18 + bass * 0.08) * motion;
+  float spread = 0.44 + heave * 0.45;
+  vec2 m0 = vec2(cos(t * 0.62), sin(t * 0.48)) * spread + vec2(-0.28, 0.08);
+  vec2 m1 = vec2(sin(t * 0.51 + 2.1), cos(t * 0.43 + 1.1)) * spread + vec2(0.32, -0.10);
+  vec2 m2 = vec2(cos(t * 0.45 + 4.0), sin(t * 0.58 + 2.7)) * spread + vec2(0.04, 0.24);
+  vec2 m3 = vec2(sin(t * 0.39 + 5.2), cos(t * 0.47 + 3.8)) * spread + vec2(-0.16, -0.24);
 
-  float d0 = exp(-dot(p - m0, p - m0) * 2.3) * (0.48 + bass * 0.14 * motion);
-  float d1 = exp(-dot(p - m1, p - m1) * 2.0) * (0.46 + mids * 0.14 * motion);
-  float d2 = exp(-dot(p - m2, p - m2) * 2.6) * 0.42;
-  float d3 = exp(-dot(p - m3, p - m3) * 1.9) * 0.38;
+  float d0 = exp(-dot(p - m0, p - m0) * 1.9) * (0.48 + heave * 1.05);
+  float d1 = exp(-dot(p - m1, p - m1) * 1.75) * (0.46 + (mids * 0.18 + heave * 0.75) * motion);
+  float d2 = exp(-dot(p - m2, p - m2) * 2.1) * (0.42 + heave * 0.85);
+  float d3 = exp(-dot(p - m3, p - m3) * 1.65) * (0.40 + bass * 0.18 * motion);
 
   // Smooth meniscus merge between liquid domes.
-  float h = smax(smax(d0, d1, 0.26), smax(d2, d3, 0.26), 0.28);
+  float h = smax(smax(d0, d1, 0.28), smax(d2, d3, 0.28), 0.30);
 
   // Broad, silky satin wave folds (single-octave Simplex + interference waves).
   vec2 flow = vec2(
-    snoise(p * 0.85 + vec2(t * 0.32, -t * 0.22)),
-    snoise(p * 0.85 + vec2(-t * 0.26 + 3.7, t * 0.30 + 1.9))
+    snoise(p * 0.78 + vec2(t * 0.30, -t * 0.20)),
+    snoise(p * 0.78 + vec2(-t * 0.24 + 3.7, t * 0.28 + 1.9))
   );
-  vec2 q = p + flow * (0.22 + mids * 0.09 * motion);
+  vec2 q = p + flow * (0.20 + mids * 0.08 * motion);
   float wave =
-    sin(q.x * 2.7 + q.y * 1.8 + t * 0.85) * 0.085 +
-    cos(q.x * 1.9 - q.y * 2.9 - t * 0.68) * 0.075 +
-    snoise(q * 1.35 + vec2(t * 0.18, -t * 0.15)) * 0.095;
-  h += wave * (0.85 + bass * 0.35 * motion);
+    sin(q.x * 2.4 + q.y * 1.6 + t * 0.80) * 0.08 +
+    cos(q.x * 1.7 - q.y * 2.6 - t * 0.65) * 0.07 +
+    snoise(q * 1.2 + vec2(t * 0.16, -t * 0.14)) * 0.085;
+  h += wave * (0.85 + bass * 0.38 * motion);
 
-  // Real 3D concentric ripple launched by kick hits so studio lights glint off it.
+  // Full-frame hexagonal Faraday / cymatic speaker-cone standing waves (0, 60, 120 deg)
+  // so the ENTIRE liquid surface kicks and rolls from edge to edge with zero
+  // pinched center wrinkle.
+  float faradayAmp = (kick * 0.075 + kickImp * 0.11 + bass * 0.045) * motion;
+  if (faradayAmp > 0.001) {
+    float kFreq = 4.6;
+    float phase = u_time * 3.1;
+    vec2 k1 = vec2(1.0, 0.0);
+    vec2 k2 = vec2(0.5, 0.8660254);
+    vec2 k3 = vec2(-0.5, 0.8660254);
+    // Gently stronger away from dead center so lyrics stay calm while the whole
+    // basin around them heaves like liquid on a vibrating subwoofer.
+    float outerLift = mix(0.55, 1.25, smoothstep(0.08, 0.78, length(p)));
+    float fWave =
+      cos(dot(q, k1) * kFreq - phase) +
+      cos(dot(q, k2) * kFreq + phase * 0.85) +
+      cos(dot(q, k3) * kFreq - phase * 0.72);
+    h += (fWave * 0.333) * faradayAmp * outerLift;
+  }
+
+  // Broad traveling speaker wavefront that rolls all the way to the screen edges
+  // (smoothly damped at r=0 so there's never a pinched bullseye wrinkle).
   float r = length(p);
-  float ripple = sin(r * 9.5 - u_time * 4.2) * exp(-r * 1.9) * kickImp * 0.075 * motion;
-  h += ripple;
+  float centerTaper = smoothstep(0.0, 0.32, r);
+  float edgeReach = exp(-r * 0.55);
+  float travelWave = sin(r * 5.2 - u_time * 4.4) * centerTaper * edgeReach;
+  h += travelWave * (kickImp * 0.085 + kick * 0.035) * motion;
 
   return h;
 }
@@ -267,11 +292,11 @@ void main() {
 
   // Central-difference 3D surface normal from the heightfield.
   float eps = 0.016;
-  float hC = liquidHeight(p, t, kickImp, bass, mids, motion);
-  float hX1 = liquidHeight(p + vec2(eps, 0.0), t, kickImp, bass, mids, motion);
-  float hX0 = liquidHeight(p - vec2(eps, 0.0), t, kickImp, bass, mids, motion);
-  float hY1 = liquidHeight(p + vec2(0.0, eps), t, kickImp, bass, mids, motion);
-  float hY0 = liquidHeight(p - vec2(0.0, eps), t, kickImp, bass, mids, motion);
+  float hC = liquidHeight(p, t, kick, kickImp, bass, mids, motion);
+  float hX1 = liquidHeight(p + vec2(eps, 0.0), t, kick, kickImp, bass, mids, motion);
+  float hX0 = liquidHeight(p - vec2(eps, 0.0), t, kick, kickImp, bass, mids, motion);
+  float hY1 = liquidHeight(p + vec2(0.0, eps), t, kick, kickImp, bass, mids, motion);
+  float hY0 = liquidHeight(p - vec2(0.0, eps), t, kick, kickImp, bass, mids, motion);
 
   vec3 N = normalize(vec3(hX0 - hX1, hY0 - hY1, eps * 2.2));
   vec3 V = normalize(vec3(-p * 0.25, 1.0));
