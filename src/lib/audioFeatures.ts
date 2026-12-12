@@ -74,6 +74,7 @@ export class AudioFeatureTracker {
   };
 
   private kickFloor = 0;
+  private prevSubPower = 0;
   private energyFloor = 0;
   private raw32 = new Float32Array(SPECTRUM_DETAILED_BANDS);
 
@@ -89,6 +90,7 @@ export class AudioFeatureTracker {
     this.features.centroid = 0.35;
     this.features.spectrum.fill(0);
     this.kickFloor = 0;
+    this.prevSubPower = 0;
     this.energyFloor = 0;
   }
 
@@ -128,15 +130,15 @@ export class AudioFeatureTracker {
 
       if (hasDetailed) {
         // 32 log-spaced bands from 45 Hz to 16 kHz:
-        // 0..4   ≈ 45–110 Hz (sub / kick)
-        // 4..9   ≈ 110–300 Hz (bass warmth)
-        // 9..19  ≈ 300–2400 Hz (vocals & mids)
-        // 19..25 ≈ 2400–6500 Hz (presence & attack)
+        // 0..3   ≈ 45–95 Hz (true sub / kick drum fundamental)
+        // 3..8   ≈ 95–260 Hz (bass guitar & 808 body)
+        // 8..18  ≈ 260–2200 Hz (vocals & mids)
+        // 18..25 ≈ 2200–6500 Hz (presence & attack)
         // 25..32 ≈ 6500–16000 Hz (air & shimmer)
-        rawKick = clamp01((rangeAvg(this.raw32, 0, 4) - 0.08) / 0.62);
-        rawBass = clamp01((rangeAvg(this.raw32, 4, 9) - 0.07) / 0.64);
-        rawMids = clamp01((rangeAvg(this.raw32, 9, 19) - 0.06) / 0.62);
-        rawPresence = clamp01((rangeAvg(this.raw32, 19, 25) - 0.05) / 0.6);
+        rawKick = clamp01((rangeAvg(this.raw32, 0, 3) - 0.1) / 0.65);
+        rawBass = clamp01((rangeAvg(this.raw32, 3, 8) - 0.08) / 0.65);
+        rawMids = clamp01((rangeAvg(this.raw32, 8, 18) - 0.07) / 0.62);
+        rawPresence = clamp01((rangeAvg(this.raw32, 18, 25) - 0.05) / 0.6);
         rawAir = clamp01((rangeAvg(this.raw32, 25, 32) - 0.04) / 0.58);
       } else {
         // Fallback: synthesize 32 smooth bands from the 5-band summary.
@@ -163,29 +165,37 @@ export class AudioFeatureTracker {
       this.raw32.fill(0);
     }
 
-    // Adaptive kick floor for punchy transient detection.
-    this.kickFloor += (rawKick - this.kickFloor) * (1 - Math.exp(-dt * 2.8));
-    const onset = clamp01((rawKick - this.kickFloor) * 3.2);
-    const kickTarget = clamp01(rawKick * 0.42 + onset * 0.95);
+    // Expand sub-bass dynamic range (squared power) so kick drums and 808 hits
+    // stand out sharply above sustained low-end rumble instead of staying smeared.
+    const subPower = rawKick * rawKick;
+    this.kickFloor += (subPower - this.kickFloor) * (1 - Math.exp(-dt * 2.2));
+    const flux = Math.max(0, subPower - this.prevSubPower);
+    this.prevSubPower = subPower;
 
-    this.features.kick = smoothStep(this.features.kick, kickTarget, dt, 42, 6.2);
+    const excess = clamp01((subPower - this.kickFloor * 0.85) * 3.4);
+    const punch = clamp01(excess + flux * 4.5);
+    const kickTarget = clamp01(subPower * 0.35 + punch * 0.95);
+
+    // Very fast attack so kicks land on the exact frame; crisp release so it
+    // settles cleanly before the next beat.
+    this.features.kick = smoothStep(this.features.kick, kickTarget, dt, 65, 9.5);
     this.features.kickImpulse = smoothStep(
       this.features.kickImpulse,
-      onset,
+      punch,
       dt,
-      55,
-      8.5,
+      80,
+      11.5,
     );
-    this.features.bass = smoothStep(this.features.bass, rawBass, dt, 18, 4.5);
-    this.features.mids = smoothStep(this.features.mids, rawMids, dt, 22, 5.5);
+    this.features.bass = smoothStep(this.features.bass, rawBass * rawBass, dt, 24, 6.5);
+    this.features.mids = smoothStep(this.features.mids, rawMids, dt, 20, 5.5);
     this.features.presence = smoothStep(
       this.features.presence,
       rawPresence,
       dt,
-      26,
+      24,
       6.5,
     );
-    this.features.air = smoothStep(this.features.air, rawAir, dt, 30, 7.5);
+    this.features.air = smoothStep(this.features.air, rawAir, dt, 28, 7.5);
 
     const rawEnergy = clamp01(
       rawKick * 0.28 +
@@ -230,12 +240,11 @@ export class AudioFeatureTracker {
       3,
     );
 
-    // Advance flow phase smoothly: coasts gently when paused/quiet, accelerates on drops.
+    // Advance ambient flow phase at a calm, steady pace so the liquid never
+    // churns frantically — beat energy drives physical thump/heave instead.
     const clampedSpeed = Math.min(3, Math.max(0.25, speedMultiplier));
-    const energyBoost = playing
-      ? 0.45 + this.features.energy * 1.15 + this.features.kickImpulse * 0.45
-      : 0.14;
-    this.features.flowTime += dt * clampedSpeed * energyBoost;
+    const gentleRate = playing ? 0.34 + this.features.energy * 0.24 : 0.12;
+    this.features.flowTime += dt * clampedSpeed * gentleRate;
 
     return this.features;
   }

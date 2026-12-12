@@ -197,64 +197,58 @@ vec3 finishColor(vec3 linCol, vec2 uv) {
  */
 const LIQUID_FRAGMENT = `${FRAGMENT_COMMON}
 
-// Sculptural 3D liquid surface heightfield: glossy merging metaball domes
-// + full-frame Faraday / speaker-cone standing waves + traveling beat swells.
+// Sculptural 3D liquid surface heightfield: calm slow-drifting metaball domes
+// that physically heave upward and ripple in tight sync with bass & kick hits.
 float liquidHeight(vec2 p, float t, float kick, float kickImp, float bass, float mids, float motion) {
-  // Whole-surface speaker-cone heave: domes surge outward and swell on kicks.
-  float heave = (kick * 0.14 + kickImp * 0.18 + bass * 0.08) * motion;
-  float spread = 0.44 + heave * 0.45;
-  vec2 m0 = vec2(cos(t * 0.62), sin(t * 0.48)) * spread + vec2(-0.28, 0.08);
-  vec2 m1 = vec2(sin(t * 0.51 + 2.1), cos(t * 0.43 + 1.1)) * spread + vec2(0.32, -0.10);
-  vec2 m2 = vec2(cos(t * 0.45 + 4.0), sin(t * 0.58 + 2.7)) * spread + vec2(0.04, 0.24);
-  vec2 m3 = vec2(sin(t * 0.39 + 5.2), cos(t * 0.47 + 3.8)) * spread + vec2(-0.16, -0.24);
+  // Subtle whole-frame speaker-cone push: liquid expands slightly toward viewer on kicks.
+  float punch = (kick * 0.65 + kickImp * 0.85) * motion;
+  vec2 sp = p * (1.0 - punch * 0.085);
 
-  float d0 = exp(-dot(p - m0, p - m0) * 1.9) * (0.48 + heave * 1.05);
-  float d1 = exp(-dot(p - m1, p - m1) * 1.75) * (0.46 + (mids * 0.18 + heave * 0.75) * motion);
-  float d2 = exp(-dot(p - m2, p - m2) * 2.1) * (0.42 + heave * 0.85);
-  float d3 = exp(-dot(p - m3, p - m3) * 1.65) * (0.40 + bass * 0.18 * motion);
+  float spread = 0.42 + punch * 0.08;
+  vec2 m0 = vec2(cos(t * 0.55), sin(t * 0.42)) * spread + vec2(-0.28, 0.08);
+  vec2 m1 = vec2(sin(t * 0.46 + 2.1), cos(t * 0.38 + 1.1)) * spread + vec2(0.32, -0.10);
+  vec2 m2 = vec2(cos(t * 0.40 + 4.0), sin(t * 0.52 + 2.7)) * spread + vec2(0.04, 0.24);
+  vec2 m3 = vec2(sin(t * 0.34 + 5.2), cos(t * 0.42 + 3.8)) * spread + vec2(-0.16, -0.24);
+
+  // Domes heave physically upward on kick & bass hits (steepening 3D slopes/highlights).
+  float domeLift = 1.0 + punch * 0.58 + bass * 0.25 * motion;
+  float d0 = exp(-dot(sp - m0, sp - m0) * 1.9) * 0.44 * domeLift;
+  float d1 = exp(-dot(sp - m1, sp - m1) * 1.75) * 0.42 * (1.0 + (mids * 0.28 + punch * 0.38) * motion);
+  float d2 = exp(-dot(sp - m2, sp - m2) * 2.1) * 0.38 * domeLift;
+  float d3 = exp(-dot(sp - m3, sp - m3) * 1.65) * 0.36 * (1.0 + bass * 0.32 * motion);
 
   // Smooth meniscus merge between liquid domes.
   float h = smax(smax(d0, d1, 0.28), smax(d2, d3, 0.28), 0.30);
 
-  // Broad, silky satin wave folds (single-octave Simplex + interference waves).
+  // Calm, slow satin folds (zero fast churning).
   vec2 flow = vec2(
-    snoise(p * 0.78 + vec2(t * 0.30, -t * 0.20)),
-    snoise(p * 0.78 + vec2(-t * 0.24 + 3.7, t * 0.28 + 1.9))
+    snoise(sp * 0.72 + vec2(t * 0.22, -t * 0.16)),
+    snoise(sp * 0.72 + vec2(-t * 0.18 + 3.7, t * 0.20 + 1.9))
   );
-  vec2 q = p + flow * (0.20 + mids * 0.08 * motion);
+  vec2 q = sp + flow * (0.18 + mids * 0.06 * motion);
   float wave =
-    sin(q.x * 2.4 + q.y * 1.6 + t * 0.80) * 0.08 +
-    cos(q.x * 1.7 - q.y * 2.6 - t * 0.65) * 0.07 +
-    snoise(q * 1.2 + vec2(t * 0.16, -t * 0.14)) * 0.085;
-  h += wave * (0.85 + bass * 0.38 * motion);
+    sin(q.x * 2.1 + q.y * 1.4 + t * 0.55) * 0.065 +
+    cos(q.x * 1.5 - q.y * 2.2 - t * 0.45) * 0.055 +
+    snoise(q * 1.05 + vec2(t * 0.12, -t * 0.10)) * 0.065;
+  h += wave * (0.82 + bass * 0.35 * motion);
 
-  // Full-frame hexagonal Faraday / cymatic speaker-cone standing waves (0, 60, 120 deg)
-  // so the ENTIRE liquid surface kicks and rolls from edge to edge with zero
-  // pinched center wrinkle.
-  float faradayAmp = (kick * 0.075 + kickImp * 0.11 + bass * 0.045) * motion;
-  if (faradayAmp > 0.001) {
-    float kFreq = 4.6;
-    float phase = u_time * 3.1;
+  // Beat-locked broad standing cymatic swell across the whole basin:
+  // phase drifts slowly (never frantically scrolling), amplitude punches ONLY
+  // when kick/bass hits and relaxes back to smooth glass between beats.
+  float cymaticAmp = (kickImp * 0.14 + kick * 0.08 + bass * 0.04) * motion;
+  if (cymaticAmp > 0.001) {
+    float kFreq = 2.7;
+    float slowPhase = t * 0.65;
     vec2 k1 = vec2(1.0, 0.0);
     vec2 k2 = vec2(0.5, 0.8660254);
     vec2 k3 = vec2(-0.5, 0.8660254);
-    // Gently stronger away from dead center so lyrics stay calm while the whole
-    // basin around them heaves like liquid on a vibrating subwoofer.
-    float outerLift = mix(0.55, 1.25, smoothstep(0.08, 0.78, length(p)));
-    float fWave =
-      cos(dot(q, k1) * kFreq - phase) +
-      cos(dot(q, k2) * kFreq + phase * 0.85) +
-      cos(dot(q, k3) * kFreq - phase * 0.72);
-    h += (fWave * 0.333) * faradayAmp * outerLift;
+    float outerLift = mix(0.45, 1.25, smoothstep(0.08, 0.78, length(sp)));
+    float standing =
+      cos(dot(q, k1) * kFreq + slowPhase) +
+      cos(dot(q, k2) * kFreq - slowPhase * 0.8) +
+      cos(dot(q, k3) * kFreq + slowPhase * 0.6);
+    h += (standing * 0.333) * cymaticAmp * outerLift;
   }
-
-  // Broad traveling speaker wavefront that rolls all the way to the screen edges
-  // (smoothly damped at r=0 so there's never a pinched bullseye wrinkle).
-  float r = length(p);
-  float centerTaper = smoothstep(0.0, 0.32, r);
-  float edgeReach = exp(-r * 0.55);
-  float travelWave = sin(r * 5.2 - u_time * 4.4) * centerTaper * edgeReach;
-  h += travelWave * (kickImp * 0.085 + kick * 0.035) * motion;
 
   return h;
 }
@@ -328,20 +322,21 @@ void main() {
   float spec2 = pow(max(dot(R, L2), 0.0), 34.0);
 
   // Sculptural subsurface depth: dark velvet valleys, glowing illuminated crests.
-  float depthMask = smoothstep(0.18, 0.78, hC);
+  float depthMask = smoothstep(0.16, 0.78, hC);
+  float beatGlow = (kick * 0.32 + kickImp * 0.38) * motion;
   vec3 col = vec3(0.012, 0.012, 0.017) + c3 * 0.09;
-  col += refracted * (0.34 + depthMask * 0.62 + diff1 * 0.38 + diff2 * 0.24);
+  col += refracted * (0.30 + depthMask * (0.58 + beatGlow * 0.45) + diff1 * 0.36 + diff2 * 0.24);
 
-  // Fresnel rim lighting along the grazing 3D liquid ridges.
+  // Fresnel rim lighting along the grazing 3D liquid ridges — punches cleanly on kicks.
   float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.8);
-  vec3 rimTint = mix(c0, c2, singerMix) + vec3(0.16);
-  col += rimTint * fresnel * (0.28 + presence * 0.35 * motion + air * 0.30 * motion + kick * 0.18 * motion);
+  vec3 rimTint = mix(c0, c2, singerMix) + vec3(0.18);
+  col += rimTint * fresnel * (0.24 + beatGlow * 0.75 + presence * 0.32 * motion + air * 0.26 * motion);
 
   // Glossy liquid-glass specular reflections from the two studio lights.
-  vec3 specCol1 = mix(c0, vec3(1.0), 0.52);
-  vec3 specCol2 = mix(c2, vec3(1.0), 0.45);
-  col += specCol1 * spec1 * (0.28 + kick * 0.32 * motion + presence * 0.22 * motion);
-  col += specCol2 * spec2 * (0.22 + air * 0.36 * motion + singerMix * 0.14);
+  vec3 specCol1 = mix(c0, vec3(1.0), 0.54);
+  vec3 specCol2 = mix(c2, vec3(1.0), 0.46);
+  col += specCol1 * spec1 * (0.24 + beatGlow * 0.72 + presence * 0.20 * motion);
+  col += specCol2 * spec2 * (0.20 + air * 0.32 * motion + bass * 0.24 * motion + singerMix * 0.14);
 
   // Luminous sweeping highlight wave when switching between duet singers.
   if (singerPulse > 0.002) {
