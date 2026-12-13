@@ -137,6 +137,16 @@ function QueuePanelContent({
     }
   };
 
+  useEffect(() => {
+    if (dragIndex === null) return;
+    const clearDrag = () => {
+      setDragIndex(null);
+      setOverIndex(null);
+    };
+    window.addEventListener("dragend", clearDrag);
+    return () => window.removeEventListener("dragend", clearDrag);
+  }, [dragIndex]);
+
   const renderItem = (song: Song, index: number) => {
     const active = index === currentIndex;
     return (

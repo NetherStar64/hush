@@ -133,6 +133,7 @@ pub struct EmbeddingEngine {
     http: reqwest::Client,
     session: Arc<Mutex<SessionSlot>>,
     vectors: Mutex<Arc<HashMap<String, Arc<[f32]>>>>,
+    persist_lock: Mutex<()>,
     loaded: AtomicBool,
     ready_signal: (Mutex<bool>, Condvar),
     download_lock: tokio::sync::Mutex<()>,
@@ -173,6 +174,7 @@ impl EmbeddingEngine {
                 generation: 0,
             })),
             vectors: Mutex::new(Arc::new(vectors)),
+            persist_lock: Mutex::new(()),
             loaded: AtomicBool::new(true),
             ready_signal: (Mutex::new(true), Condvar::new()),
             download_lock: tokio::sync::Mutex::new(()),
@@ -199,6 +201,7 @@ impl EmbeddingEngine {
                 generation: 0,
             })),
             vectors: Mutex::new(Arc::new(HashMap::new())),
+            persist_lock: Mutex::new(()),
             loaded: AtomicBool::new(false),
             ready_signal: (Mutex::new(false), Condvar::new()),
             download_lock: tokio::sync::Mutex::new(()),
@@ -383,6 +386,10 @@ impl EmbeddingEngine {
 
     pub fn clear_embeddings(&self) -> Result<EmbeddingStatus> {
         self.wait_ready();
+        let _persist_guard = self
+            .persist_lock
+            .lock()
+            .map_err(|_| HushError::Other("Embeddings persist lock poisoned.".into()))?;
         let mut guard = self
             .vectors
             .lock()
@@ -394,6 +401,7 @@ impl EmbeddingEngine {
         }
         Arc::make_mut(&mut *guard).clear();
         drop(guard);
+        drop(_persist_guard);
         self.status()
     }
 
@@ -431,25 +439,28 @@ impl EmbeddingEngine {
         }
 
         let embedding = self.run_inference(n_patches, mel_data)?;
-        let snapshot_to_persist = {
+        {
             let mut guard = self
                 .vectors
                 .lock()
                 .map_err(|_| HushError::Other("Embeddings lock poisoned.".into()))?;
             Arc::make_mut(&mut *guard).insert(song_id.to_string(), Arc::from(embedding));
-            if persist {
-                Some(Arc::clone(&guard))
-            } else {
-                None
-            }
-        };
-        if let Some(snapshot) = snapshot_to_persist {
-            self.persist_snapshot(&snapshot)?;
+        }
+        if persist {
+            self.persist_latest()?;
         }
         Ok(true)
     }
 
     fn flush_embeddings(&self) -> Result<()> {
+        self.persist_latest()
+    }
+
+    fn persist_latest(&self) -> Result<()> {
+        let _persist_guard = self
+            .persist_lock
+            .lock()
+            .map_err(|_| HushError::Other("Embeddings persist lock poisoned.".into()))?;
         let snapshot = self.snapshot();
         self.persist_snapshot(&snapshot)
     }

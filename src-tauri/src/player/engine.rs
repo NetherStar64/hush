@@ -1813,7 +1813,7 @@ impl Engine {
             self.settle_until = None;
         }
 
-        if status == PlaybackStatus::Playing {
+        if status != PlaybackStatus::Stopped {
             if let Some(element) = self.rg_el.clone() {
                 let gain = element.property::<f64>("result-gain");
                 let changed = self

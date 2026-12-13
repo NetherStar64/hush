@@ -192,6 +192,16 @@ function initBatteryTracking() {
   applyEcoDataset();
 
   const nav = navigator as NavigatorWithBattery;
+  if (typeof window !== "undefined") {
+    window.addEventListener("storage", (event) => {
+      if (event.key !== ECO_STORAGE_KEY) return;
+      const next = loadEcoPreference();
+      if (next !== ecoPreference) {
+        ecoPreference = next;
+        notifyEcoListeners();
+      }
+    });
+  }
   if (typeof nav.getBattery !== "function") return;
 
   void nav
@@ -229,6 +239,28 @@ export function setEcoModePreference(next: EcoModePreference) {
     }
   }
   notifyEcoListeners();
+}
+
+export function useEcoModePreference(): [
+  EcoModePreference,
+  (next: EcoModePreference) => void,
+] {
+  const [pref, setPref] = useState<EcoModePreference>(() => {
+    initBatteryTracking();
+    return ecoPreference;
+  });
+
+  useEffect(() => {
+    initBatteryTracking();
+    setPref(ecoPreference);
+    const listener = () => setPref(ecoPreference);
+    ecoListeners.add(listener);
+    return () => {
+      ecoListeners.delete(listener);
+    };
+  }, []);
+
+  return [pref, setEcoModePreference];
 }
 
 export function isEcoMode(): boolean {

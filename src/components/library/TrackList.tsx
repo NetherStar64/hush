@@ -455,6 +455,16 @@ export function TrackList({
     setOverIndex(null);
   }, []);
 
+  useEffect(() => {
+    if (dragIndex === null) return;
+    const clearDrag = () => {
+      setDragIndex(null);
+      setOverIndex(null);
+    };
+    window.addEventListener("dragend", clearDrag);
+    return () => window.removeEventListener("dragend", clearDrag);
+  }, [dragIndex]);
+
   const columns =
     !showArtwork && !showAlbum
       ? styles.columnsMinimal

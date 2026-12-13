@@ -565,6 +565,11 @@ export function LyricsPanel({
   useEffect(() => {
     if (!items.length) return;
 
+    if (!lyricsVisible) {
+      wakeLoopRef.current = null;
+      return;
+    }
+
     const reducedMotion =
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -747,11 +752,6 @@ export function LyricsPanel({
       rt.sweepWordCount = wordNodes.length;
       return inputs;
     };
-
-    if (!lyricsVisible) {
-      wakeLoopRef.current = null;
-      return;
-    }
 
     let lastPaintAt = 0;
     const tick = () => {
@@ -1101,10 +1101,7 @@ export function LyricsPanel({
           } else {
             anySettling = true;
           }
-        } else if (
-          state === "NotSung" &&
-          (prevState === "Active" || prevState === "Sung")
-        ) {
+        } else if (state === "NotSung" && prevState !== "NotSung") {
           // Ensure words/letters reset cleanly when seeking backwards
           for (const wn of wordNodes) {
             if (wn.el.style.transform) wn.el.style.transform = "";

@@ -63,6 +63,7 @@ pub struct ArtistImageStore {
     dir: PathBuf,
     http: reqwest::Client,
     index: Arc<StdMutex<HashMap<String, CacheEntry>>>,
+    write_lock: Arc<StdMutex<()>>,
     inflight: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     slots: Arc<Semaphore>,
     flush_scheduled: Arc<AtomicBool>,
@@ -79,6 +80,7 @@ impl ArtistImageStore {
             dir,
             http,
             index: Arc::new(StdMutex::new(index)),
+            write_lock: Arc::new(StdMutex::new(())),
             inflight: Arc::new(Mutex::new(HashMap::new())),
             slots: Arc::new(Semaphore::new(MAX_CONCURRENT_FETCHES)),
             flush_scheduled: Arc::new(AtomicBool::new(false)),
@@ -169,6 +171,7 @@ impl ArtistImageStore {
     /// Delete cached images and the index. Returns the previous usage.
     pub fn clear(&self) -> CacheInfo {
         let before = self.info();
+        let _write_guard = self.write_lock.lock();
         if let Ok(entries) = std::fs::read_dir(&self.dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -308,20 +311,25 @@ impl ArtistImageStore {
         }
         let dir = self.dir.clone();
         let index = Arc::clone(&self.index);
+        let write_lock = Arc::clone(&self.write_lock);
         let flush_scheduled = Arc::clone(&self.flush_scheduled);
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(INDEX_FLUSH_DEBOUNCE).await;
             flush_scheduled.store(false, Ordering::Release);
-            let json = match index.lock() {
-                Ok(guard) => serde_json::to_string(&*guard).ok(),
-                Err(_) => None,
-            };
-            if let Some(json) = json {
-                let tmp = dir.join("index.json.tmp");
-                if tokio::fs::write(&tmp, json).await.is_ok() {
-                    let _ = tokio::fs::rename(&tmp, dir.join("index.json")).await;
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _write_guard = write_lock.lock();
+                let json = match index.lock() {
+                    Ok(guard) => serde_json::to_string(&*guard).ok(),
+                    Err(_) => None,
+                };
+                if let Some(json) = json {
+                    let tmp = dir.join("index.json.tmp");
+                    if std::fs::write(&tmp, json).is_ok() {
+                        let _ = std::fs::rename(&tmp, dir.join("index.json"));
+                    }
                 }
-            }
+            })
+            .await;
         });
     }
 

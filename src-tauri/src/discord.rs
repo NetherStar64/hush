@@ -180,10 +180,10 @@ fn run(rx: Receiver<DiscordCommand>, tx: Sender<DiscordCommand>) {
                 proxy,
                 resolved,
             }) => {
-                state.cover_in_flight.remove(&source);
                 if state.config.cover_proxy.as_deref() != Some(proxy.as_str()) {
                     continue;
                 }
+                state.cover_in_flight.remove(&source);
                 if let Some(url) = resolved {
                     if state.cover_cache.len() >= 64 {
                         state.cover_cache.clear();

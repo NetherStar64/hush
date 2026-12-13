@@ -370,7 +370,9 @@ export default function VisualizerCanvas({
         canvas.width = w;
         canvas.height = h;
         gl.viewport(0, 0, w, h);
+        return true;
       }
+      return false;
     };
 
     const initialRect = canvas.getBoundingClientRect();
@@ -383,7 +385,9 @@ export default function VisualizerCanvas({
       if (!entry) return;
       cssWidth = Math.max(1, entry.contentRect.width);
       cssHeight = Math.max(1, entry.contentRect.height);
-      applyCanvasSize(isEcoMode());
+      if (applyCanvasSize(isEcoMode())) {
+        wakeRef.current?.();
+      }
     });
     resizeObserver.observe(canvas);
 

@@ -395,7 +395,7 @@ export function EqualizerModal() {
       resizeObserver?.disconnect();
       unsubscribe();
     };
-  }, [open, windowVisible, playing]);
+  }, [open, windowVisible]);
 
   const currentDeviceName = useMemo(() => {
     if (!currentDeviceId) return "System default";

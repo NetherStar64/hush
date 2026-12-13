@@ -241,6 +241,7 @@ export function extractPaletteFromImage(img: HTMLImageElement): Palette {
   try {
     data = ctx.getImageData(0, 0, size, size).data;
   } catch {
+    sharedExtractCtx = null;
     return DEFAULT_PALETTE;
   }
 
