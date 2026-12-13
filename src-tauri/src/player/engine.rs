@@ -20,6 +20,9 @@ const MPRIS_POSITION_INTERVAL: Duration = Duration::from_millis(1000);
 const DISCORD_REFRESH: Duration = Duration::from_secs(12);
 const LEVELS_INTERVAL: Duration = Duration::from_millis(40);
 const SPECTRUM_INTERVAL: Duration = Duration::from_millis(40);
+const PLAYBACK_POLL_INTERVAL: Duration = Duration::from_millis(16);
+const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(60);
+const TICK_INTERVAL: Duration = Duration::from_millis(60);
 const SPECTRUM_BANDS: u32 = 512;
 const SPECTRUM_OUTPUT_BANDS: usize = 5;
 const SPECTRUM_FLOOR_DB: f64 = -60.0;
@@ -318,8 +321,16 @@ pub fn run(
     engine.mpris.set_volume(engine.user_volume);
     engine.mpris.set_status(PlaybackStatus::Stopped);
 
+    let mut last_tick = Instant::now() - TICK_INTERVAL;
+
     loop {
-        match rx.recv_timeout(Duration::from_millis(60)) {
+        let playing = engine.snap().status == PlaybackStatus::Playing;
+        let poll_timeout = if playing {
+            PLAYBACK_POLL_INTERVAL
+        } else {
+            IDLE_POLL_INTERVAL
+        };
+        match rx.recv_timeout(poll_timeout) {
             Ok(command) => engine.handle(command),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -328,7 +339,10 @@ pub fn run(
             engine.handle(command);
         }
         engine.poll_bus();
-        engine.tick();
+        if last_tick.elapsed() >= TICK_INTERVAL {
+            last_tick = Instant::now();
+            engine.tick();
+        }
     }
 
     engine.teardown();
@@ -1558,6 +1572,9 @@ impl Engine {
             self.last_spectrum = bands;
             self.last_detailed_spectrum = detailed;
             self.last_analyzer_spectrum = analyzer;
+            if self.snap().status == PlaybackStatus::Playing {
+                self.emit_spectrum();
+            }
         }
     }
 

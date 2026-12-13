@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useWindowInFocus } from "../../lib/hooks";
 import { api } from "../../lib/ipc";
+import { setActiveSinger } from "../../lib/visualizerSignals";
 import {
   cachedLyrics,
   LYRICS_CHANGED_EVENT,
@@ -786,6 +787,12 @@ export function LyricsPanel({
       // 2. Apply progressive text-shadow depth blur whenever focus changes
       if (focusIndex !== lastBlurFocus) {
         lastBlurFocus = focusIndex;
+        const focusItem = focusIndex >= 0 ? items[focusIndex] : undefined;
+        if (!focusItem || focusItem.kind === "interlude") {
+          setActiveSinger("neutral");
+        } else {
+          setActiveSinger(focusItem.oppositeAligned ? "secondary" : "primary");
+        }
         for (let i = 0; i < items.length; i += 1) {
           const el = lineElsRef.current.get(i);
           if (!el) continue;
@@ -1202,6 +1209,7 @@ export function LyricsPanel({
                   }}
                   type="button"
                   data-line-state="notsung"
+                  data-interlude="true"
                   className={`${styles.lyricLine} ${styles.musicalLine} ${styles.preHidden} ${
                     item.oppositeAligned ? styles.lyricLineOpposite : ""
                   }`}
@@ -1256,6 +1264,8 @@ export function LyricsPanel({
                 }}
                 type="button"
                 data-line-state="notsung"
+                data-singer={item.oppositeAligned ? "secondary" : "primary"}
+                data-bg={item.isBackground ? "true" : undefined}
                 className={[
                   styles.lyricLine,
                   item.oppositeAligned ? styles.lyricLineOpposite : "",
@@ -1300,12 +1310,12 @@ export function LyricsPanel({
           })}
 
           {lyrics?.songWriters?.length ? (
-            <div className={styles.lyricsCredits}>
+            <div className={styles.lyricsCredits} data-lyrics-credits="true">
               Written by {lyrics.songWriters.join(", ")}
             </div>
           ) : null}
           {effectiveLyrics?.source === "lrcred" ? (
-            <div className={styles.lyricsCredits}>
+            <div className={styles.lyricsCredits} data-lyrics-credits="true">
               Lyrics provided by{" "}
               <a
                 href={effectiveLyrics.sourceUrl ?? "https://lrc.red"}
@@ -1334,7 +1344,7 @@ export function LyricsPanel({
         <AlignStatusBanner trackId={trackId} />
         <div className={styles.lyricsPlain}>{lyrics.plain}</div>
         {effectiveLyrics?.source === "lrcred" ? (
-          <div className={styles.lyricsCredits}>
+          <div className={styles.lyricsCredits} data-lyrics-credits="true">
             Lyrics provided by{" "}
             <a
               href={effectiveLyrics.sourceUrl ?? "https://lrc.red"}
