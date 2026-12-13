@@ -560,10 +560,10 @@ impl EmbeddingEngine {
                     Ok(true) => {
                         embedded += 1;
                         dirty_since_flush += 1;
-                        if dirty_since_flush >= BATCH_PERSIST_INTERVAL {
-                            if engine.flush_embeddings().is_ok() {
-                                dirty_since_flush = 0;
-                            }
+                        if dirty_since_flush >= BATCH_PERSIST_INTERVAL
+                            && engine.flush_embeddings().is_ok()
+                        {
+                            dirty_since_flush = 0;
                         }
                     }
                     Ok(false) => skipped += 1,

@@ -434,12 +434,10 @@ pub async fn fetch_server_similar_boost(
         .map(|id| server.similar_songs(id, 30));
     let results = join_all(futures).await;
     let mut boosted = HashSet::new();
-    for res in results {
-        if let Ok(similar) = res {
-            for song in similar {
-                if !song.id.is_empty() {
-                    boosted.insert(song.id);
-                }
+    for similar in results.into_iter().flatten() {
+        for song in similar {
+            if !song.id.is_empty() {
+                boosted.insert(song.id);
             }
         }
     }
