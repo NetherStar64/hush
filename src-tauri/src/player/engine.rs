@@ -1504,11 +1504,9 @@ impl Engine {
                     } else {
                         format!("{detail} ({debug})")
                     };
-                    let is_transient = debug.contains("GstSoupHTTPSrc")
-                        || detail.contains("Internal data stream error")
-                        || debug.contains("AUDCLNT_E_DEVICE_INVALIDATED")
-                        || debug.contains("0x88890004");
-                    if is_transient && self.try_recover_stream(&text) {
+                    if is_transient_playback_error(&detail, &debug)
+                        && self.try_recover_stream(&text)
+                    {
                         break;
                     }
                     self.fail(&text);
@@ -1881,6 +1879,29 @@ impl Engine {
         self.last_levels = None;
         self.settle_until = None;
     }
+}
+
+/// Returns whether a GStreamer bus error represents a transient network or
+/// Windows WASAPI2 audio-device/ring-buffer glitch that can be recovered by
+/// rebuilding the pipeline at the current playback position.
+fn is_transient_playback_error(detail: &str, debug: &str) -> bool {
+    debug.contains("GstSoupHTTPSrc")
+        || detail.contains("Internal data stream error")
+        // Windows WASAPI2 transient device & ring-buffer I/O errors:
+        // - AUDCLNT_E_DEVICE_INVALIDATED (0x88890004): endpoint changed/reset
+        // - AUDCLNT_E_BUFFER_TOO_LARGE   (0x88890006): ring-buffer write stall
+        // - AUDCLNT_E_SERVICE_NOT_RUNNING (0x88890010): audio service restart
+        // - AUDCLNT_E_RESOURCES_INVALIDATED (0x88890026): session invalidated
+        // - gst_wasapi2_rbuf_post_io_error: transient WASAPI2 ring-buffer write failure
+        || debug.contains("AUDCLNT_E_DEVICE_INVALIDATED")
+        || debug.contains("0x88890004")
+        || debug.contains("AUDCLNT_E_BUFFER_TOO_LARGE")
+        || debug.contains("0x88890006")
+        || debug.contains("AUDCLNT_E_SERVICE_NOT_RUNNING")
+        || debug.contains("0x88890010")
+        || debug.contains("AUDCLNT_E_RESOURCES_INVALIDATED")
+        || debug.contains("0x88890026")
+        || debug.contains("gst_wasapi2_rbuf_post_io_error")
 }
 
 /// Locate the concrete audio sink (the element whose clock represents the
@@ -2702,5 +2723,37 @@ mod tests {
             effective_replaygain_mode(ReplayGainMode::Auto, false),
             ReplayGainMode::Track
         );
+    }
+
+    #[test]
+    fn transient_playback_error_detects_wasapi2_and_stream_glitches() {
+        assert!(is_transient_playback_error(
+            "Failed to write to device",
+            "../sys/wasapi2/gstwasapi2rbuf.cpp(1579): gst_wasapi2_rbuf_post_io_error (): /GstPipeline:pipeline3/GstPlayBin:playbin3/GstPlaySink:playsink/GstBin:abin/GstWasapi2Sink:wasapi2sink3:\nAUDCLNT_E_BUFFER_TOO_LARGE, hr: 0x88890006"
+        ));
+        assert!(is_transient_playback_error(
+            "Failed to write to device",
+            "AUDCLNT_E_DEVICE_INVALIDATED, hr: 0x88890004"
+        ));
+        assert!(is_transient_playback_error(
+            "Failed to write to device",
+            "AUDCLNT_E_SERVICE_NOT_RUNNING, hr: 0x88890010"
+        ));
+        assert!(is_transient_playback_error(
+            "Failed to write to device",
+            "AUDCLNT_E_RESOURCES_INVALIDATED, hr: 0x88890026"
+        ));
+        assert!(is_transient_playback_error(
+            "Internal data stream error.",
+            ""
+        ));
+        assert!(is_transient_playback_error(
+            "Could not open resource",
+            "GstSoupHTTPSrc: connection reset"
+        ));
+        assert!(!is_transient_playback_error(
+            "Your GStreamer installation is missing a plug-in.",
+            "gstdecodebin2.c: missing decoder"
+        ));
     }
 }
