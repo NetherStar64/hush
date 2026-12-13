@@ -28,7 +28,6 @@ import type {
   SessionMember,
   SessionSnapshot,
   SyncStatus,
-  TrackInfo,
 } from "../lib/types";
 import { usePlayer } from "../store/player";
 import { useSession } from "../store/session";
@@ -334,19 +333,55 @@ function SetupPanel({
   );
 }
 
+function SessionProgress({
+  nowId,
+  nowDuration,
+  playing,
+  localPaused,
+}: {
+  nowId: string;
+  nowDuration?: number;
+  playing: boolean;
+  localPaused: boolean;
+}) {
+  const playerTrackId = usePlayer((state) => state.track?.id ?? null);
+  const position = usePlayer((state) => state.position);
+  const duration = usePlayer((state) => state.duration);
+  const matches = playerTrackId === nowId;
+  const progress =
+    matches && duration > 0
+      ? Math.min(1, Math.max(0, position / duration))
+      : 0;
+
+  return (
+    <>
+      <div className={styles.progress}>
+        <div
+          className={styles.progressFill}
+          style={{ width: `${progress * 100}%` }}
+        />
+      </div>
+      <div className={styles.nowFooter}>
+        <span
+          className={`${styles.stateBadge} ${playing && !localPaused ? styles.statePlaying : ""}`}
+        >
+          {localPaused ? "Paused locally" : playing ? "Playing" : "Paused"}
+        </span>
+        <span>
+          {formatTime(matches ? position : 0)} / {formatTime(nowDuration)}
+        </span>
+      </div>
+    </>
+  );
+}
+
 function ActiveSession({
   session,
-  playerTrack,
-  position,
-  duration,
   copied,
   onCopy,
   onLeave,
 }: {
   session: SessionSnapshot;
-  playerTrack: TrackInfo | null;
-  position: number;
-  duration: number;
   copied: boolean;
   onCopy: () => void;
   onLeave: () => void;
@@ -364,11 +399,6 @@ function ActiveSession({
   const host = session.members.find((member) => member.id === session.hostId);
   const hostName = host?.name ?? (isHost ? session.name : "the host");
   const now = session.nowPlaying ?? null;
-  const matches = Boolean(now && playerTrack?.id === now.id);
-  const progress =
-    matches && duration > 0
-      ? Math.min(1, Math.max(0, position / duration))
-      : 0;
 
   return (
     <>
@@ -520,27 +550,12 @@ function ActiveSession({
                   {now.artist || "Unknown artist"}
                 </div>
                 <div className={styles.nowAlbum}>{now.album}</div>
-                <div className={styles.progress}>
-                  <div
-                    className={styles.progressFill}
-                    style={{ width: `${progress * 100}%` }}
-                  />
-                </div>
-                <div className={styles.nowFooter}>
-                  <span
-                    className={`${styles.stateBadge} ${session.playing && !localPaused ? styles.statePlaying : ""}`}
-                  >
-                    {localPaused
-                      ? "Paused locally"
-                      : session.playing
-                        ? "Playing"
-                        : "Paused"}
-                  </span>
-                  <span>
-                    {formatTime(matches ? position : 0)} /{" "}
-                    {formatTime(now.duration)}
-                  </span>
-                </div>
+                <SessionProgress
+                  nowId={now.id}
+                  nowDuration={now.duration}
+                  playing={session.playing}
+                  localPaused={localPaused}
+                />
               </div>
             </div>
           ) : (
@@ -585,9 +600,6 @@ export function TogetherView() {
 
   const windowVisible = useWindowVisible();
   const nowPlayingOpen = usePlayer((state) => state.nowPlayingOpen);
-  const playerTrack = usePlayer((state) => state.track);
-  const position = usePlayer((state) => state.position);
-  const duration = usePlayer((state) => state.duration);
 
   const [searchParams] = useSearchParams();
   const invite = (searchParams.get("code") ?? "").trim().toUpperCase();
@@ -731,9 +743,6 @@ export function TogetherView() {
       ) : (
         <ActiveSession
           session={session}
-          playerTrack={playerTrack}
-          position={position}
-          duration={duration}
           copied={copied}
           onCopy={() => void copyCode()}
           onLeave={() => void leave()}

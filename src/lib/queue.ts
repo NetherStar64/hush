@@ -36,24 +36,38 @@ export function hydrateQueue(
   const source = baseQueue?.length ? baseQueue : restoredQueue;
   const used = new Set<string>();
 
+  const queueIds = new Set<string>();
+  const queueIdsBySongId = new Map<string, string[]>();
+  const songIdCursor = new Map<string, number>();
+
+  for (const entry of restoredQueue) {
+    if (!entry.queueId) continue;
+    queueIds.add(entry.queueId);
+    let list = queueIdsBySongId.get(entry.id);
+    if (!list) {
+      list = [];
+      queueIdsBySongId.set(entry.id, list);
+    }
+    list.push(entry.queueId);
+  }
+
   const restoredBase = source.map((song) => {
-    if (
-      song.queueId &&
-      !used.has(song.queueId) &&
-      restoredQueue.some((entry) => entry.queueId === song.queueId)
-    ) {
+    if (song.queueId && !used.has(song.queueId) && queueIds.has(song.queueId)) {
       used.add(song.queueId);
       return song;
     }
-    const match = restoredQueue.find(
-      (entry) =>
-        entry.queueId &&
-        !used.has(entry.queueId) &&
-        entry.id === song.id,
-    );
-    if (match?.queueId) {
-      used.add(match.queueId);
-      return { ...song, queueId: match.queueId };
+    const candidates = queueIdsBySongId.get(song.id);
+    if (candidates) {
+      let cursor = songIdCursor.get(song.id) ?? 0;
+      while (cursor < candidates.length && used.has(candidates[cursor])) {
+        cursor += 1;
+      }
+      if (cursor < candidates.length) {
+        const matchedId = candidates[cursor];
+        songIdCursor.set(song.id, cursor + 1);
+        used.add(matchedId);
+        return { ...song, queueId: matchedId };
+      }
     }
     return withQueueId(song);
   });

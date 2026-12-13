@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -73,6 +74,7 @@ struct Controller {
     snapshot: Arc<Mutex<SessionSnapshot>>,
     local: Arc<Mutex<LocalPlayback>>,
     local_notify: Arc<Notify>,
+    in_session: Arc<AtomicBool>,
     events_tx: UnboundedSender<ConnectionEvent>,
 
     connection: Option<UnboundedSender<ClientMessage>>,
@@ -124,8 +126,14 @@ pub async fn run(
     let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
     let local = Arc::new(Mutex::new(LocalPlayback::default()));
     let local_notify = Arc::new(Notify::new());
+    let in_session = Arc::new(AtomicBool::new(false));
 
-    install_listeners(&app, local.clone(), local_notify.clone());
+    install_listeners(
+        &app,
+        local.clone(),
+        local_notify.clone(),
+        in_session.clone(),
+    );
 
     let settings = config.get();
     let mut controller = Controller {
@@ -136,6 +144,7 @@ pub async fn run(
         snapshot,
         local,
         local_notify: local_notify.clone(),
+        in_session,
         events_tx,
         connection: None,
         generation: 0,
@@ -454,6 +463,7 @@ impl Controller {
         let settings = self.config.get();
         self.pending_role = None;
         self.role = SessionRole::None;
+        self.in_session.store(false, Ordering::Relaxed);
         self.code = None;
         self.host_id = None;
         self.members.clear();
@@ -621,6 +631,7 @@ impl Controller {
                     return;
                 }
                 self.role = SessionRole::Host;
+                self.enter_session_position_tracking();
                 self.code = Some(code);
                 self.host_id = self.my_id.clone();
                 self.connected = true;
@@ -654,6 +665,7 @@ impl Controller {
                     self.role = SessionRole::Guest;
                     self.sync = SyncStatus::Idle;
                 }
+                self.enter_session_position_tracking();
                 self.pending_role = None;
                 self.error = None;
                 self.publish();
@@ -1155,7 +1167,20 @@ impl Controller {
         }
     }
 
+    fn enter_session_position_tracking(&self) {
+        let was_active = self.in_session.swap(true, Ordering::Relaxed);
+        if !was_active {
+            let snap = self.player.snapshot();
+            if let Ok(mut guard) = self.local.lock() {
+                guard.position = snap.position;
+                guard.updated_at = now_secs();
+            }
+        }
+    }
+
     fn publish(&self) {
+        self.in_session
+            .store(self.role != SessionRole::None, Ordering::Relaxed);
         let snapshot = self.snapshot_value();
         if let Ok(mut guard) = self.snapshot.lock() {
             *guard = snapshot.clone();
@@ -1198,7 +1223,12 @@ struct PositionPayload {
     duration: f64,
 }
 
-fn install_listeners(app: &AppHandle, local: Arc<Mutex<LocalPlayback>>, notify: Arc<Notify>) {
+fn install_listeners(
+    app: &AppHandle,
+    local: Arc<Mutex<LocalPlayback>>,
+    notify: Arc<Notify>,
+    in_session: Arc<AtomicBool>,
+) {
     let state_local = local.clone();
     let state_notify = notify;
     app.listen("player://state", move |event| {
@@ -1225,6 +1255,9 @@ fn install_listeners(app: &AppHandle, local: Arc<Mutex<LocalPlayback>>, notify: 
 
     let position_local = local;
     app.listen("player://position", move |event| {
+        if !in_session.load(Ordering::Relaxed) {
+            return;
+        }
         if let Ok(payload) = serde_json::from_str::<PositionPayload>(event.payload()) {
             if let Ok(mut guard) = position_local.lock() {
                 guard.position = payload.position;

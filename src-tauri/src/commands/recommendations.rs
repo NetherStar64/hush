@@ -18,16 +18,34 @@ pub async fn get_for_you_radio(
         .ensure_synced(server.clone(), &server_key, force_sync.unwrap_or(false))
         .await?;
 
-    let events = state.rewind.snapshot()?;
-    let seeds = crate::recommend::pick_server_similar_seeds(&cache, &events, &context);
+    let catalog = state.catalog.clone();
+    let rewind = state.rewind.clone();
+    let embeddings = state.embeddings.clone();
+    let use_emb = use_embeddings.unwrap_or(false);
+    let cache_for_prep = cache.clone();
+    let ctx_for_seeds = context.clone();
+
+    let (events, features, embeddings_map, seeds) =
+        tauri::async_runtime::spawn_blocking(move || -> Result<_> {
+            let events = rewind.snapshot()?;
+            let features = catalog.features_for(&cache_for_prep);
+            let embeddings_map = if use_emb {
+                embeddings.snapshot()
+            } else {
+                std::sync::Arc::new(std::collections::HashMap::new())
+            };
+            let seeds = crate::recommend::pick_server_similar_seeds(
+                &cache_for_prep,
+                &events,
+                &ctx_for_seeds,
+            );
+            Ok((events, features, embeddings_map, seeds))
+        })
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))??;
+
     let server_similar =
         crate::recommend::fetch_server_similar_boost(server.as_ref(), &seeds).await;
-
-    let embeddings_map = if use_embeddings.unwrap_or(false) {
-        state.embeddings.snapshot()
-    } else {
-        std::collections::HashMap::new()
-    };
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -35,8 +53,9 @@ pub async fn get_for_you_radio(
         .unwrap_or(0);
 
     tauri::async_runtime::spawn_blocking(move || {
-        crate::recommend::generate_recommendations(
+        crate::recommend::generate_recommendations_with_features(
             &cache,
+            &features,
             &events,
             &context,
             &server_similar,

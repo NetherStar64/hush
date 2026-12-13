@@ -15,13 +15,23 @@ pub async fn artist_image(
 }
 
 #[tauri::command]
-pub fn artist_image_cache_info(state: State<'_, AppState>) -> crate::artist_images::CacheInfo {
-    state.artist_images.info()
+pub async fn artist_image_cache_info(
+    state: State<'_, AppState>,
+) -> Result<crate::artist_images::CacheInfo> {
+    let store = state.artist_images.clone();
+    tauri::async_runtime::spawn_blocking(move || store.info())
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))
 }
 
 #[tauri::command]
-pub fn clear_artist_image_cache(state: State<'_, AppState>) -> crate::artist_images::CacheInfo {
-    state.artist_images.clear()
+pub async fn clear_artist_image_cache(
+    state: State<'_, AppState>,
+) -> Result<crate::artist_images::CacheInfo> {
+    let store = state.artist_images.clone();
+    tauri::async_runtime::spawn_blocking(move || store.clear())
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))
 }
 
 #[tauri::command]
@@ -320,14 +330,18 @@ pub async fn auto_align_lyrics_lines(
     let model = model_id.unwrap_or_default();
     let use_nw_refine = nw_refine.unwrap_or(true);
     let separate_vocals = vocal_separation.unwrap_or(false);
-    if let Some(hit) = state.align.get_cached_lines(
-        &track_id,
-        model,
-        use_nw_refine,
-        separate_vocals,
-        &plain_lines,
-    ) {
-        return Ok(hit);
+    {
+        let align = state.align.clone();
+        let tid = track_id.clone();
+        let lines = plain_lines.clone();
+        if let Some(hit) = tauri::async_runtime::spawn_blocking(move || {
+            align.get_cached_lines(&tid, model, use_nw_refine, separate_vocals, &lines)
+        })
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))?
+        {
+            return Ok(hit);
+        }
     }
 
     let cancel = state.align.begin_run();
@@ -391,15 +405,27 @@ pub async fn auto_align_lyrics_syllables_debug(
     let separate_vocals = vocal_separation.unwrap_or(false);
 
     let plain_lines: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
-    if let Some(hit) = state.align.get_cached_result(
-        &track_id,
-        model,
-        use_nw_refine,
-        filter,
-        separate_vocals,
-        &plain_lines,
-    ) {
-        return Ok(crate::align::project_debug_result(&hit, gran));
+    {
+        let align = state.align.clone();
+        let tid = track_id.clone();
+        let lines_for_cache = plain_lines;
+        if let Some(hit) = tauri::async_runtime::spawn_blocking(move || {
+            align
+                .get_cached_result(
+                    &tid,
+                    model,
+                    use_nw_refine,
+                    filter,
+                    separate_vocals,
+                    &lines_for_cache,
+                )
+                .map(|res| crate::align::project_debug_result(&res, gran))
+        })
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))?
+        {
+            return Ok(hit);
+        }
     }
 
     let cancel = state.align.begin_run();

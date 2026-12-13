@@ -118,11 +118,19 @@ pub fn player_fade_out(state: State<'_, AppState>, seconds: f64, pause_after: bo
 }
 
 #[tauri::command]
-pub fn player_set_replaygain(state: State<'_, AppState>, mode: crate::config::ReplayGainMode) {
-    let mut settings = state.config.get();
-    settings.replaygain = mode;
-    let _ = state.config.set(settings);
+pub async fn player_set_replaygain(
+    state: State<'_, AppState>,
+    mode: crate::config::ReplayGainMode,
+) -> Result<()> {
     state.player.send(Command::SetReplayGain(mode));
+    let config = state.config.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let mut settings = config.get();
+        settings.replaygain = mode;
+        let _ = config.set(settings);
+    })
+    .await;
+    Ok(())
 }
 
 #[tauri::command]

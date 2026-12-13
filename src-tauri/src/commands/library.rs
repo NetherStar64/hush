@@ -140,26 +140,16 @@ pub async fn get_lyrics(
     // hush's editable local layer wins in automatic mode. Explicitly choosing
     // a provider lets the fullscreen switcher compare providers instead.
     if provider == LyricsProvider::Auto || provider == LyricsProvider::Local {
-        if let Some(ttml) = state.lyrics.get_ttml(&id) {
-            return Ok(ttml);
-        }
-        if let Some(local) = state.lyrics.get(&id) {
-            let has_synced = local
-                .synced
-                .as_ref()
-                .map(|lines| !lines.is_empty())
-                .unwrap_or(false);
-            let parsed = crate::lyrics::ParsedLrc {
-                lines: local.lines,
-                meta: local.meta,
-                plain: local.plain,
-                synced: local.synced,
-                has_synced,
-            };
-            return Ok(crate::lyrics::to_lyrics(
-                &parsed,
-                crate::server::types::LyricsSource::Local,
-            ));
+        if state.lyrics.has_local(&id) {
+            let lyrics_store = state.lyrics.clone();
+            let id_for_local = id.clone();
+            if let Some(local) =
+                tauri::async_runtime::spawn_blocking(move || lyrics_store.get_lyrics(&id_for_local))
+                    .await
+                    .map_err(|err| HushError::Other(err.to_string()))?
+            {
+                return Ok(local);
+            }
         }
         if provider == LyricsProvider::Local {
             return Ok(Lyrics::default());
@@ -223,20 +213,27 @@ pub async fn get_lyrics(
                 }
             }
 
-            let server = if state.lyrics.is_rejected(&id, LyricsSource::Server) {
-                None
-            } else {
-                server_lyrics(&state, &id).await.ok()
-            };
+            let server_rejected = state.lyrics.is_rejected(&id, LyricsSource::Server);
+            let lrclib_rejected = state.lyrics.is_rejected(&id, LyricsSource::Lrclib);
+            let (server, lrclib) = tokio::join!(
+                async {
+                    if server_rejected {
+                        None
+                    } else {
+                        server_lyrics(&state, &id).await.ok()
+                    }
+                },
+                async {
+                    if lrclib_rejected {
+                        None
+                    } else {
+                        lrclib_lyrics(&state, &id, meta.as_ref()).await
+                    }
+                }
+            );
             if let Some(lyrics) = server.as_ref().filter(|lyrics| has_synced(lyrics)) {
                 return Ok(lyrics.clone());
             }
-
-            let lrclib = if state.lyrics.is_rejected(&id, LyricsSource::Lrclib) {
-                None
-            } else {
-                lrclib_lyrics(&state, &id, meta.as_ref()).await
-            };
             if let Some(lyrics) = lrclib.as_ref().filter(|lyrics| has_synced(lyrics)) {
                 return Ok(lyrics.clone());
             }

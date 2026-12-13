@@ -5,7 +5,7 @@
 //! `.lrc` files for placement next to the audio file (Navidrome picks those up
 //! on its next scan).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -96,6 +96,7 @@ pub struct LyricsStore {
     dir: PathBuf,
     io_lock: std::sync::Mutex<()>,
     rejected: std::sync::Mutex<HashMap<String, Vec<LyricsSource>>>,
+    known_ids: std::sync::Mutex<HashSet<String>>,
 }
 
 impl LyricsStore {
@@ -107,11 +108,38 @@ impl LyricsStore {
             .ok()
             .and_then(|raw| serde_json::from_str::<HashMap<String, Vec<LyricsSource>>>(&raw).ok())
             .unwrap_or_default();
+        let mut known_ids = HashSet::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+                    continue;
+                };
+                if !ext.eq_ignore_ascii_case("lrc") && !ext.eq_ignore_ascii_case("ttml") {
+                    continue;
+                }
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if let Some(bytes) = hex_decode(stem) {
+                        if let Ok(track_id) = String::from_utf8(bytes) {
+                            known_ids.insert(track_id);
+                        }
+                    }
+                }
+            }
+        }
         Self {
             dir,
             io_lock: std::sync::Mutex::new(()),
             rejected: std::sync::Mutex::new(rejected),
+            known_ids: std::sync::Mutex::new(known_ids),
         }
+    }
+
+    pub fn has_local(&self, track_id: &str) -> bool {
+        self.known_ids
+            .lock()
+            .map(|guard| guard.contains(track_id))
+            .unwrap_or(true)
     }
 
     fn rejected_path(&self) -> PathBuf {
@@ -209,14 +237,37 @@ impl LyricsStore {
     }
 
     pub fn get_ttml(&self, track_id: &str) -> Option<Lyrics> {
+        if !self.has_local(track_id) {
+            return None;
+        }
         let path = self.ttml_path_for(track_id);
         let xml = std::fs::read_to_string(&path).ok()?;
         crate::ttml::parse(&xml)
     }
 
     pub fn get_ttml_raw(&self, track_id: &str) -> Option<String> {
+        if !self.has_local(track_id) {
+            return None;
+        }
         let path = self.ttml_path_for(track_id);
         std::fs::read_to_string(&path).ok()
+    }
+
+    /// Combined local lyrics lookup (TTML first, then LRC) without probing `.ttml` twice.
+    pub fn get_lyrics(&self, track_id: &str) -> Option<Lyrics> {
+        if !self.has_local(track_id) {
+            return None;
+        }
+        let ttml_path = self.ttml_path_for(track_id);
+        if let Ok(xml) = std::fs::read_to_string(&ttml_path) {
+            if let Some(parsed) = crate::ttml::parse(&xml) {
+                return Some(parsed);
+            }
+        }
+        let path = self.path_for(track_id);
+        let text = std::fs::read_to_string(&path).ok()?;
+        let parsed = parse(&text);
+        Some(to_lyrics(&parsed, LyricsSource::Local))
     }
 
     pub fn save_ttml(&self, track_id: &str, xml: &str) -> Result<Lyrics> {
@@ -233,6 +284,9 @@ impl LyricsStore {
         std::fs::rename(&tmp, &path)?;
         // Remove any older LRC override so the imported TTML stays authoritative.
         let _ = std::fs::remove_file(self.path_for(track_id));
+        if let Ok(mut known) = self.known_ids.lock() {
+            known.insert(track_id.to_string());
+        }
         Ok(parsed)
     }
 
@@ -243,6 +297,9 @@ impl LyricsStore {
     }
 
     pub fn get(&self, track_id: &str) -> Option<LocalLyrics> {
+        if !self.has_local(track_id) {
+            return None;
+        }
         let ttml_path = self.ttml_path_for(track_id);
         if let Ok(xml) = std::fs::read_to_string(&ttml_path) {
             if let Some(parsed) = crate::ttml::parse(&xml) {
@@ -313,6 +370,9 @@ impl LyricsStore {
         std::fs::write(&tmp, &text)?;
         std::fs::rename(&tmp, &path)?;
         let _ = std::fs::remove_file(self.ttml_path_for(track_id));
+        if let Ok(mut known) = self.known_ids.lock() {
+            known.insert(track_id.to_string());
+        }
         self.get(track_id)
             .ok_or_else(|| HushError::Other("Could not read the saved lyrics.".into()))
     }
@@ -323,11 +383,17 @@ impl LyricsStore {
             .lock()
             .map_err(|_| HushError::Other("Lyrics store lock poisoned.".into()))?;
         let _ = std::fs::remove_file(self.ttml_path_for(track_id));
-        match std::fs::remove_file(self.path_for(track_id)) {
+        let res = match std::fs::remove_file(self.path_for(track_id)) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(err.into()),
+        };
+        if res.is_ok() {
+            if let Ok(mut known) = self.known_ids.lock() {
+                known.remove(track_id);
+            }
         }
+        res
     }
 
     pub fn list(&self) -> Vec<LocalLyricsSummary> {

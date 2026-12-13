@@ -119,10 +119,7 @@ function EntityMenu({
         withSongs(load, (songs) => usePlayer.getState().playShuffled(songs)),
       ),
       item("queue", <Plus size={15} />, "Add to queue", () =>
-        withSongs(load, (songs) => {
-          const player = usePlayer.getState();
-          for (const song of songs) player.addToQueue(song);
-        }),
+        withSongs(load, (songs) => usePlayer.getState().addManyToQueue(songs)),
       ),
       item(
         "star",
@@ -174,10 +171,7 @@ function EntityMenu({
         withSongs(load, (songs) => usePlayer.getState().playShuffled(songs)),
       ),
       item("queue", <Plus size={15} />, "Add to queue", () =>
-        withSongs(load, (songs) => {
-          const player = usePlayer.getState();
-          for (const song of songs) player.addToQueue(song);
-        }),
+        withSongs(load, (songs) => usePlayer.getState().addManyToQueue(songs)),
       ),
       <div key="divider" className={ui.menuDivider} />,
       item("open", <ListMusic size={15} />, "Go to playlist", () =>

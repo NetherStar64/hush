@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,6 +22,7 @@ const NEGATIVE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(8);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15);
+const INDEX_FLUSH_DEBOUNCE: Duration = Duration::from_millis(500);
 const MAX_CONCURRENT_FETCHES: usize = 4;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,6 +65,7 @@ pub struct ArtistImageStore {
     index: Arc<StdMutex<HashMap<String, CacheEntry>>>,
     inflight: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     slots: Arc<Semaphore>,
+    flush_scheduled: Arc<AtomicBool>,
 }
 
 impl ArtistImageStore {
@@ -78,6 +81,7 @@ impl ArtistImageStore {
             index: Arc::new(StdMutex::new(index)),
             inflight: Arc::new(Mutex::new(HashMap::new())),
             slots: Arc::new(Semaphore::new(MAX_CONCURRENT_FETCHES)),
+            flush_scheduled: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -185,13 +189,34 @@ impl ArtistImageStore {
         if !valid_filename(file) {
             return None;
         }
-        let data = std::fs::read(self.dir.join(file)).ok()?;
+        let data = match std::fs::read(self.dir.join(file)) {
+            Ok(data) => data,
+            Err(err) => {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    self.evict_missing_file(file);
+                }
+                return None;
+            }
+        };
         let content_type = match Path::new(file).extension().and_then(|ext| ext.to_str()) {
             Some("png") => "image/png",
             Some("webp") => "image/webp",
             _ => "image/jpeg",
         };
         Some((data, content_type))
+    }
+
+    fn evict_missing_file(&self, file: &str) {
+        let removed = if let Ok(mut index) = self.index.lock() {
+            let before = index.len();
+            index.retain(|_, entry| entry.file.as_deref() != Some(file));
+            index.len() != before
+        } else {
+            false
+        };
+        if removed {
+            self.schedule_index_flush();
+        }
     }
 
     fn lookup(&self, key: &str) -> Lookup {
@@ -202,11 +227,10 @@ impl ArtistImageStore {
             return Lookup::Miss;
         };
         match &entry.file {
-            Some(file) if self.dir.join(file).is_file() => Lookup::Hit(ArtistImageInfo {
+            Some(file) => Lookup::Hit(ArtistImageInfo {
                 source: entry.source.clone().unwrap_or_else(|| "cache".to_string()),
                 url: Self::url_for(file),
             }),
-            Some(_) => Lookup::Miss,
             None => {
                 if now_secs().saturating_sub(entry.fetched_at) < NEGATIVE_TTL_SECS {
                     Lookup::Negative
@@ -251,8 +275,8 @@ impl ArtistImageStore {
         let file = format!("{}.{}", fnv_hex(key), ext);
         let target = self.dir.join(&file);
         let tmp = self.dir.join(format!("{file}.tmp"));
-        std::fs::write(&tmp, bytes).ok()?;
-        std::fs::rename(&tmp, &target).ok()?;
+        tokio::fs::write(&tmp, bytes).await.ok()?;
+        tokio::fs::rename(&tmp, &target).await.ok()?;
         self.record(key, Some(file.clone()), Some(source));
         Some(ArtistImageInfo {
             source: source.to_string(),
@@ -261,18 +285,44 @@ impl ArtistImageStore {
     }
 
     fn record(&self, key: &str, file: Option<String>, source: Option<&str>) {
-        let Ok(mut index) = self.index.lock() else {
+        if let Ok(mut index) = self.index.lock() {
+            index.insert(
+                key.to_string(),
+                CacheEntry {
+                    file,
+                    source: source.map(str::to_string),
+                    fetched_at: now_secs(),
+                },
+            );
+        }
+        self.schedule_index_flush();
+    }
+
+    fn schedule_index_flush(&self) {
+        if self
+            .flush_scheduled
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
             return;
-        };
-        index.insert(
-            key.to_string(),
-            CacheEntry {
-                file,
-                source: source.map(str::to_string),
-                fetched_at: now_secs(),
-            },
-        );
-        self.write_index(&index);
+        }
+        let dir = self.dir.clone();
+        let index = Arc::clone(&self.index);
+        let flush_scheduled = Arc::clone(&self.flush_scheduled);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(INDEX_FLUSH_DEBOUNCE).await;
+            flush_scheduled.store(false, Ordering::Release);
+            let json = match index.lock() {
+                Ok(guard) => serde_json::to_string(&*guard).ok(),
+                Err(_) => None,
+            };
+            if let Some(json) = json {
+                let tmp = dir.join("index.json.tmp");
+                if tokio::fs::write(&tmp, json).await.is_ok() {
+                    let _ = tokio::fs::rename(&tmp, dir.join("index.json")).await;
+                }
+            }
+        });
     }
 
     fn write_index(&self, index: &HashMap<String, CacheEntry>) {

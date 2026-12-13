@@ -128,30 +128,16 @@ impl SessionHandle {
     ) -> Self {
         let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
         let snapshot = Arc::new(Mutex::new(SessionSnapshot::default()));
-        let snapshot_for_thread = snapshot.clone();
+        let snapshot_for_task = snapshot.clone();
 
-        let _ = std::thread::Builder::new()
-            .name("hush-session".to_string())
-            .spawn(move || {
-                let runtime = match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(runtime) => runtime,
-                    Err(err) => {
-                        eprintln!("[hush] could not start session runtime: {err}");
-                        return;
-                    }
-                };
-                runtime.block_on(service::run(
-                    app,
-                    player,
-                    config,
-                    http,
-                    command_rx,
-                    snapshot_for_thread,
-                ));
-            });
+        tauri::async_runtime::spawn(service::run(
+            app,
+            player,
+            config,
+            http,
+            command_rx,
+            snapshot_for_task,
+        ));
 
         Self { commands, snapshot }
     }

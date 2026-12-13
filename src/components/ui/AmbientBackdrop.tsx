@@ -12,7 +12,7 @@ import {
   type RGB,
 } from "../../lib/ambientPalette";
 import { getSpectrumBands } from "../../lib/spectrum";
-import { useSpectrumDemand, useWindowVisible } from "../../lib/power";
+import { isEcoMode, useSpectrumDemand, useWindowVisible } from "../../lib/power";
 import { useSettings } from "../../store/settings";
 import styles from "../../styles/fullscreen.module.css";
 
@@ -198,7 +198,14 @@ export function AmbientBackdrop({
     let pulse = 0;
     let avg = 0;
     let previousTime = 0;
+    let lastPaintAt = 0;
+    let lastPulseCss = "";
     const tick = (time: number) => {
+      if (isEcoMode() && lastPaintAt > 0 && time - lastPaintAt < 30) {
+        raf = window.requestAnimationFrame(tick);
+        return;
+      }
+      lastPaintAt = time;
       const frame = getSpectrumBands();
       const fresh = time - frame.receivedAt < 500;
       const bass = fresh ? (frame.bands[0] ?? 0) : 0;
@@ -212,7 +219,11 @@ export function AmbientBackdrop({
       const target = Math.min(1, level * 0.45 + hit);
       const rate = target > pulse ? 40 : 5.5;
       pulse += (target - pulse) * (1 - Math.exp(-dt * rate));
-      root.style.setProperty("--bass-pulse", pulse.toFixed(3));
+      const pulseCss = pulse.toFixed(3);
+      if (pulseCss !== lastPulseCss) {
+        lastPulseCss = pulseCss;
+        root.style.setProperty("--bass-pulse", pulseCss);
+      }
       raf = window.requestAnimationFrame(tick);
     };
 

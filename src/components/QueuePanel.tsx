@@ -1,9 +1,10 @@
 import { ListPlus, Pause, Play, Radio, Trash2, X } from "lucide-react";
-import { useEffect, useState } from "react";
-import type { DragEvent } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { DragEvent, RefObject } from "react";
 
 import { isExplicit } from "../lib/format";
 import { api } from "../lib/ipc";
+import type { Song } from "../lib/types";
 import { usePresence } from "../lib/usePresence";
 import { usePlayer } from "../store/player";
 import { useToast } from "../store/toast";
@@ -13,8 +14,68 @@ import { Artwork } from "./ui/Artwork";
 import { PromptDialog } from "./ui/Dialog";
 import { ExplicitBadge } from "./ui/ExplicitBadge";
 
+const QUEUE_ROW_HEIGHT = 52;
+const QUEUE_OVERSCAN = 8;
+const QUEUE_VIRTUAL_THRESHOLD = 40;
+
+function useQueueVirtualRange(
+  listRef: RefObject<HTMLDivElement | null>,
+  itemCount: number,
+) {
+  const [range, setRange] = useState({ start: 0, end: Math.max(0, itemCount - 1) });
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el || itemCount === 0) {
+      setRange({ start: 0, end: 0 });
+      return;
+    }
+
+    const compute = () => {
+      const scrollTop = el.scrollTop;
+      const clientHeight = el.clientHeight || 600;
+      const maxIndex = itemCount - 1;
+      const start = Math.max(
+        0,
+        Math.min(maxIndex, Math.floor(scrollTop / QUEUE_ROW_HEIGHT) - QUEUE_OVERSCAN),
+      );
+      const end = Math.min(
+        maxIndex,
+        Math.ceil((scrollTop + clientHeight) / QUEUE_ROW_HEIGHT) + QUEUE_OVERSCAN,
+      );
+      setRange((current) =>
+        current.start === start && current.end === end ? current : { start, end },
+      );
+    };
+
+    compute();
+    el.addEventListener("scroll", compute, { passive: true });
+    window.addEventListener("resize", compute);
+    return () => {
+      el.removeEventListener("scroll", compute);
+      window.removeEventListener("resize", compute);
+    };
+  }, [listRef, itemCount]);
+
+  return range;
+}
+
 export function QueuePanel() {
   const open = usePlayer((state) => state.queueOpen);
+  const { mounted, closing } = usePresence(open, 180);
+
+  if (!mounted) return null;
+
+  return <QueuePanelContent open={open} closing={closing} />;
+}
+
+function QueuePanelContent({
+  open,
+  closing,
+}: {
+  open: boolean;
+  closing: boolean;
+}) {
   const fullscreen = usePlayer((state) => state.nowPlayingOpen);
   const setOpen = usePlayer((state) => state.setQueueOpen);
   const queue = usePlayer((state) => state.queue);
@@ -32,12 +93,14 @@ export function QueuePanel() {
   const toggle = usePlayer((state) => state.toggle);
 
   const toast = useToast((state) => state.show);
+  const listRef = useRef<HTMLDivElement>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [overIndex, setOverIndex] = useState<number | null>(null);
   const [saveOpen, setSaveOpen] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const { mounted, closing } = usePresence(open, 180);
+  const enableVirtual = queue.length > QUEUE_VIRTUAL_THRESHOLD;
+  const range = useQueueVirtualRange(listRef, enableVirtual ? queue.length : 0);
 
   useEffect(() => {
     if (!open) return;
@@ -47,8 +110,6 @@ export function QueuePanel() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, saveOpen, setOpen]);
-
-  if (!mounted) return null;
 
   const playing = status === "playing";
 
@@ -74,6 +135,81 @@ export function QueuePanel() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const renderItem = (song: Song, index: number) => {
+    const active = index === currentIndex;
+    return (
+      <div
+        key={`${song.id}-${index}`}
+        className={[
+          styles.queueItem,
+          active ? styles.queueItemActive : "",
+          overIndex === index ? styles.queueItemDragOver : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+        style={enableVirtual ? { height: QUEUE_ROW_HEIGHT } : undefined}
+        draggable
+        onDragStart={(event: DragEvent<HTMLDivElement>) => {
+          event.dataTransfer.effectAllowed = "move";
+          setDragIndex(index);
+        }}
+        onDragOver={(event: DragEvent<HTMLDivElement>) => {
+          event.preventDefault();
+          setOverIndex((prev) => (prev === index ? prev : index));
+        }}
+        onDragLeave={() => setOverIndex(null)}
+        onDrop={(event: DragEvent<HTMLDivElement>) => {
+          event.preventDefault();
+          handleDrop(index);
+        }}
+        onDragEnd={() => {
+          setDragIndex(null);
+          setOverIndex(null);
+        }}
+        onClick={() => playIndex(index)}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            event.stopPropagation();
+            playIndex(index);
+          }
+        }}
+      >
+        <span className={styles.queueIndex}>
+          {active && playing ? "▶" : index + 1}
+        </span>
+        <Artwork
+          coverId={song.coverArt}
+          size={80}
+          rounded="sm"
+          className={styles.queueArt}
+          style={{ width: 38, height: 38, flexShrink: 0 }}
+        />
+        <span className={styles.queueMain}>
+          <span className={styles.queueTitleRow}>
+            <span className={styles.queueItemTitle}>{song.title}</span>
+            {isExplicit(song) ? <ExplicitBadge /> : null}
+          </span>
+          <span className={styles.queueItemArtist}>{song.artist ?? ""}</span>
+        </span>
+        <button
+          type="button"
+          className={styles.queueRemove}
+          onClick={(event) => {
+            event.stopPropagation();
+            removeFromQueue(index);
+          }}
+          aria-label={`Remove ${song.title} from queue`}
+        >
+          <X size={15} />
+        </button>
+      </div>
+    );
   };
 
   return (
@@ -178,89 +314,35 @@ export function QueuePanel() {
         </div>
       ) : null}
 
-      <div className={styles.queueList}>
+      <div ref={listRef} className={styles.queueList}>
         {queue.length === 0 ? (
           <div className={styles.queueEmpty}>
             Your queue is empty.
             <br />
             Use “Play next” or “Add to queue” from any track.
           </div>
+        ) : enableVirtual ? (
+          <div
+            style={{
+              position: "relative",
+              height: queue.length * QUEUE_ROW_HEIGHT,
+            }}
+          >
+            <div
+              style={{
+                position: "absolute",
+                top: range.start * QUEUE_ROW_HEIGHT,
+                left: 0,
+                right: 0,
+              }}
+            >
+              {queue
+                .slice(range.start, range.end + 1)
+                .map((song, offset) => renderItem(song, range.start + offset))}
+            </div>
+          </div>
         ) : (
-          queue.map((song, index) => {
-            const active = index === currentIndex;
-            return (
-              <div
-                key={`${song.id}-${index}`}
-                className={[
-                  styles.queueItem,
-                  active ? styles.queueItemActive : "",
-                  overIndex === index ? styles.queueItemDragOver : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-                draggable
-                onDragStart={(event: DragEvent<HTMLDivElement>) => {
-                  event.dataTransfer.effectAllowed = "move";
-                  setDragIndex(index);
-                }}
-                onDragOver={(event: DragEvent<HTMLDivElement>) => {
-                  event.preventDefault();
-                  setOverIndex(index);
-                }}
-                onDragLeave={() => setOverIndex(null)}
-                onDrop={(event: DragEvent<HTMLDivElement>) => {
-                  event.preventDefault();
-                  handleDrop(index);
-                }}
-                onDragEnd={() => {
-                  setDragIndex(null);
-                  setOverIndex(null);
-                }}
-                onClick={() => playIndex(index)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(event) => {
-                  if (event.target !== event.currentTarget) return;
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    playIndex(index);
-                  }
-                }}
-              >
-                <span className={styles.queueIndex}>
-                  {active && playing ? "▶" : index + 1}
-                </span>
-                <Artwork
-                  coverId={song.coverArt}
-                  size={80}
-                  rounded="sm"
-                  className={styles.queueArt}
-                  style={{ width: 38, height: 38, flexShrink: 0 }}
-                />
-                <span className={styles.queueMain}>
-                  <span className={styles.queueTitleRow}>
-                    <span className={styles.queueItemTitle}>{song.title}</span>
-                    {isExplicit(song) ? <ExplicitBadge /> : null}
-                  </span>
-                  <span className={styles.queueItemArtist}>
-                    {song.artist ?? ""}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  className={styles.queueRemove}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    removeFromQueue(index);
-                  }}
-                  aria-label={`Remove ${song.title} from queue`}
-                >
-                  <X size={15} />
-                </button>
-              </div>
-            );
-          })
+          queue.map((song, index) => renderItem(song, index))
         )}
       </div>
 

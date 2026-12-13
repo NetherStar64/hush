@@ -1,5 +1,5 @@
 import { HardDrive, Play, Shuffle, Trash2 } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 
 import { TrackList } from "../components/library/TrackList";
 import { OfflineTransfers } from "../components/ui/OfflineTransfers";
@@ -17,12 +17,14 @@ export function OfflineView() {
   const info = useOffline((state) => state.info);
   const loading = useOffline((state) => state.loading);
   const loadError = useOffline((state) => state.loadError);
-  const downloading = useOffline((state) => state.downloading);
+  const hasActiveDownloads = useOffline(
+    (state) => Object.keys(state.downloading).length > 0,
+  );
   const load = useOffline((state) => state.load);
   const clear = useOffline((state) => state.clear);
   const playSongs = usePlayer((state) => state.playSongs);
   const playShuffled = usePlayer((state) => state.playShuffled);
-  const songs = tracks.map(offlineTrackToSong);
+  const songs = useMemo(() => tracks.map(offlineTrackToSong), [tracks]);
 
   useEffect(() => {
     void load();
@@ -60,7 +62,7 @@ export function OfflineView() {
             type="button"
             className={`${ui.button} ${ui.danger}`}
             onClick={() => void clear()}
-            disabled={!tracks.length || Object.keys(downloading).length > 0}
+            disabled={!tracks.length || hasActiveDownloads}
             aria-label="Clear all offline downloads"
           >
             <Trash2 size={15} />

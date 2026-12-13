@@ -11,12 +11,13 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use ort::session::Session;
-use ort::value::Tensor;
+use ort::value::{Tensor, TensorRef};
 use rustfft::num_complex::Complex;
-use rustfft::FftPlanner;
+use rustfft::{Fft, FftPlanner};
 
 use crate::align::{
     distribute_units_proportionally, split_line_into_units, AlignBlockTrace, AlignDiagnostics,
@@ -300,8 +301,8 @@ fn split_bpe_chunks(text: &str) -> Vec<String> {
     chunks
 }
 
-/// Build Slaney-normalized 80-bin mel filterbank (`[N_MELS, N_FFT / 2 + 1]`).
-fn build_mel_filters() -> Vec<f32> {
+/// Build Slaney-normalized 80-bin sparse mel filterbank (non-zero `(bin, weight)` pairs per band).
+fn build_mel_filters() -> Vec<Vec<(usize, f32)>> {
     let n_freqs = N_FFT / 2 + 1;
     let f_min = 0.0f64;
     let f_max = (SAMPLE_RATE as f64) * 0.5;
@@ -342,20 +343,48 @@ fn build_mel_filters() -> Vec<f32> {
         .map(|k| (k as f64) * (SAMPLE_RATE as f64) / (N_FFT as f64))
         .collect();
 
-    let mut weights = vec![0.0f32; N_MELS * n_freqs];
+    let mut bank = Vec::with_capacity(N_MELS);
     for m in 0..N_MELS {
         let f_left = mel_pts[m];
         let f_center = mel_pts[m + 1];
         let f_right = mel_pts[m + 2];
         let enorm = 2.0 / (f_right - f_left).max(1e-9);
+        let mut weights = Vec::new();
         for (k, &freq) in fft_freqs.iter().enumerate() {
             let lower = (freq - f_left) / (f_center - f_left).max(1e-9);
             let upper = (f_right - freq) / (f_right - f_center).max(1e-9);
-            let w = lower.min(upper).max(0.0) * enorm;
-            weights[m * n_freqs + k] = w as f32;
+            let w = (lower.min(upper).max(0.0) * enorm) as f32;
+            if w > 0.0 {
+                weights.push((k, w));
+            }
         }
+        bank.push(weights);
     }
-    weights
+    bank
+}
+
+struct WhisperDsp {
+    window: Vec<f32>,
+    mel_filters: Vec<Vec<(usize, f32)>>,
+    fft: Arc<dyn Fft<f32>>,
+}
+
+static WHISPER_DSP: OnceLock<WhisperDsp> = OnceLock::new();
+
+fn whisper_dsp() -> &'static WhisperDsp {
+    WHISPER_DSP.get_or_init(|| {
+        let window = (0..N_FFT)
+            .map(|i| (0.5 * (1.0 - (2.0 * PI * i as f64 / N_FFT as f64).cos())) as f32)
+            .collect();
+        let mel_filters = build_mel_filters();
+        let mut planner = FftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(N_FFT);
+        WhisperDsp {
+            window,
+            mel_filters,
+            fft,
+        }
+    })
 }
 
 /// Compute Whisper's `[1, 80, 3000]` log-mel spectrogram for a ≤30s 16 kHz mono slice.
@@ -371,13 +400,10 @@ pub fn compute_log_mel_80(pcm: &[f32]) -> Vec<f32> {
         *slot = if copy_len > 0 { pcm[src] } else { 0.0 };
     }
 
-    let window: Vec<f32> = (0..N_FFT)
-        .map(|i| (0.5 * (1.0 - (2.0 * PI * i as f64 / N_FFT as f64).cos())) as f32)
-        .collect();
-    let mel_filters = build_mel_filters();
-
-    let mut planner = FftPlanner::<f32>::new();
-    let fft = planner.plan_fft_forward(N_FFT);
+    let dsp = whisper_dsp();
+    let window = &dsp.window;
+    let mel_filters = &dsp.mel_filters;
+    let fft = &dsp.fft;
     let mut buf = vec![Complex::new(0.0f32, 0.0f32); N_FFT];
     let mut power = vec![0.0f32; n_freqs];
 
@@ -393,11 +419,10 @@ pub fn compute_log_mel_80(pcm: &[f32]) -> Vec<f32> {
         for k in 0..n_freqs {
             power[k] = buf[k].norm_sqr();
         }
-        for m in 0..N_MELS {
-            let row = &mel_filters[m * n_freqs..(m + 1) * n_freqs];
+        for (m, band) in mel_filters.iter().enumerate() {
             let mut sum = 0.0f32;
-            for k in 0..n_freqs {
-                sum += row[k] * power[k];
+            for &(k, w) in band {
+                sum += w * power[k];
             }
             let lv = sum.max(1e-10).log10();
             if lv > max_log {
@@ -559,7 +584,9 @@ pub fn dtw_align_matrix(weights: &[Vec<f32>]) -> Vec<(usize, usize)> {
 
 /// Run single-pass Whisper decoder on `text_tokens` against `enc_hidden` and
 /// return `(weights[num_tokens][frame_span], token_probs[num_tokens])` sliced to
-/// `[f_start..f_end)`.
+/// `[f_start..f_end)`. When `need_cross_attention` is false, skips extracting,
+/// normalizing, and median-filtering the cross-attention tensors.
+#[allow(clippy::too_many_arguments)]
 fn run_decoder_cross_attention(
     decoder: &mut Session,
     alignment_heads: &[(usize, usize)],
@@ -568,6 +595,7 @@ fn run_decoder_cross_attention(
     text_tokens: &[i64],
     f_start: usize,
     f_end: usize,
+    need_cross_attention: bool,
 ) -> Result<(Vec<Vec<f32>>, Vec<f32>)> {
     let mut input_ids = Vec::with_capacity(PROMPT_PREFIX.len() + text_tokens.len() + 1);
     input_ids.extend_from_slice(&PROMPT_PREFIX);
@@ -575,16 +603,20 @@ fn run_decoder_cross_attention(
     input_ids.push(EOT_TOKEN);
 
     let seq_len = input_ids.len();
-    let ids_tensor = Tensor::from_array(([1usize, seq_len], input_ids.clone()))
+    let ids_tensor = Tensor::from_array(([1usize, seq_len], input_ids))
         .map_err(|e| HushError::Other(format!("Whisper decoder ids tensor failed: {e}")))?;
-    let enc_tensor = Tensor::from_array((enc_shape, enc_hidden.to_vec()))
+    let enc_tensor = TensorRef::from_array_view((enc_shape, enc_hidden))
         .map_err(|e| HushError::Other(format!("Whisper decoder enc tensor failed: {e}")))?;
 
-    let output_names: Vec<String> = decoder
-        .outputs()
-        .iter()
-        .map(|o| o.name().to_string())
-        .collect();
+    let output_names: Vec<String> = if need_cross_attention {
+        decoder
+            .outputs()
+            .iter()
+            .map(|o| o.name().to_string())
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let outputs = decoder
         .run(ort::inputs![
@@ -615,6 +647,10 @@ fn run_decoder_cross_attention(
         let tid = (tok_id as usize).min(vocab_size - 1);
         let prob = ((row[tid] - max_v).exp() / sum_exp.max(1e-9)).clamp(0.0, 1.0);
         token_probs.push(prob);
+    }
+
+    if !need_cross_attention {
+        return Ok((Vec::new(), token_probs));
     }
 
     // Locate cross-attention outputs by name (`cross_attentions.{layer}`).
@@ -1171,6 +1207,7 @@ fn run_adaptive_sequential_dtw(
             &p_toks,
             0,
             valid_frames,
+            true,
         ) else {
             chunk_line_counts.push(0);
             if is_last_chunk {
@@ -1482,6 +1519,7 @@ fn whisper_align_words_core(
                         &p_toks,
                         0,
                         valid_frames,
+                        true,
                     ) {
                         let dtw = dtw_align_matrix(&w);
                         let cutoff = if is_last_chunk {
@@ -1748,6 +1786,7 @@ fn whisper_align_words_core(
                                 &block.tokens,
                                 0,
                                 enc.valid_frames,
+                                false,
                             )?;
                             let mean_p = probs.iter().sum::<f32>() / (probs.len().max(1) as f32);
                             scores[b_idx][c_idx] = Some(mean_p);
@@ -1904,6 +1943,7 @@ fn whisper_align_words_core(
                     &batch_tokens,
                     0,
                     enc.valid_frames,
+                    true,
                 )?;
                 let dtw = dtw_align_matrix(&weights);
 

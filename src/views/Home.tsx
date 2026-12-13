@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import type { Album, ForYouMode, RewindStats, SearchResults } from "../lib/types";
-import { FOR_YOU_MODES } from "./ForYouView";
+import { FOR_YOU_MODES } from "../lib/forYouModes";
 import { useToast } from "../store/toast";
 import forYouStyles from "../styles/foryou.module.css";
 import { formatListenTimeLong } from "../lib/rewind";
@@ -80,12 +80,13 @@ function hasSeenRewindBannerToday(): boolean {
 }
 
 function RewindCard() {
+  const [showToday] = useState(() => !hasSeenRewindBannerToday());
   const state = useAsync<RewindStats | null>(
-    () => api.getRewind(null).catch(() => null),
-    [],
+    () =>
+      showToday ? api.getRewind(null).catch(() => null) : Promise.resolve(null),
+    [showToday],
   );
   const stats = state.data;
-  const [showToday, setShowToday] = useState(() => !hasSeenRewindBannerToday());
 
   useEffect(() => {
     if (!showToday || !stats || stats.totalMs <= 0) return;

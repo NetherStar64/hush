@@ -7,7 +7,7 @@
 //! lyrics layer — that stays user-owned.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -59,11 +59,22 @@ struct Record {
     synced_lyrics: Option<String>,
 }
 
-/// Session cache for LRCLIB lookups. `None` records a miss so a track is only
-/// queried once per run.
+enum LookupOutcome {
+    Found(Lyrics),
+    NotFound,
+    TransientError,
+}
+
+fn is_transient_status(status: reqwest::StatusCode) -> bool {
+    status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+}
+
+/// Session cache for LRCLIB lookups. `None` records a definitive miss so a track
+/// is only queried once per run; transient network/5xx errors are not cached.
 pub struct Lrclib {
     http: reqwest::Client,
     cache: Mutex<HashMap<String, Option<Lyrics>>>,
+    inflight: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Politeness limit: a lyrics search can render many rows at once.
     permits: tokio::sync::Semaphore,
 }
@@ -73,6 +84,7 @@ impl Lrclib {
         Self {
             http,
             cache: Mutex::new(HashMap::new()),
+            inflight: tokio::sync::Mutex::new(HashMap::new()),
             permits: tokio::sync::Semaphore::new(3),
         }
     }
@@ -87,26 +99,78 @@ impl Lrclib {
             }
         }
 
+        let gate = {
+            let mut map = self.inflight.lock().await;
+            map.entry(track_id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        let _gate_guard = gate.lock().await;
+
+        if let Some(hit) = self
+            .cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(track_id).cloned())
+        {
+            drop(_gate_guard);
+            self.release_inflight(track_id, &gate).await;
+            return hit;
+        }
+
         let Ok(_permit) = self.permits.acquire().await else {
+            drop(_gate_guard);
+            self.release_inflight(track_id, &gate).await;
             return None;
         };
-        let found = self.lookup(meta).await;
 
-        if let Ok(mut cache) = self.cache.lock() {
-            if cache.len() >= MAX_CACHE {
-                cache.clear();
+        let outcome = self.lookup(meta).await;
+        let result = match outcome {
+            LookupOutcome::Found(lyrics) => {
+                if let Ok(mut cache) = self.cache.lock() {
+                    if cache.len() >= MAX_CACHE {
+                        cache.clear();
+                    }
+                    cache.insert(track_id.to_string(), Some(lyrics.clone()));
+                }
+                Some(lyrics)
             }
-            cache.insert(track_id.to_string(), found.clone());
-        }
-        found
+            LookupOutcome::NotFound => {
+                if let Ok(mut cache) = self.cache.lock() {
+                    if cache.len() >= MAX_CACHE {
+                        cache.clear();
+                    }
+                    cache.insert(track_id.to_string(), None);
+                }
+                None
+            }
+            LookupOutcome::TransientError => None,
+        };
+
+        drop(_permit);
+        drop(_gate_guard);
+        self.release_inflight(track_id, &gate).await;
+        result
     }
 
-    async fn lookup(&self, meta: &LyricsMeta) -> Option<Lyrics> {
-        let title = meta
+    async fn release_inflight(&self, key: &str, gate: &Arc<tokio::sync::Mutex<()>>) {
+        let mut map = self.inflight.lock().await;
+        if map.get(key).is_some_and(|entry| Arc::ptr_eq(entry, gate))
+            && Arc::strong_count(gate) == 2
+        {
+            map.remove(key);
+        }
+    }
+
+    async fn lookup(&self, meta: &LyricsMeta) -> LookupOutcome {
+        let Some(title) = meta
             .title
             .as_deref()
             .map(str::trim)
-            .filter(|v| !v.is_empty())?;
+            .filter(|v| !v.is_empty())
+        else {
+            return LookupOutcome::NotFound;
+        };
         let artist = meta
             .artist
             .as_deref()
@@ -120,6 +184,8 @@ impl Lrclib {
             .filter(|v| !v.is_empty());
         let duration = meta.duration.filter(|value| *value > 0.0);
 
+        let mut had_transient = false;
+
         // The signature endpoint needs artist, album and duration. Track names
         // alone are ambiguous, so only use it when the metadata is complete.
         let mut fallback: Option<Lyrics> = None;
@@ -131,13 +197,17 @@ impl Lrclib {
                     ("album_name", album.to_string()),
                     ("duration", format!("{duration:.0}")),
                 ];
-                if let Some(record) = self.get(&params).await {
-                    if let Some(lyrics) = record_to_lyrics(record) {
-                        if lyrics.synced.is_some() {
-                            return Some(lyrics);
+                match self.get(&params).await {
+                    Ok(Some(record)) => {
+                        if let Some(lyrics) = record_to_lyrics(record) {
+                            if lyrics.synced.is_some() {
+                                return LookupOutcome::Found(lyrics);
+                            }
+                            fallback = Some(lyrics);
                         }
-                        fallback = Some(lyrics);
                     }
+                    Ok(None) => {}
+                    Err(()) => had_transient = true,
                 }
             }
         }
@@ -146,18 +216,29 @@ impl Lrclib {
         if !artist.is_empty() {
             params.push(("artist_name", artist.to_string()));
         }
-        let records = self.search(&params).await;
-        if let Some(best) = pick_best(records, meta) {
-            // A different release sometimes carries the synced version even
-            // when the exact signature only has plain lyrics.
-            if best.synced.is_some() || fallback.is_none() {
-                return Some(best);
+        match self.search(&params).await {
+            Ok(records) => {
+                if let Some(best) = pick_best(records, meta) {
+                    // A different release sometimes carries the synced version even
+                    // when the exact signature only has plain lyrics.
+                    if best.synced.is_some() || fallback.is_none() {
+                        return LookupOutcome::Found(best);
+                    }
+                }
             }
+            Err(()) => had_transient = true,
         }
-        fallback
+
+        if let Some(lyrics) = fallback {
+            LookupOutcome::Found(lyrics)
+        } else if had_transient {
+            LookupOutcome::TransientError
+        } else {
+            LookupOutcome::NotFound
+        }
     }
 
-    async fn get(&self, params: &[(&str, String)]) -> Option<Record> {
+    async fn get(&self, params: &[(&str, String)]) -> Result<Option<Record>, ()> {
         let response = self
             .http
             .get(format!("{API}/get"))
@@ -166,14 +247,20 @@ impl Lrclib {
             .timeout(TIMEOUT)
             .send()
             .await
-            .ok()?
-            .error_for_status()
-            .ok()?;
-        response.json::<Record>().await.ok()
+            .map_err(|_| ())?;
+        let status = response.status();
+        if status.is_success() {
+            let record = response.json::<Record>().await.map_err(|_| ())?;
+            Ok(Some(record))
+        } else if is_transient_status(status) {
+            Err(())
+        } else {
+            Ok(None)
+        }
     }
 
-    async fn search(&self, params: &[(&str, String)]) -> Vec<Record> {
-        let response = match self
+    async fn search(&self, params: &[(&str, String)]) -> Result<Vec<Record>, ()> {
+        let response = self
             .http
             .get(format!("{API}/search"))
             .header(reqwest::header::USER_AGENT, USER_AGENT)
@@ -181,14 +268,16 @@ impl Lrclib {
             .timeout(TIMEOUT)
             .send()
             .await
-        {
-            Ok(response) => response,
-            Err(_) => return Vec::new(),
-        };
-        if !response.status().is_success() {
-            return Vec::new();
+            .map_err(|_| ())?;
+        let status = response.status();
+        if status.is_success() {
+            let records = response.json::<Vec<Record>>().await.map_err(|_| ())?;
+            Ok(records)
+        } else if is_transient_status(status) {
+            Err(())
+        } else {
+            Ok(Vec::new())
         }
-        response.json::<Vec<Record>>().await.unwrap_or_default()
     }
 }
 

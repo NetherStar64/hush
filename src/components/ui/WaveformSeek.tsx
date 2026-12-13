@@ -41,6 +41,9 @@ export function WaveformSeek({
   const wrapperRef = useRef<HTMLDivElement>(null);
   const widthRef = useRef(0);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const bucketsRef = useRef<Uint8Array>(new Uint8Array(WAVEFORM_SLOTS));
+  const heightsRef = useRef<Float32Array>(new Float32Array(WAVEFORM_SLOTS));
   const colorsRef = useRef<{
     accent: string;
     played: string;
@@ -113,7 +116,11 @@ export function WaveformSeek({
       canvas.height = pixelHeight;
     }
 
-    const context = canvas.getContext("2d");
+    let context = ctxRef.current;
+    if (!context || context.canvas !== canvas) {
+      context = canvas.getContext("2d");
+      ctxRef.current = context;
+    }
     if (!context) return;
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
     context.clearRect(0, 0, width, height);
@@ -139,39 +146,54 @@ export function WaveformSeek({
     const hoverX = hoverRatio != null ? hoverRatio * width : null;
     const previewStart = hoverX != null ? Math.min(progressX, hoverX) : 0;
     const previewEnd = hoverX != null ? Math.max(progressX, hoverX) : 0;
+    const hoverHighlightHalf = Math.max(barWidth / 2, 1.5);
+    const showPreview = hoverX != null && Math.abs(hoverX - progressX) > 1;
 
-    // The skip indication is drawn into the waveform itself: bars between
-    // the playhead and the hovered/scrubbed position use a softer accent,
-    // and the bar at the target is fully highlighted.
+    const buckets = bucketsRef.current;
+    const heights = heightsRef.current;
+    let hasPlayed = false;
+    let hasUnplayed = false;
+    let hasPreview = false;
+
+    // Classify bars into <= 3 (fillStyle, globalAlpha) buckets so we batch
+    // all 240 bars into at most 3 fill() calls instead of 240 fillRect() calls.
     for (let i = 0; i < count; i += 1) {
       const peak = Math.min(1, Math.max(0.03, data[i] ?? 0));
-      const barHeight = Math.max(2, peak * (height - 2));
-      const x = i * slot + gap / 2;
-      const center = x + barWidth / 2;
-      const isPlayed = center <= progressX;
+      heights[i] = Math.max(2, peak * (height - 2));
+      const center = i * slot + gap / 2 + barWidth / 2;
 
-      let fill = isPlayed ? played : unplayed;
-      let alpha = 1;
-
+      let bucket = center <= progressX ? 0 : 1;
       if (hoverX != null) {
-        const insidePreview =
-          Math.abs(hoverX - progressX) > 1 &&
-          center >= previewStart &&
-          center <= previewEnd;
-        if (insidePreview) {
-          fill = played;
-          alpha = 0.55;
+        if (showPreview && center >= previewStart && center <= previewEnd) {
+          bucket = 2;
         }
-        if (Math.abs(center - hoverX) <= Math.max(barWidth / 2, 1.5)) {
-          fill = played;
-          alpha = 1;
+        if (Math.abs(center - hoverX) <= hoverHighlightHalf) {
+          bucket = 0;
         }
       }
 
+      buckets[i] = bucket;
+      if (bucket === 0) hasPlayed = true;
+      else if (bucket === 1) hasUnplayed = true;
+      else hasPreview = true;
+    }
+
+    const drawBucket = (target: number, fill: string, alpha: number) => {
       context.globalAlpha = alpha;
       context.fillStyle = fill;
-      context.fillRect(x, middle - barHeight / 2, barWidth, barHeight);
-    }
+      context.beginPath();
+      for (let i = 0; i < count; i += 1) {
+        if (buckets[i] !== target) continue;
+        const barHeight = heights[i];
+        const x = i * slot + gap / 2;
+        context.rect(x, middle - barHeight / 2, barWidth, barHeight);
+      }
+      context.fill();
+    };
+
+    if (hasUnplayed) drawBucket(1, unplayed, 1);
+    if (hasPlayed) drawBucket(0, played, 1);
+    if (hasPreview) drawBucket(2, played, 0.55);
     context.globalAlpha = 1;
   };
 

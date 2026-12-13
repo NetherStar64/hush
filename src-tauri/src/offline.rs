@@ -44,12 +44,19 @@ pub struct OfflineInfo {
     pub bytes: u64,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Deserialize)]
 struct OfflineIndex {
     #[serde(default)]
+    #[allow(dead_code)]
     version: u32,
     #[serde(default)]
     tracks: HashMap<String, OfflineTrack>,
+}
+
+#[derive(Serialize)]
+struct OfflineIndexRef<'a> {
+    version: u32,
+    tracks: &'a HashMap<String, OfflineTrack>,
 }
 
 /// Disk-backed offline download index. Cheap to clone.
@@ -229,11 +236,6 @@ impl OfflineStore {
             return Err(err.into());
         }
 
-        let previous_file = tracks
-            .get(&track.id)
-            .filter(|prev| prev.file != file)
-            .map(|prev| prev.file.clone());
-
         let entry = OfflineTrack {
             id: track.id.clone(),
             title: track.title.clone(),
@@ -246,15 +248,21 @@ impl OfflineStore {
             downloaded_at: now_secs(),
             file,
         };
-        let mut next = tracks.clone();
-        next.insert(entry.id.clone(), entry.clone());
-        if let Err(err) = self.write_index(&next) {
+        let previous = tracks.insert(entry.id.clone(), entry.clone());
+        if let Err(err) = self.write_index(&tracks) {
+            if let Some(prev) = previous {
+                tracks.insert(entry.id.clone(), prev);
+            } else {
+                tracks.remove(&entry.id);
+            }
             let _ = std::fs::remove_file(&target);
             return Err(err);
         }
-        *tracks = next;
 
-        if let Some(old_file) = previous_file {
+        if let Some(old_file) = previous
+            .filter(|prev| prev.file != entry.file)
+            .map(|prev| prev.file)
+        {
             let _ = std::fs::remove_file(self.dir.join(old_file));
         }
         Ok(entry)
@@ -266,11 +274,6 @@ impl OfflineStore {
             .lock()
             .map_err(|_| HushError::Other("Offline download store lock poisoned.".into()))?;
 
-        let previous_file = tracks
-            .get(&track.id)
-            .filter(|prev| prev.file != file)
-            .map(|prev| prev.file.clone());
-
         let entry = OfflineTrack {
             id: track.id.clone(),
             title: track.title.clone(),
@@ -283,12 +286,20 @@ impl OfflineStore {
             downloaded_at: now_secs(),
             file,
         };
-        let mut next = tracks.clone();
-        next.insert(entry.id.clone(), entry.clone());
-        self.write_index(&next)?;
-        *tracks = next;
+        let previous = tracks.insert(entry.id.clone(), entry.clone());
+        if let Err(err) = self.write_index(&tracks) {
+            if let Some(prev) = previous {
+                tracks.insert(entry.id.clone(), prev);
+            } else {
+                tracks.remove(&entry.id);
+            }
+            return Err(err);
+        }
 
-        if let Some(old_file) = previous_file {
+        if let Some(old_file) = previous
+            .filter(|prev| prev.file != entry.file)
+            .map(|prev| prev.file)
+        {
             let _ = std::fs::remove_file(self.dir.join(old_file));
         }
         Ok(entry)
@@ -299,11 +310,11 @@ impl OfflineStore {
             .tracks
             .lock()
             .map_err(|_| HushError::Other("Offline download store lock poisoned.".into()))?;
-        if let Some(track) = tracks.get(id).cloned() {
-            let mut next = tracks.clone();
-            next.remove(id);
-            self.write_index(&next)?;
-            *tracks = next;
+        if let Some(track) = tracks.remove(id) {
+            if let Err(err) = self.write_index(&tracks) {
+                tracks.insert(id.to_string(), track);
+                return Err(err);
+            }
             let _ = std::fs::remove_file(self.dir.join(&track.file));
         }
         Ok(())
@@ -341,10 +352,7 @@ impl OfflineStore {
     }
 
     fn write_index(&self, tracks: &HashMap<String, OfflineTrack>) -> Result<()> {
-        let index = OfflineIndex {
-            version: 1,
-            tracks: tracks.clone(),
-        };
+        let index = OfflineIndexRef { version: 1, tracks };
         let json = serde_json::to_string_pretty(&index)?;
         let tmp = self.dir.join("index.json.tmp");
         std::fs::write(&tmp, json)?;

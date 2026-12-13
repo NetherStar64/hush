@@ -2,7 +2,6 @@ import { AlertCircle, X } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { HashRouter, Route, Routes, useLocation } from "react-router-dom";
 
-import { LYRICS_VISIBLE_KEY, NowPlaying } from "./components/NowPlaying";
 import { PlayerBar } from "./components/PlayerBar";
 import { QueuePanel } from "./components/QueuePanel";
 import { Sidebar } from "./components/Sidebar";
@@ -36,6 +35,13 @@ import { useUpdater } from "./store/updater";
 import styles from "./styles/layout.module.css";
 import ui from "./styles/ui.module.css";
 
+const LYRICS_VISIBLE_KEY = "hush.fullscreen.lyrics";
+
+const NowPlaying = lazy(() =>
+  import("./components/NowPlaying").then((module) => ({
+    default: module.NowPlaying,
+  })),
+);
 const EqualizerModal = lazy(() =>
   import("./components/ui/EqualizerModal").then((module) => ({
     default: module.EqualizerModal,
@@ -194,12 +200,11 @@ function useAppBootstrap() {
   useEffect(() => {
     async function boot() {
       await loadSettings();
-      await initPlayer();
-      await loadSession();
-      await loadOffline();
-      if (isConfigured(useSettings.getState().settings)) {
-        await restoreSession();
-      }
+      const configured = isConfigured(useSettings.getState().settings);
+      const playerReady = initPlayer().then(() =>
+        configured ? restoreSession() : undefined,
+      );
+      await Promise.all([playerReady, loadSession(), loadOffline()]);
     }
     void boot();
   }, [loadSettings, initPlayer, loadSession, loadOffline, restoreSession]);
@@ -462,7 +467,12 @@ const VIEW_FADE_OUT_MS = 110;
 function AppShell() {
   const location = useLocation();
   const nowPlayingOpen = usePlayer((state) => state.nowPlayingOpen);
+  const [nowPlayingMounted, setNowPlayingMounted] = useState(nowPlayingOpen);
   const shuffle = usePlayer((state) => state.shuffle);
+
+  useEffect(() => {
+    if (nowPlayingOpen) setNowPlayingMounted(true);
+  }, [nowPlayingOpen]);
   const repeat = usePlayer((state) => state.repeat);
   const error = usePlayer((state) => state.error);
   const clearError = usePlayer((state) => state.clearError);
@@ -552,7 +562,11 @@ function AppShell() {
         )}
       </div>
 
-      <NowPlaying />
+      {nowPlayingMounted ? (
+        <Suspense fallback={null}>
+          <NowPlaying />
+        </Suspense>
+      ) : null}
       <QueuePanel />
       <SongContextMenu />
       <Suspense fallback={null}>

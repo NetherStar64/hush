@@ -14,7 +14,7 @@ import {
   SkipForward,
   SlidersHorizontal,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { formatTime, isExplicit } from "../lib/format";
@@ -52,8 +52,20 @@ export const LYRICS_VISIBLE_KEY = "hush.fullscreen.lyrics";
 const VISUALIZER_MODE_KEY = "hush.fullscreen.visualizer";
 
 export function NowPlaying() {
-  const navigate = useNavigate();
   const open = usePlayer((state) => state.nowPlayingOpen);
+  const { mounted, closing } = usePresence(open, 220);
+  if (!mounted) return null;
+  return <NowPlayingContent open={open} closing={closing} />;
+}
+
+function NowPlayingContent({
+  open,
+  closing,
+}: {
+  open: boolean;
+  closing: boolean;
+}) {
+  const navigate = useNavigate();
   const setOpen = usePlayer((state) => state.setNowPlayingOpen);
   const stars = useLibrary((state) => state.stars);
   const toggleStar = useLibrary((state) => state.toggleStar);
@@ -72,7 +84,9 @@ export function NowPlaying() {
   const [tuningOpen, setTuningOpen] = useState(false);
   const [webglFallback, setWebglFallback] = useState(false);
   const [webglReady, setWebglReady] = useState(false);
-  const overlayRef = useRef<HTMLElement>(null);
+  const centerArtRef = useRef<HTMLDivElement>(null);
+  const lyricsBodyRef = useRef<HTMLDivElement>(null);
+  const reactiveHostRefs = useMemo(() => [centerArtRef, lyricsBodyRef], []);
   const tuningAnchorRef = useRef<HTMLDivElement>(null);
   const tuningOpenRef = useRef(false);
   tuningOpenRef.current = tuningOpen;
@@ -103,8 +117,6 @@ export function NowPlaying() {
   const setShuffle = usePlayer((state) => state.setShuffle);
   const repeat = usePlayer((state) => state.repeat);
   const cycleRepeat = usePlayer((state) => state.cycleRepeat);
-
-  const { mounted, closing } = usePresence(open, 220);
 
   const autoHideChrome = useSettings(
     (state) => state.settings?.fullscreenAutoHideChrome ?? true,
@@ -254,8 +266,6 @@ export function NowPlaying() {
     return () => window.removeEventListener("hush://show-lyrics", showLyrics);
   }, []);
 
-  if (!mounted) return null;
-
   const playing = status === "playing";
   const hasTrack = Boolean(track);
   const currentSong = queue[currentIndex];
@@ -275,7 +285,6 @@ export function NowPlaying() {
 
   return (
     <section
-      ref={overlayRef}
       className={`${fullscreen.overlay} ${fullscreen.overlayAmbient} ${
         visualizerMode ? fullscreen.visualizerMode : ""
       } ${closing ? fullscreen.overlayClosing : ""} ${chromeIdle ? fullscreen.overlayIdle : ""}`}
@@ -297,7 +306,7 @@ export function NowPlaying() {
               active={visualizerActive}
               preset={visualizerPreset}
               tuning={visualizerTuning}
-              reactiveHostRef={overlayRef}
+              reactiveHostRefs={reactiveHostRefs}
               onFallback={handleWebglFallback}
             />
           </Suspense>
@@ -700,6 +709,7 @@ export function NowPlaying() {
         {showInstrumentalCenterpiece && track ? (
           <div className={fullscreen.visualizerCenterpiece}>
             <div
+              ref={centerArtRef}
               className={`${fullscreen.visualizerCenterArt} ${
                 playing ? fullscreen.visualizerCenterArtPlaying : ""
               }`}
@@ -750,7 +760,7 @@ export function NowPlaying() {
                 }
               />
             </div>
-            <div className={fullscreen.ambientLyricsBody}>
+            <div ref={lyricsBodyRef} className={fullscreen.ambientLyricsBody}>
               {track ? (
                 <LyricsPanel trackId={track.id} active={open && !closing} />
               ) : (

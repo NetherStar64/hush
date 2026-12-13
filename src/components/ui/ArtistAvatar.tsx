@@ -5,6 +5,27 @@ import { useSettings } from "../../store/settings";
 import styles from "../../styles/library.module.css";
 
 const resolvedCache = new Map<string, string | null>();
+const inFlightAvatars = new Map<string, Promise<string | null>>();
+
+function fetchArtistAvatar(
+  artistId: string,
+  name: string,
+): Promise<string | null> {
+  const existing = inFlightAvatars.get(artistId);
+  if (existing) return existing;
+  const req = api
+    .artistImage(name)
+    .then((info) => {
+      const url = info?.url ?? null;
+      resolvedCache.set(artistId, url);
+      return url;
+    })
+    .finally(() => {
+      inFlightAvatars.delete(artistId);
+    });
+  inFlightAvatars.set(artistId, req);
+  return req;
+}
 
 export function clearArtistAvatarCache(): void {
   resolvedCache.clear();
@@ -29,7 +50,14 @@ export function ArtistAvatar({
   className,
 }: ArtistAvatarProps) {
   const mode = useSettings((state) => state.settings?.artistImages ?? "auto");
-  const [src, setSrc] = useState<string | null>(null);
+  const [src, setSrc] = useState<string | null>(() => {
+    if (mode === "off") return null;
+    if (serverUrl) return serverUrl;
+    if (mode !== "auto") return null;
+    return resolvedCache.has(artistId)
+      ? (resolvedCache.get(artistId) ?? null)
+      : null;
+  });
   const [failed, setFailed] = useState(false);
   const initial = name?.trim().charAt(0).toUpperCase() || "?";
 
@@ -55,11 +83,8 @@ export function ArtistAvatar({
       return;
     }
 
-    api
-      .artistImage(name)
-      .then((info) => {
-        const url = info?.url ?? null;
-        resolvedCache.set(artistId, url);
+    fetchArtistAvatar(artistId, name)
+      .then((url) => {
         if (!cancelled) setSrc(url);
       })
       .catch(() => {
@@ -82,6 +107,8 @@ export function ArtistAvatar({
           className={styles.artistAvatarImage}
           src={src}
           alt=""
+          loading="lazy"
+          decoding="async"
           draggable={false}
           onError={() => setFailed(true)}
         />

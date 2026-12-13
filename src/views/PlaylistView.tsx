@@ -172,6 +172,7 @@ function PlaylistBody({
           songs={songs}
           showAlbum
           showArtwork
+          virtualize
           onMove={editable ? (from, to) => void handleMove(from, to) : undefined}
           onMore={(song, x, y, index) =>
             openMenu(song, x, y, {
