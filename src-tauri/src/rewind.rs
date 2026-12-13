@@ -8,7 +8,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -66,16 +67,23 @@ pub struct PlayEvent {
     pub weekday: u32,
 }
 
+fn trim_in_place(value: &mut String) {
+    let trimmed = value.trim();
+    if trimmed.len() != value.len() {
+        *value = trimmed.to_string();
+    }
+}
+
 impl PlayEvent {
     fn sanitize(&mut self) {
-        self.song_id = self.song_id.trim().to_string();
-        self.title = self.title.trim().to_string();
-        self.artist = self.artist.trim().to_string();
-        self.album = self.album.trim().to_string();
-        self.album_id = self.album_id.trim().to_string();
-        self.artist_id = self.artist_id.trim().to_string();
-        self.cover_art = self.cover_art.trim().to_string();
-        self.genre = self.genre.trim().to_string();
+        trim_in_place(&mut self.song_id);
+        trim_in_place(&mut self.title);
+        trim_in_place(&mut self.artist);
+        trim_in_place(&mut self.album);
+        trim_in_place(&mut self.album_id);
+        trim_in_place(&mut self.artist_id);
+        trim_in_place(&mut self.cover_art);
+        trim_in_place(&mut self.genre);
 
         // Guard against bad or malicious payloads.
         self.played_ms = self.played_ms.min(24 * 60 * 60 * 1000);
@@ -220,44 +228,97 @@ pub struct Rewind {
 /// Atomic-ish append-only history store.
 pub struct RewindStore {
     path: PathBuf,
-    events: Mutex<Vec<PlayEvent>>,
+    events: Mutex<Arc<Vec<PlayEvent>>>,
+    loaded: AtomicBool,
+    ready_signal: (Mutex<bool>, Condvar),
+}
+
+fn load_events_from_disk(path: &std::path::Path) -> Vec<PlayEvent> {
+    let mut events: Vec<PlayEvent> = std::fs::read_to_string(path)
+        .map(|raw| {
+            raw.lines()
+                .filter_map(|line| serde_json::from_str::<PlayEvent>(line).ok())
+                // Validate what came off disk: a hand-edited or partially
+                // written line can still deserialize thanks to defaults.
+                .map(|mut event| {
+                    event.sanitize();
+                    event
+                })
+                .filter(|event| event.played_ms >= MIN_LISTEN_MS && !event.title.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if events.len() > MAX_EVENTS {
+        let drain = events.len() - MAX_EVENTS;
+        events.drain(0..drain);
+    }
+    events
 }
 
 impl RewindStore {
     pub fn load(data_dir: PathBuf) -> Self {
         let path = data_dir.join(HISTORY_FILE);
-        let mut events: Vec<PlayEvent> = std::fs::read_to_string(&path)
-            .map(|raw| {
-                raw.lines()
-                    .filter_map(|line| serde_json::from_str::<PlayEvent>(line).ok())
-                    // Validate what came off disk: a hand-edited or partially
-                    // written line can still deserialize thanks to defaults.
-                    .map(|mut event| {
-                        event.sanitize();
-                        event
-                    })
-                    .filter(|event| event.played_ms >= MIN_LISTEN_MS && !event.title.is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        if events.len() > MAX_EVENTS {
-            let drain = events.len() - MAX_EVENTS;
-            events.drain(0..drain);
-        }
+        let events = load_events_from_disk(&path);
         Self {
             path,
-            events: Mutex::new(events),
+            events: Mutex::new(Arc::new(events)),
+            loaded: AtomicBool::new(true),
+            ready_signal: (Mutex::new(true), Condvar::new()),
         }
     }
 
-    pub fn snapshot(&self) -> Result<Vec<PlayEvent>> {
+    /// Create a history store whose disk file is loaded asynchronously on a background thread.
+    pub fn load_in_background(data_dir: PathBuf) -> Arc<Self> {
+        let path = data_dir.join(HISTORY_FILE);
+        let store = Arc::new(Self {
+            path: path.clone(),
+            events: Mutex::new(Arc::new(Vec::new())),
+            loaded: AtomicBool::new(false),
+            ready_signal: (Mutex::new(false), Condvar::new()),
+        });
+        let bg = Arc::clone(&store);
+        std::thread::spawn(move || {
+            let events = load_events_from_disk(&path);
+            if let Ok(mut guard) = bg.events.lock() {
+                *guard = Arc::new(events);
+            }
+            let (lock, cvar) = &bg.ready_signal;
+            if let Ok(mut ready) = lock.lock() {
+                *ready = true;
+                bg.loaded.store(true, Ordering::Release);
+                cvar.notify_all();
+            } else {
+                bg.loaded.store(true, Ordering::Release);
+            }
+        });
+        store
+    }
+
+    fn wait_ready(&self) {
+        if self.loaded.load(Ordering::Acquire) {
+            return;
+        }
+        let (lock, cvar) = &self.ready_signal;
+        if let Ok(mut ready) = lock.lock() {
+            while !*ready {
+                match cvar.wait(ready) {
+                    Ok(g) => ready = g,
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> Result<Arc<Vec<PlayEvent>>> {
+        self.wait_ready();
         self.events
             .lock()
-            .map(|guard| guard.clone())
+            .map(|guard| Arc::clone(&guard))
             .map_err(|_| HushError::Other("Listening history lock poisoned.".into()))
     }
 
     pub fn record(&self, mut event: PlayEvent) -> Result<()> {
+        self.wait_ready();
         event.sanitize();
         if event.played_ms < MIN_LISTEN_MS || event.title.is_empty() {
             return Ok(());
@@ -272,7 +333,7 @@ impl RewindStore {
             // Drop the oldest quarter in one rewrite so we do not pay the
             // compaction cost on every subsequent listen. Persist before
             // replacing the in-memory list so a failed write cannot lose data.
-            let mut next = guard.clone();
+            let mut next = (**guard).clone();
             next.push(event);
             let keep = MAX_EVENTS - MAX_EVENTS / 4;
             let drain = next.len().saturating_sub(keep);
@@ -280,16 +341,17 @@ impl RewindStore {
                 next.drain(0..drain);
             }
             self.persist(&next)?;
-            *guard = next;
+            *guard = Arc::new(next);
         } else {
             self.append(&event)?;
-            guard.push(event);
+            Arc::make_mut(&mut *guard).push(event);
         }
 
         Ok(())
     }
 
     pub fn clear(&self) -> Result<()> {
+        self.wait_ready();
         let mut guard = self
             .events
             .lock()
@@ -301,7 +363,7 @@ impl RewindStore {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => return Err(err.into()),
         }
-        guard.clear();
+        Arc::make_mut(&mut *guard).clear();
         Ok(())
     }
 

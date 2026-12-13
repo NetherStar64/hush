@@ -150,24 +150,33 @@ pub fn run() {
                 return;
             }
 
-            match state.artist_images.read_cached(&path) {
-                Some((bytes, content_type)) => responder.respond(
-                    tauri::http::Response::builder()
-                        .header(tauri::http::header::CONTENT_TYPE, content_type)
-                        .header(
-                            tauri::http::header::CACHE_CONTROL,
-                            "public, max-age=604800, immutable",
-                        )
-                        .body(bytes)
-                        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
-                ),
-                None => responder.respond(
-                    tauri::http::Response::builder()
-                        .status(tauri::http::StatusCode::NOT_FOUND)
-                        .body(Vec::new())
-                        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
-                ),
-            }
+            let artist_images = state.artist_images.clone();
+            tauri::async_runtime::spawn(async move {
+                let cached =
+                    tauri::async_runtime::spawn_blocking(move || artist_images.read_cached(&path))
+                        .await
+                        .ok()
+                        .flatten();
+
+                match cached {
+                    Some((bytes, content_type)) => responder.respond(
+                        tauri::http::Response::builder()
+                            .header(tauri::http::header::CONTENT_TYPE, content_type)
+                            .header(
+                                tauri::http::header::CACHE_CONTROL,
+                                "public, max-age=604800, immutable",
+                            )
+                            .body(bytes)
+                            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+                    ),
+                    None => responder.respond(
+                        tauri::http::Response::builder()
+                            .status(tauri::http::StatusCode::NOT_FOUND)
+                            .body(Vec::new())
+                            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+                    ),
+                }
+            });
         })
         .setup(|app| {
             let handle = app.handle().clone();
@@ -179,28 +188,49 @@ pub fn run() {
 
             let config_dir = app.path().app_config_dir()?;
             config::ensure_config_dir(&config_dir)?;
-            let session_store = Arc::new(SessionStore::load(config_dir.clone()));
             let config = Arc::new(ConfigStore::load(config_dir.clone()));
+            let settings = config.get();
+
+            restore_window_state(app.handle(), &settings);
+
             let app_data_dir = app.path().app_data_dir()?;
-            let lyrics = Arc::new(lyrics::LyricsStore::load(app_data_dir.clone()));
-            let offline = offline::OfflineStore::new(app_data_dir.join("offline"));
-            let rewind = Arc::new(rewind::RewindStore::load(app_data_dir.clone()));
-            let catalog = Arc::new(recommend::CatalogStore::load(app_data_dir.clone()));
-            let embeddings = Arc::new(embeddings::EmbeddingEngine::load(
-                app_data_dir.clone(),
-                http.clone(),
-            ));
+            let artist_cache_dir = app.path().app_cache_dir()?.join("artist-images");
+
+            let (session_store, lyrics, offline, rewind, catalog, embeddings, artist_images) =
+                std::thread::scope(|s| {
+                    let t_session = s.spawn(|| Arc::new(SessionStore::load(config_dir.clone())));
+                    let t_lyrics =
+                        s.spawn(|| Arc::new(lyrics::LyricsStore::load(app_data_dir.clone())));
+                    let t_offline =
+                        s.spawn(|| offline::OfflineStore::new(app_data_dir.join("offline")));
+                    let t_rewind =
+                        s.spawn(|| Arc::new(rewind::RewindStore::load(app_data_dir.clone())));
+                    let t_catalog =
+                        s.spawn(|| Arc::new(recommend::CatalogStore::load(app_data_dir.clone())));
+                    let t_embeddings = s.spawn(|| {
+                        Arc::new(embeddings::EmbeddingEngine::load(
+                            app_data_dir.clone(),
+                            http.clone(),
+                        ))
+                    });
+                    let t_artist_images =
+                        s.spawn(|| ArtistImageStore::new(artist_cache_dir, http.clone()));
+                    (
+                        t_session.join().expect("session store load panicked"),
+                        t_lyrics.join().expect("lyrics store load panicked"),
+                        t_offline.join().expect("offline store load panicked"),
+                        t_rewind.join().expect("rewind store load panicked"),
+                        t_catalog.join().expect("catalog store load panicked"),
+                        t_embeddings.join().expect("embeddings store load panicked"),
+                        t_artist_images
+                            .join()
+                            .expect("artist image store load panicked"),
+                    )
+                });
             let lrclib = lrclib::Lrclib::new(http.clone());
             let lrcred = lrcred::LrcRed::new(http.clone());
             let lyricsplus = lyricsplus::LyricsPlus::new(http.clone());
             let align = align::AlignEngine::new(app_data_dir.clone(), http.clone());
-            let artist_images = ArtistImageStore::new(
-                app.path().app_cache_dir()?.join("artist-images"),
-                http.clone(),
-            );
-            let settings = config.get();
-
-            restore_window_state(app.handle(), &settings);
 
             let discord = DiscordHandle::spawn();
             discord.configure(discord::DiscordConfig::from(&settings));
@@ -348,6 +378,8 @@ pub fn run() {
             commands::player_preload,
             commands::player_clear_preload,
             commands::player_set_levels_enabled,
+            commands::player_set_spectrum_enabled,
+            commands::player_set_ui_visible,
             commands::player_set_transition,
             commands::player_fade_out,
             commands::player_set_replaygain,

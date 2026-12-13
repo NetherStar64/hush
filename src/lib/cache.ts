@@ -20,7 +20,10 @@ const PERSIST_PREFIX = "hush.cache.v1:";
 const MAX_PERSIST_BYTES = 1_500_000;
 
 const store = new Map<string, Entry>();
+const persistMeta = new Map<string, { storedAt: number; bytes: number }>();
+let persistMetaLoaded = false;
 let persistWrites = 0;
+let pruneScheduled = false;
 
 function isPersistable(key: string): boolean {
   return !key.startsWith("cover:");
@@ -41,7 +44,9 @@ function readPersistent(key: string): Entry | undefined {
       typeof entry.expires !== "number" ||
       entry.expires <= Date.now()
     ) {
-      localStorage.removeItem(persistKey(key));
+      const storageKey = persistKey(key);
+      localStorage.removeItem(storageKey);
+      persistMeta.delete(storageKey);
       return undefined;
     }
     return entry;
@@ -60,49 +65,80 @@ function persistentKeys(): string[] {
   }
 }
 
+function loadPersistMeta(): void {
+  if (persistMetaLoaded) return;
+  persistMetaLoaded = true;
+  persistMeta.clear();
+  for (const key of persistentKeys()) {
+    const raw = localStorage.getItem(key);
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw) as Entry;
+      persistMeta.set(key, {
+        storedAt: typeof parsed.storedAt === "number" ? parsed.storedAt : 0,
+        bytes: raw.length,
+      });
+    } catch {
+      localStorage.removeItem(key);
+    }
+  }
+}
+
 function prunePersistent(): void {
   try {
-    const entries = persistentKeys()
-      .map((key) => {
-        const raw = localStorage.getItem(key);
-        if (!raw) return null;
-        try {
-          const parsed = JSON.parse(raw) as Entry;
-          return {
-            key,
-            storedAt:
-              typeof parsed.storedAt === "number" ? parsed.storedAt : 0,
-            bytes: raw.length,
-          };
-        } catch {
-          localStorage.removeItem(key);
-          return null;
-        }
-      })
-      .filter((entry): entry is NonNullable<typeof entry> => entry != null)
-      .sort((a, b) => a.storedAt - b.storedAt);
+    loadPersistMeta();
+    let bytes = 0;
+    for (const meta of persistMeta.values()) bytes += meta.bytes;
+    if (bytes <= MAX_PERSIST_BYTES * 0.75) return;
 
-    let bytes = entries.reduce((total, entry) => total + entry.bytes, 0);
-    for (const entry of entries) {
+    const entries = Array.from(persistMeta.entries()).sort(
+      (a, b) => a[1].storedAt - b[1].storedAt,
+    );
+    for (const [key, meta] of entries) {
       if (bytes <= MAX_PERSIST_BYTES * 0.75) break;
-      localStorage.removeItem(entry.key);
-      bytes -= entry.bytes;
+      localStorage.removeItem(key);
+      persistMeta.delete(key);
+      bytes -= meta.bytes;
     }
   } catch {
     // localStorage can be unavailable in private/locked-down contexts.
   }
 }
 
+function schedulePrunePersistent(): void {
+  if (pruneScheduled) return;
+  pruneScheduled = true;
+  const run = () => {
+    pruneScheduled = false;
+    prunePersistent();
+  };
+  if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+    window.requestIdleCallback(run, { timeout: 2000 });
+  } else {
+    setTimeout(run, 0);
+  }
+}
+
 function writePersistent(key: string, entry: Entry): void {
   if (!isPersistable(key)) return;
+  const storageKey = persistKey(key);
+  const serialized = JSON.stringify(entry);
   try {
-    localStorage.setItem(persistKey(key), JSON.stringify(entry));
+    localStorage.setItem(storageKey, serialized);
+    persistMeta.set(storageKey, {
+      storedAt: entry.storedAt,
+      bytes: serialized.length,
+    });
     persistWrites += 1;
-    if (persistWrites % 20 === 0) prunePersistent();
+    if (persistWrites % 20 === 0) schedulePrunePersistent();
   } catch {
     prunePersistent();
     try {
-      localStorage.setItem(persistKey(key), JSON.stringify(entry));
+      localStorage.setItem(storageKey, serialized);
+      persistMeta.set(storageKey, {
+        storedAt: entry.storedAt,
+        bytes: serialized.length,
+      });
     } catch {
       // Quota exceeded or storage unavailable: memory cache still works.
     }
@@ -163,7 +199,10 @@ export const dataCache = {
     try {
       for (const key of persistentKeys()) {
         const unprefixed = key.slice(PERSIST_PREFIX.length);
-        if (unprefixed.startsWith(prefix)) localStorage.removeItem(key);
+        if (unprefixed.startsWith(prefix)) {
+          localStorage.removeItem(key);
+          persistMeta.delete(key);
+        }
       }
     } catch {
       // ignore storage failures
@@ -172,6 +211,8 @@ export const dataCache = {
 
   clear(): void {
     store.clear();
+    persistMeta.clear();
+    persistMetaLoaded = true;
     try {
       for (const key of persistentKeys()) localStorage.removeItem(key);
     } catch {

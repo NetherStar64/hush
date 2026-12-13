@@ -12,6 +12,7 @@ import {
   type RGB,
 } from "../../lib/ambientPalette";
 import { getSpectrumBands } from "../../lib/spectrum";
+import { isEcoMode, useSpectrumDemand, useWindowVisible } from "../../lib/power";
 import { useSettings } from "../../store/settings";
 import styles from "../../styles/fullscreen.module.css";
 
@@ -169,6 +170,7 @@ export function AmbientBackdrop({
     Math.min(2200, Math.max(450, BASE_CROSSFADE_MS / clampedSpeed)),
   );
 
+  const windowVisible = useWindowVisible();
   const rootRef = useRef<HTMLDivElement>(null);
   const [palette, setPalette] = useState<Palette>(DEFAULT_PALETTE);
   const [layers, setLayers] = useState<BackdropLayer[]>(() => [
@@ -176,13 +178,15 @@ export function AmbientBackdrop({
   ]);
   const nextLayerId = useRef(1);
 
+  const visualizerRunning = Boolean(visualizer && playing && windowVisible);
+  useSpectrumDemand(visualizerRunning);
+
   // Read the shared audio frame without React updates. The bass envelope drives
   // only a compositor-friendly scale on the three colour blobs.
   useEffect(() => {
     const root = rootRef.current;
     if (
-      !visualizer ||
-      !playing ||
+      !visualizerRunning ||
       !root ||
       window.matchMedia("(prefers-reduced-motion: reduce)").matches
     ) {
@@ -194,7 +198,14 @@ export function AmbientBackdrop({
     let pulse = 0;
     let avg = 0;
     let previousTime = 0;
+    let lastPaintAt = 0;
+    let lastPulseCss = "";
     const tick = (time: number) => {
+      if (isEcoMode() && lastPaintAt > 0 && time - lastPaintAt < 30) {
+        raf = window.requestAnimationFrame(tick);
+        return;
+      }
+      lastPaintAt = time;
       const frame = getSpectrumBands();
       const fresh = time - frame.receivedAt < 500;
       const bass = fresh ? (frame.bands[0] ?? 0) : 0;
@@ -208,13 +219,17 @@ export function AmbientBackdrop({
       const target = Math.min(1, level * 0.45 + hit);
       const rate = target > pulse ? 40 : 5.5;
       pulse += (target - pulse) * (1 - Math.exp(-dt * rate));
-      root.style.setProperty("--bass-pulse", pulse.toFixed(3));
+      const pulseCss = pulse.toFixed(3);
+      if (pulseCss !== lastPulseCss) {
+        lastPulseCss = pulseCss;
+        root.style.setProperty("--bass-pulse", pulseCss);
+      }
       raf = window.requestAnimationFrame(tick);
     };
 
     raf = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(raf);
-  }, [visualizer, playing]);
+  }, [visualizerRunning]);
 
   useEffect(() => {
     // A track transition briefly loses the resolved cover URL (the queue entry
@@ -257,7 +272,7 @@ export function AmbientBackdrop({
   const rootClass = [
     styles.ambientGlowLayer,
     visualizer ? styles.ambientVisualizer : "",
-    playing ? "" : styles.ambientGlowPaused,
+    playing && windowVisible ? "" : styles.ambientGlowPaused,
     className,
   ]
     .filter(Boolean)

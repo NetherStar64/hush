@@ -53,17 +53,15 @@ pub async fn download_track(
         ));
     }
 
-    // The shared client has a short request timeout. Downloads can take much
-    // longer, so use a dedicated long-lived client for the transfer.
-    let download_http = reqwest::Client::builder()
-        .user_agent(concat!("hush/", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(60 * 60))
-        .build()?;
     let response = tokio::select! {
         _ = download.cancelled() => {
             return Err(HushError::Other("Download cancelled.".into()));
         }
-        response = download_http.get(url).send() => response?,
+        response = state
+            .http
+            .get(url)
+            .timeout(std::time::Duration::from_secs(60 * 60))
+            .send() => response?,
     };
     if !response.status().is_success() {
         return Err(HushError::Server(format!(
@@ -153,7 +151,12 @@ pub async fn download_track(
             "The downloaded track was empty.".into(),
         ));
     }
-    state.offline.commit_from_part(&track, &tmp, file, bytes)
+    let offline = state.offline.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        offline.commit_from_part(&track, &tmp, file, bytes)
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))?
 }
 
 #[tauri::command]
@@ -172,13 +175,19 @@ pub fn get_offline_track(state: State<'_, AppState>, id: String) -> Option<Offli
 }
 
 #[tauri::command]
-pub fn remove_offline_track(state: State<'_, AppState>, id: String) -> Result<()> {
-    state.offline.remove(&id)
+pub async fn remove_offline_track(state: State<'_, AppState>, id: String) -> Result<()> {
+    let offline = state.offline.clone();
+    tauri::async_runtime::spawn_blocking(move || offline.remove(&id))
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))?
 }
 
 #[tauri::command]
-pub fn clear_offline_tracks(state: State<'_, AppState>) -> Result<OfflineInfo> {
-    state.offline.clear()
+pub async fn clear_offline_tracks(state: State<'_, AppState>) -> Result<OfflineInfo> {
+    let offline = state.offline.clone();
+    tauri::async_runtime::spawn_blocking(move || offline.clear())
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))?
 }
 
 #[tauri::command]

@@ -16,8 +16,9 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use gstreamer as gst;
@@ -49,6 +50,8 @@ const VOCAL_GPU_MODEL_MIN_BYTES: u64 = 160_000_000;
 const VOCAL_GPU_MODEL_SHA256: &str =
     "dc8666f142743b2421a45d33272552eac744052d26f3f1782452eccb0ea786fd";
 const ALIGN_DISK_CACHE_MAX_FILES: usize = 4096;
+const ALIGN_CACHE_PRUNE_INTERVAL: usize = 32;
+const WHISPER_IDLE_TTL: Duration = Duration::from_secs(180);
 
 /// Cap decoded audio at 15 minutes to keep memory bounded on unusually long files.
 const MAX_PCM_SAMPLES: usize = 15 * 60 * SAMPLE_RATE;
@@ -206,6 +209,11 @@ pub struct SyllableAlignDebugResult {
     pub diagnostics: Option<AlignDiagnostics>,
 }
 
+struct WhisperCacheSlot {
+    states: HashMap<AlignModelId, crate::whisper_align::WhisperState>,
+    generation: u64,
+}
+
 /// Manages cached Whisper ONNX models, lazy ONNX Runtime sessions, and
 /// two-tier (RAM + persistent disk) canonical word-level alignment caches.
 #[derive(Clone)]
@@ -213,7 +221,7 @@ pub struct AlignEngine {
     model_dir: PathBuf,
     cache_dir: PathBuf,
     http: reqwest::Client,
-    whisper_states: Arc<Mutex<HashMap<AlignModelId, crate::whisper_align::WhisperState>>>,
+    whisper_states: Arc<Mutex<WhisperCacheSlot>>,
     /// In-memory cache of canonical `Words`-granularity `SyllableAlignDebugResult`,
     /// keyed by `(schema, track_id, model, nw_refine, vocal_filter, vocal_separation, text_hash)`.
     /// Lines, Words, and Syllables outputs are all derived from this single entry.
@@ -222,6 +230,7 @@ pub struct AlignEngine {
     /// Starting a new run (`begin_run`) cancels any previous run's token so rapid
     /// settings changes never clobber an in-flight cancellation.
     active_cancel: Arc<Mutex<Arc<AtomicBool>>>,
+    disk_writes: Arc<AtomicUsize>,
 }
 
 impl AlignEngine {
@@ -230,9 +239,13 @@ impl AlignEngine {
             model_dir: app_data_dir.join("models"),
             cache_dir: app_data_dir.join("align-cache"),
             http,
-            whisper_states: Arc::new(Mutex::new(HashMap::new())),
+            whisper_states: Arc::new(Mutex::new(WhisperCacheSlot {
+                states: HashMap::new(),
+                generation: 0,
+            })),
             result_cache: Arc::new(Mutex::new(HashMap::new())),
             active_cancel: Arc::new(Mutex::new(Arc::new(AtomicBool::new(false)))),
+            disk_writes: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -377,8 +390,11 @@ impl AlignEngine {
                 let final_path = self.cache_dir.join(format!("{key}.json"));
                 if std::fs::write(&tmp_path, json).is_ok() {
                     let _ = std::fs::rename(&tmp_path, &final_path);
+                    let writes = self.disk_writes.fetch_add(1, Ordering::Relaxed) + 1;
+                    if writes.is_multiple_of(ALIGN_CACHE_PRUNE_INTERVAL) {
+                        prune_disk_cache(&self.cache_dir, ALIGN_DISK_CACHE_MAX_FILES);
+                    }
                 }
-                prune_disk_cache(&self.cache_dir, ALIGN_DISK_CACHE_MAX_FILES);
             }
         }
     }
@@ -560,19 +576,27 @@ impl AlignEngine {
         let path = self
             .download_asset_if_missing(app, model_id, filename, url, min_bytes)
             .await?;
-        let mut verified = VERIFIED_VOCAL_MODELS
+        let already_verified = VERIFIED_VOCAL_MODELS
             .get_or_init(|| Mutex::new(HashSet::new()))
             .lock()
-            .map_err(|_| HushError::Other("Vocal model verification lock poisoned.".into()))?;
-        if !verified.contains(&path) {
-            let digest = sha256_file(&path)?;
+            .map_err(|_| HushError::Other("Vocal model verification lock poisoned.".into()))?
+            .contains(&path);
+        if !already_verified {
+            let path_for_hash = path.clone();
+            let digest = tauri::async_runtime::spawn_blocking(move || sha256_file(&path_for_hash))
+                .await
+                .map_err(|e| HushError::Other(e.to_string()))??;
             if digest != expected_sha256 {
-                let _ = std::fs::remove_file(&path);
+                let _ = tokio::fs::remove_file(&path).await;
                 return Err(HushError::Other(format!(
                     "The downloaded {filename} model failed its SHA-256 integrity check. Please retry."
                 )));
             }
-            verified.insert(path.clone());
+            VERIFIED_VOCAL_MODELS
+                .get_or_init(|| Mutex::new(HashSet::new()))
+                .lock()
+                .map_err(|_| HushError::Other("Vocal model verification lock poisoned.".into()))?
+                .insert(path.clone());
         }
         Ok(path)
     }
@@ -650,50 +674,80 @@ impl AlignEngine {
         Ok(pcm)
     }
 
+    fn schedule_whisper_idle_eviction(&self, generation: u64) {
+        let states = Arc::clone(&self.whisper_states);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                tokio::time::sleep(WHISPER_IDLE_TTL).await;
+                if let Ok(mut guard) = states.lock() {
+                    if guard.generation == generation {
+                        guard.states.clear();
+                    }
+                }
+            });
+        }
+    }
+
     fn with_whisper_state<T>(
         &self,
         paths: &crate::whisper_align::WhisperAssetPaths,
         f: impl FnOnce(&mut crate::whisper_align::WhisperState) -> Result<T>,
     ) -> Result<T> {
         let key = paths.variant.model_id();
-        let mut guard = self
-            .whisper_states
-            .lock()
-            .map_err(|_| HushError::Other("Whisper session lock poisoned.".into()))?;
-        if let std::collections::hash_map::Entry::Vacant(entry) = guard.entry(key) {
-            shared_ort_env()?;
-            let threads = std::thread::available_parallelism()
-                .map(|n| n.get().clamp(2, 6))
-                .unwrap_or(4);
-            let encoder = Session::builder()
-                .map_err(|e| HushError::Other(format!("Whisper encoder builder failed: {e}")))?
-                .with_optimization_level(GraphOptimizationLevel::Level3)
-                .map_err(|e| HushError::Other(format!("Whisper encoder opt failed: {e}")))?
-                .with_intra_threads(threads)
-                .map_err(|e| HushError::Other(format!("Whisper encoder threads failed: {e}")))?
-                .commit_from_file(&paths.encoder)
-                .map_err(|e| HushError::Other(format!("Failed to load Whisper encoder: {e}")))?;
-            let decoder = Session::builder()
-                .map_err(|e| HushError::Other(format!("Whisper decoder builder failed: {e}")))?
-                .with_optimization_level(GraphOptimizationLevel::Level3)
-                .map_err(|e| HushError::Other(format!("Whisper decoder opt failed: {e}")))?
-                .with_intra_threads(threads)
-                .map_err(|e| HushError::Other(format!("Whisper decoder threads failed: {e}")))?
-                .commit_from_file(&paths.decoder)
-                .map_err(|e| HushError::Other(format!("Failed to load Whisper decoder: {e}")))?;
-            let tokenizer =
-                crate::whisper_align::WhisperTokenizer::load(&paths.vocab, &paths.merges)?;
-            entry.insert(crate::whisper_align::WhisperState {
-                variant: paths.variant,
-                encoder,
-                decoder,
-                tokenizer,
-            });
-        }
-        let state = guard
-            .get_mut(&key)
-            .ok_or_else(|| HushError::Other("Whisper state unavailable.".into()))?;
-        f(state)
+        let (result, generation) = {
+            let mut guard = self
+                .whisper_states
+                .lock()
+                .map_err(|_| HushError::Other("Whisper session lock poisoned.".into()))?;
+            if !guard.states.contains_key(&key) {
+                // Keep at most one Whisper model loaded in RAM at a time.
+                guard.states.clear();
+                shared_ort_env()?;
+                let threads = std::thread::available_parallelism()
+                    .map(|n| n.get().clamp(2, 6))
+                    .unwrap_or(4);
+                let encoder = Session::builder()
+                    .map_err(|e| HushError::Other(format!("Whisper encoder builder failed: {e}")))?
+                    .with_optimization_level(GraphOptimizationLevel::Level3)
+                    .map_err(|e| HushError::Other(format!("Whisper encoder opt failed: {e}")))?
+                    .with_intra_threads(threads)
+                    .map_err(|e| HushError::Other(format!("Whisper encoder threads failed: {e}")))?
+                    .commit_from_file(&paths.encoder)
+                    .map_err(|e| {
+                        HushError::Other(format!("Failed to load Whisper encoder: {e}"))
+                    })?;
+                let decoder = Session::builder()
+                    .map_err(|e| HushError::Other(format!("Whisper decoder builder failed: {e}")))?
+                    .with_optimization_level(GraphOptimizationLevel::Level3)
+                    .map_err(|e| HushError::Other(format!("Whisper decoder opt failed: {e}")))?
+                    .with_intra_threads(threads)
+                    .map_err(|e| HushError::Other(format!("Whisper decoder threads failed: {e}")))?
+                    .commit_from_file(&paths.decoder)
+                    .map_err(|e| {
+                        HushError::Other(format!("Failed to load Whisper decoder: {e}"))
+                    })?;
+                let tokenizer =
+                    crate::whisper_align::WhisperTokenizer::load(&paths.vocab, &paths.merges)?;
+                guard.states.insert(
+                    key,
+                    crate::whisper_align::WhisperState {
+                        variant: paths.variant,
+                        encoder,
+                        decoder,
+                        tokenizer,
+                    },
+                );
+            }
+            guard.generation = guard.generation.wrapping_add(1);
+            let gen = guard.generation;
+            let state = guard
+                .states
+                .get_mut(&key)
+                .ok_or_else(|| HushError::Other("Whisper state unavailable.".into()))?;
+            (f(state), gen)
+        };
+        self.schedule_whisper_idle_eviction(generation);
+        result
     }
 
     /// Run Whisper line-by-line forced alignment on `audio_uri` for `plain_lines`,
@@ -1457,8 +1511,8 @@ fn separate_vocals_16k(
     drop(audio);
     let vocals = sink.into_audio_buffer()?;
     let mono = vocals
-        .resample(SAMPLE_RATE as u32)
-        .and_then(|buffer| buffer.convert_channels(1))
+        .convert_channels(1)
+        .and_then(|buffer| buffer.resample(SAMPLE_RATE as u32))
         .map_err(|e| HushError::Other(format!("Could not prepare separated vocals: {e}")))?;
     Ok(mono.data.row(0).to_vec())
 }
@@ -1588,21 +1642,27 @@ fn decode_pcm_f32(
 
     let pcm_acc: Arc<Mutex<Vec<f32>>> =
         Arc::new(Mutex::new(Vec::with_capacity(sample_rate * channels * 180)));
+    let reached_max = Arc::new(AtomicBool::new(false));
     let pcm_probe = Arc::clone(&pcm_acc);
+    let reached_probe = Arc::clone(&reached_max);
     let src_pad = filter
         .static_pad("src")
         .ok_or_else(|| HushError::Other("capsfilter has no src pad".into()))?;
     src_pad.add_probe(gst::PadProbeType::BUFFER, move |_pad, info| {
+        if reached_probe.load(Ordering::Relaxed) {
+            return gst::PadProbeReturn::Drop;
+        }
         if let Some(buffer) = info.buffer() {
             if let Ok(map) = buffer.map_readable() {
                 if let Ok(mut guard) = pcm_probe.lock() {
                     if guard.len() < max_samples {
-                        for &bytes in map.as_slice().as_chunks::<4>().0 {
-                            guard.push(f32::from_le_bytes(bytes));
-                            if guard.len() >= max_samples {
-                                break;
-                            }
-                        }
+                        let remaining = max_samples - guard.len();
+                        let chunks = map.as_slice().as_chunks::<4>().0;
+                        let take = chunks.len().min(remaining);
+                        guard.extend(chunks[..take].iter().map(|&b| f32::from_le_bytes(b)));
+                    }
+                    if guard.len() >= max_samples {
+                        reached_probe.store(true, Ordering::Release);
                     }
                 }
             }
@@ -1615,27 +1675,32 @@ fn decode_pcm_f32(
         .map_err(|e| HushError::Other(format!("Failed to start audio decode pipeline: {e}")))?;
 
     if let Some(bus) = pipeline.bus() {
-        for msg in bus.iter_timed(gst::ClockTime::from_seconds(60)) {
-            match msg.view() {
-                gst::MessageView::Eos(_) => break,
-                gst::MessageView::Error(err) => {
-                    let _ = pipeline.set_state(gst::State::Null);
-                    return Err(HushError::Other(format!(
-                        "Audio decode error: {}",
-                        err.error()
-                    )));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if reached_max.load(Ordering::Acquire) || Instant::now() >= deadline {
+                break;
+            }
+            if let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(50)) {
+                match msg.view() {
+                    gst::MessageView::Eos(_) => break,
+                    gst::MessageView::Error(err) => {
+                        let _ = pipeline.set_state(gst::State::Null);
+                        return Err(HushError::Other(format!(
+                            "Audio decode error: {}",
+                            err.error()
+                        )));
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
     }
     let _ = pipeline.set_state(gst::State::Null);
 
-    let pcm = pcm_acc
+    let mut guard = pcm_acc
         .lock()
-        .map_err(|_| HushError::Other("PCM buffer lock poisoned.".into()))?
-        .clone();
-    Ok(pcm)
+        .map_err(|_| HushError::Other("PCM buffer lock poisoned.".into()))?;
+    Ok(std::mem::take(&mut *guard))
 }
 
 fn fold_latin(ch: char) -> char {

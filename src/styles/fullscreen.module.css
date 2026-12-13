@@ -59,6 +59,10 @@
   transform: translateY(-10px);
   pointer-events: none;
 }
+.topHidden .topActions {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
 .topActions {
   display: flex;
   align-items: center;
@@ -260,6 +264,11 @@
   animation: ambientGrainJitter 0.42s steps(1) infinite;
 }
 
+:global([data-eco-mode="true"]) .ambientGrain {
+  animation: none;
+  will-change: auto;
+}
+
 @keyframes ambientGrainJitter {
   0% {
     transform: translate3d(0, 0, 0);
@@ -401,6 +410,10 @@
   opacity: 0;
   transform: translateY(-10px);
   pointer-events: none;
+}
+.topHidden .topActions {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .ambientBody {
@@ -700,9 +713,23 @@
   opacity: 0.78;
 }
 .visualizerMode .ambientLyricsBody [data-interlude="true"][data-line-state="active"] {
+  position: relative;
   transform: translate3d(0, 0, 0) scale(calc(1 + var(--vis-kick, 0) * 0.08));
-  filter: blur(0)
-    drop-shadow(0 0 calc(10px + var(--vis-kick, 0) * 20px) rgba(255, 255, 255, 0.45));
+  filter: blur(0) drop-shadow(0 0 12px rgba(255, 255, 255, 0.35));
+}
+.visualizerMode .ambientLyricsBody [data-interlude="true"][data-line-state="active"]::after {
+  content: "";
+  position: absolute;
+  inset: -14px -24px;
+  border-radius: 999px;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(255, 255, 255, 0.32) 0%,
+    rgba(255, 255, 255, 0) 70%
+  );
+  opacity: var(--vis-kick, 0);
+  will-change: opacity;
 }
 .visualizerMode .ambientLyricsBody [data-lyrics-credits="true"] {
   align-self: center;
@@ -737,16 +764,28 @@
   }
 }
 .visualizerCenterArt {
+  position: relative;
   width: clamp(148px, 19vw, 230px);
   aspect-ratio: 1;
   border-radius: 18px;
-  overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow:
-    0 24px 64px rgba(0, 0, 0, 0.52),
-    0 0 calc(24px + var(--vis-kick, 0) * 44px) rgba(255, 255, 255, calc(0.06 + var(--vis-kick, 0) * 0.14));
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);
   transform: scale(calc(0.96 + var(--vis-kick, 0) * 0.045));
   transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.visualizerCenterArt > * {
+  border-radius: inherit;
+}
+.visualizerCenterArt::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: -1;
+  box-shadow: 0 0 56px rgba(255, 255, 255, 0.2);
+  opacity: calc(0.3 + var(--vis-kick, 0) * 0.7);
+  will-change: opacity;
 }
 .visualizerCenterArtPlaying {
   transform: scale(calc(1 + var(--vis-kick, 0) * 0.045));

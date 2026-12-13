@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useWindowInFocus } from "../../lib/hooks";
 import { api } from "../../lib/ipc";
+import { useEcoMode, useWindowVisible } from "../../lib/power";
 import { setActiveSinger } from "../../lib/visualizerSignals";
 import {
   cachedLyrics,
@@ -88,6 +89,9 @@ interface LineRuntime {
   settling: boolean;
   sungAt?: number;
   sweep: LineSweep | null;
+  sweepInputs: SweepWordInput[] | null;
+  sweepWordNodes: WordDomNode[] | null;
+  sweepWordCount: number;
 }
 
 interface LyricsPanelProps {
@@ -115,7 +119,12 @@ export function LyricsPanel({
   active = true,
 }: LyricsPanelProps) {
   const windowInFocus = useWindowInFocus();
+  const windowVisible = useWindowVisible();
+  const ecoMode = useEcoMode();
   const lyricsInFocus = active && windowInFocus;
+  const lyricsVisible = active && windowVisible;
+  const ecoModeRef = useRef(ecoMode);
+  ecoModeRef.current = ecoMode;
   const duration = usePlayer((state) => state.duration);
   const track = usePlayer((state) => state.track);
   const status = usePlayer((state) => state.status);
@@ -556,6 +565,11 @@ export function LyricsPanel({
   useEffect(() => {
     if (!items.length) return;
 
+    if (!lyricsVisible) {
+      wakeLoopRef.current = null;
+      return;
+    }
+
     const reducedMotion =
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -564,11 +578,18 @@ export function LyricsPanel({
     const getRuntime = (idx: number): LineRuntime => {
       let rt = runtimes.get(idx);
       if (!rt) {
-        rt = { settling: false, sweep: null };
+        rt = {
+          settling: false,
+          sweep: null,
+          sweepInputs: null,
+          sweepWordNodes: null,
+          sweepWordCount: 0,
+        };
         runtimes.set(idx, rt);
       }
       return rt;
     };
+    const states: LineState[] = new Array(items.length);
 
     // Invalidate cached line sweeps on container resize
     const resizeObserver =
@@ -714,10 +735,35 @@ export function LyricsPanel({
         letters: n.letters,
       }));
 
+    const getSweepInputs = (
+      rt: LineRuntime,
+      wordNodes: WordDomNode[],
+    ): SweepWordInput[] => {
+      if (
+        rt.sweepInputs &&
+        rt.sweepWordNodes === wordNodes &&
+        rt.sweepWordCount === wordNodes.length
+      ) {
+        return rt.sweepInputs;
+      }
+      const inputs = buildSweepInputs(wordNodes);
+      rt.sweepInputs = inputs;
+      rt.sweepWordNodes = wordNodes;
+      rt.sweepWordCount = wordNodes.length;
+      return inputs;
+    };
+
+    let lastPaintAt = 0;
     const tick = () => {
       rafId = 0;
       const playing = usePlayer.getState().status === "playing";
       const now = performance.now();
+      // Pace active lyrics to ~30 fps in Eco Mode.
+      if (ecoModeRef.current && playing && lastPaintAt > 0 && now - lastPaintAt < 30) {
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+      lastPaintAt = now;
       const clock = clockRef.current;
       const dtMs = Math.min(Math.max(1, now - clock.lastFrameAt), 64);
       const dt = dtMs / 1000;
@@ -741,24 +787,13 @@ export function LyricsPanel({
       }
 
       const pos = clock.smoothMs + SYNC_TIME_OFFSET_MS;
-
-      // Re-enable depth blur once manual scroll hold expires
       const scroller = scrollerRef.current;
-      if (
-        scroller &&
-        manualScrollUntilRef.current > 0 &&
-        now > manualScrollUntilRef.current
-      ) {
-        manualScrollUntilRef.current = 0;
-        scroller.classList.remove(styles.hideLineBlur);
-      }
 
       // 1. Determine line states & primary scroll/blur focus
       let primaryFocus = -1;
       let fallbackActive = -1;
       let nextUpcoming = -1;
 
-      const states: LineState[] = new Array(items.length);
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
         const st = getElementState(pos, item.startMs, item.endMs);
@@ -784,7 +819,47 @@ export function LyricsPanel({
               ? nextUpcoming
               : items.length - 1;
 
-      // 2. Apply progressive text-shadow depth blur whenever focus changes
+      // 2. Layout READ phase (before any DOM writes to avoid forced reflows)
+      let scrollTarget: number | null = null;
+      if (
+        focusIndex >= 0 &&
+        focusIndex !== lastScrolledIndexRef.current &&
+        now > manualScrollUntilRef.current &&
+        scroller
+      ) {
+        const focusEl = lineElsRef.current.get(focusIndex);
+        if (focusEl) {
+          lastScrolledIndexRef.current = focusIndex;
+          scrollTarget =
+            focusEl.offsetTop -
+            scroller.clientHeight * 0.42 +
+            focusEl.offsetHeight / 2;
+        }
+      }
+
+      for (let i = 0; i < items.length; i += 1) {
+        if (states[i] !== "Active" || items[i].kind === "interlude") continue;
+        const wordNodes = lineWordsRef.current.get(i);
+        if (!wordNodes?.length) continue;
+        const rt = getRuntime(i);
+        const sweepInputs = getSweepInputs(rt, wordNodes);
+        if (rt.settling || !rt.sweep || rt.sweep.spans.length !== wordNodes.length) {
+          rt.sweep = measureLineSweep(sweepInputs);
+        }
+      }
+
+      // 3. DOM WRITE phase
+      // Re-enable depth blur once manual scroll hold expires
+      if (
+        scroller &&
+        manualScrollUntilRef.current > 0 &&
+        now > manualScrollUntilRef.current
+      ) {
+        manualScrollUntilRef.current = 0;
+        scroller.classList.remove(styles.hideLineBlur);
+      }
+
+      // Apply progressive text-shadow depth blur whenever focus changes
       if (focusIndex !== lastBlurFocus) {
         lastBlurFocus = focusIndex;
         const focusItem = focusIndex >= 0 ? items[focusIndex] : undefined;
@@ -805,25 +880,11 @@ export function LyricsPanel({
         }
       }
 
-      // 3. Auto-scroll to focus line
-      if (
-        focusIndex >= 0 &&
-        focusIndex !== lastScrolledIndexRef.current &&
-        now > manualScrollUntilRef.current &&
-        scroller
-      ) {
-        const focusEl = lineElsRef.current.get(focusIndex);
-        if (focusEl) {
-          lastScrolledIndexRef.current = focusIndex;
-          const target =
-            focusEl.offsetTop -
-            scroller.clientHeight * 0.42 +
-            focusEl.offsetHeight / 2;
-          scroller.scrollTo({
-            top: Math.max(0, target),
-            behavior: reducedMotion ? "auto" : "smooth",
-          });
-        }
+      if (scrollTarget !== null && scroller) {
+        scroller.scrollTo({
+          top: Math.max(0, scrollTarget),
+          behavior: reducedMotion ? "auto" : "smooth",
+        });
       }
 
       // 4. Animate each line (Active / NotSung / Sung + Settling)
@@ -836,17 +897,15 @@ export function LyricsPanel({
 
         const state = states[i];
         const rt = getRuntime(i);
+        const prevState = rt.animatedState;
 
-        if (rt.animatedState !== state) {
-          if (rt.animatedState === "Active" && state !== "Sung") {
+        if (prevState !== state) {
+          if ((prevState === "Active" || rt.settling) && state === "NotSung") {
             rt.sweep = null;
           }
-          if (rt.settling && state !== "Sung") {
-            rt.sweep = null;
-          }
-          rt.settling = state === "Sung" && rt.animatedState === "Active";
+          rt.settling = state === "Sung" && prevState === "Active";
           rt.sungAt =
-            state === "Sung" && rt.animatedState === "Active" ? pos : undefined;
+            state === "Sung" && prevState === "Active" ? pos : undefined;
           rt.animatedState = state;
           el.classList.toggle(styles.lineSettling, rt.settling);
         }
@@ -891,10 +950,7 @@ export function LyricsPanel({
         if (!wordNodes?.length) continue;
 
         if (state === "Active") {
-          const sweepInputs = buildSweepInputs(wordNodes);
-          if (!rt.sweep || rt.sweep.spans.length !== wordNodes.length) {
-            rt.sweep = measureLineSweep(sweepInputs);
-          }
+          const sweepInputs = getSweepInputs(rt, wordNodes);
           if (rt.sweep) {
             updateLineSweep(rt.sweep, sweepInputs, pos);
           }
@@ -1045,7 +1101,7 @@ export function LyricsPanel({
           } else {
             anySettling = true;
           }
-        } else if (state === "NotSung") {
+        } else if (state === "NotSung" && prevState !== "NotSung") {
           // Ensure words/letters reset cleanly when seeking backwards
           for (const wn of wordNodes) {
             if (wn.el.style.transform) wn.el.style.transform = "";
@@ -1089,7 +1145,7 @@ export function LyricsPanel({
       resizeObserver?.disconnect();
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [items, status]);
+  }, [items, status, lyricsVisible]);
 
   const handleLineClick = (startMs: number) => {
     manualScrollUntilRef.current = 0;

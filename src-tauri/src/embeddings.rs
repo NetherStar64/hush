@@ -10,17 +10,18 @@
 //! footprint (~4× smaller than raw f32 with >0.9999 cosine fidelity) and kept
 //! dequantized in memory for instant dot-product similarity in `recommend.rs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
-use rustfft::{num_complex::Complex, FftPlanner};
+use rustfft::{num_complex::Complex, Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
@@ -44,6 +45,8 @@ const MAX_PATCHES: usize = 16;
 /// Middle slice window before mel extraction (~45 seconds).
 const MAX_WINDOW_SAMPLES: usize = 45 * SAMPLE_RATE;
 pub const EMBEDDING_DIM: usize = 1280;
+const BATCH_PERSIST_INTERVAL: usize = 15;
+const SESSION_IDLE_TTL: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,10 +107,10 @@ fn quantize_unit_vec(vec: &[f32]) -> QuantizedVector {
     QuantizedVector { scale, data }
 }
 
-fn dequantize_unit_vec(q: &QuantizedVector) -> Vec<f32> {
+fn dequantize_unit_vec(q: &QuantizedVector) -> Arc<[f32]> {
     let mut out: Vec<f32> = q.data.iter().map(|&b| b as f32 * q.scale).collect();
     l2_normalize(&mut out);
-    out
+    Arc::from(out)
 }
 
 fn l2_normalize(vec: &mut [f32]) {
@@ -119,15 +122,38 @@ fn l2_normalize(vec: &mut [f32]) {
     }
 }
 
+struct SessionSlot {
+    session: Option<Session>,
+    generation: u64,
+}
+
 pub struct EmbeddingEngine {
     model_path: PathBuf,
     cache_path: PathBuf,
     http: reqwest::Client,
-    session: Mutex<Option<Session>>,
-    vectors: Mutex<HashMap<String, Vec<f32>>>,
+    session: Arc<Mutex<SessionSlot>>,
+    vectors: Mutex<Arc<HashMap<String, Arc<[f32]>>>>,
+    persist_lock: Mutex<()>,
+    loaded: AtomicBool,
+    ready_signal: (Mutex<bool>, Condvar),
     download_lock: tokio::sync::Mutex<()>,
     batch_running: Arc<AtomicBool>,
     batch_cancel: Arc<AtomicBool>,
+}
+
+fn load_vectors_from_disk(cache_path: &std::path::Path) -> HashMap<String, Arc<[f32]>> {
+    std::fs::read_to_string(cache_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<PersistedEmbeddings>(&raw).ok())
+        .map(|persisted| {
+            persisted
+                .vectors
+                .into_iter()
+                .filter(|(_, q)| q.data.len() == EMBEDDING_DIM)
+                .map(|(id, q)| (id, dequantize_unit_vec(&q)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl EmbeddingEngine {
@@ -137,29 +163,83 @@ impl EmbeddingEngine {
             .join("discogs-effnet")
             .join(EFFNET_MODEL_FILENAME);
         let cache_path = app_data_dir.join(EMBEDDINGS_FILE);
-
-        let vectors = std::fs::read_to_string(&cache_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<PersistedEmbeddings>(&raw).ok())
-            .map(|persisted| {
-                persisted
-                    .vectors
-                    .into_iter()
-                    .filter(|(_, q)| q.data.len() == EMBEDDING_DIM)
-                    .map(|(id, q)| (id, dequantize_unit_vec(&q)))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let vectors = load_vectors_from_disk(&cache_path);
 
         Self {
             model_path,
             cache_path,
             http,
-            session: Mutex::new(None),
-            vectors: Mutex::new(vectors),
+            session: Arc::new(Mutex::new(SessionSlot {
+                session: None,
+                generation: 0,
+            })),
+            vectors: Mutex::new(Arc::new(vectors)),
+            persist_lock: Mutex::new(()),
+            loaded: AtomicBool::new(true),
+            ready_signal: (Mutex::new(true), Condvar::new()),
             download_lock: tokio::sync::Mutex::new(()),
             batch_running: Arc::new(AtomicBool::new(false)),
             batch_cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Create an engine whose disk cache is loaded asynchronously on a background thread.
+    /// Any method reading or writing vectors transparently waits if loading is still in progress.
+    pub fn load_in_background(app_data_dir: PathBuf, http: reqwest::Client) -> Arc<Self> {
+        let model_path = app_data_dir
+            .join("models")
+            .join("discogs-effnet")
+            .join(EFFNET_MODEL_FILENAME);
+        let cache_path = app_data_dir.join(EMBEDDINGS_FILE);
+
+        let engine = Arc::new(Self {
+            model_path,
+            cache_path: cache_path.clone(),
+            http,
+            session: Arc::new(Mutex::new(SessionSlot {
+                session: None,
+                generation: 0,
+            })),
+            vectors: Mutex::new(Arc::new(HashMap::new())),
+            persist_lock: Mutex::new(()),
+            loaded: AtomicBool::new(false),
+            ready_signal: (Mutex::new(false), Condvar::new()),
+            download_lock: tokio::sync::Mutex::new(()),
+            batch_running: Arc::new(AtomicBool::new(false)),
+            batch_cancel: Arc::new(AtomicBool::new(false)),
+        });
+
+        let bg = Arc::clone(&engine);
+        std::thread::spawn(move || {
+            let vectors = load_vectors_from_disk(&cache_path);
+            if let Ok(mut guard) = bg.vectors.lock() {
+                *guard = Arc::new(vectors);
+            }
+            let (lock, cvar) = &bg.ready_signal;
+            if let Ok(mut ready) = lock.lock() {
+                *ready = true;
+                bg.loaded.store(true, Ordering::Release);
+                cvar.notify_all();
+            } else {
+                bg.loaded.store(true, Ordering::Release);
+            }
+        });
+
+        engine
+    }
+
+    fn wait_ready(&self) {
+        if self.loaded.load(Ordering::Acquire) {
+            return;
+        }
+        let (lock, cvar) = &self.ready_signal;
+        if let Ok(mut ready) = lock.lock() {
+            while !*ready {
+                match cvar.wait(ready) {
+                    Ok(g) => ready = g,
+                    Err(_) => break,
+                }
+            }
         }
     }
 
@@ -171,6 +251,7 @@ impl EmbeddingEngine {
     }
 
     pub fn status(&self) -> Result<EmbeddingStatus> {
+        self.wait_ready();
         let meta = self.model_path.metadata().ok();
         let model_size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
         let model_ready = meta
@@ -190,11 +271,24 @@ impl EmbeddingEngine {
         })
     }
 
-    pub fn snapshot(&self) -> HashMap<String, Vec<f32>> {
-        self.vectors.lock().map(|g| g.clone()).unwrap_or_default()
+    pub fn snapshot(&self) -> Arc<HashMap<String, Arc<[f32]>>> {
+        self.wait_ready();
+        self.vectors
+            .lock()
+            .map(|g| Arc::clone(&g))
+            .unwrap_or_else(|_| Arc::new(HashMap::new()))
+    }
+
+    pub fn embedded_ids(&self) -> HashSet<String> {
+        self.wait_ready();
+        self.vectors
+            .lock()
+            .map(|g| g.keys().cloned().collect())
+            .unwrap_or_default()
     }
 
     pub fn has_embedding(&self, song_id: &str) -> bool {
+        self.wait_ready();
         self.vectors
             .lock()
             .map(|g| g.contains_key(song_id))
@@ -279,7 +373,8 @@ impl EmbeddingEngine {
 
     pub fn delete_model(&self) -> Result<EmbeddingStatus> {
         if let Ok(mut guard) = self.session.lock() {
-            *guard = None;
+            guard.session = None;
+            guard.generation = guard.generation.wrapping_add(1);
         }
         match std::fs::remove_file(&self.model_path) {
             Ok(()) => {}
@@ -290,6 +385,11 @@ impl EmbeddingEngine {
     }
 
     pub fn clear_embeddings(&self) -> Result<EmbeddingStatus> {
+        self.wait_ready();
+        let _persist_guard = self
+            .persist_lock
+            .lock()
+            .map_err(|_| HushError::Other("Embeddings persist lock poisoned.".into()))?;
         let mut guard = self
             .vectors
             .lock()
@@ -299,14 +399,24 @@ impl EmbeddingEngine {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
-        guard.clear();
+        Arc::make_mut(&mut *guard).clear();
         drop(guard);
+        drop(_persist_guard);
         self.status()
     }
 
     /// Compute and persist the Discogs-EffNet embedding for one track (blocking).
     /// Returns `Ok(true)` if newly computed, `Ok(false)` if already cached.
     pub fn embed_track_blocking(&self, song_id: &str, audio_uri: &str) -> Result<bool> {
+        let computed = self.embed_track_inner(song_id, audio_uri, true)?;
+        if computed && !self.batch_running.load(Ordering::Relaxed) {
+            self.schedule_idle_session_release();
+        }
+        Ok(computed)
+    }
+
+    fn embed_track_inner(&self, song_id: &str, audio_uri: &str, persist: bool) -> Result<bool> {
+        self.wait_ready();
         if self.has_embedding(song_id) {
             return Ok(false);
         }
@@ -334,10 +444,56 @@ impl EmbeddingEngine {
                 .vectors
                 .lock()
                 .map_err(|_| HushError::Other("Embeddings lock poisoned.".into()))?;
-            guard.insert(song_id.to_string(), embedding);
-            self.persist_locked(&guard)?;
+            Arc::make_mut(&mut *guard).insert(song_id.to_string(), Arc::from(embedding));
+        }
+        if persist {
+            self.persist_latest()?;
         }
         Ok(true)
+    }
+
+    fn flush_embeddings(&self) -> Result<()> {
+        self.persist_latest()
+    }
+
+    fn persist_latest(&self) -> Result<()> {
+        let _persist_guard = self
+            .persist_lock
+            .lock()
+            .map_err(|_| HushError::Other("Embeddings persist lock poisoned.".into()))?;
+        let snapshot = self.snapshot();
+        self.persist_snapshot(&snapshot)
+    }
+
+    fn schedule_idle_session_release(&self) {
+        let gen = match self.session.lock() {
+            Ok(guard) => {
+                if guard.session.is_none() {
+                    return;
+                }
+                guard.generation
+            }
+            Err(_) => return,
+        };
+        let session = Arc::clone(&self.session);
+        let batch_running = Arc::clone(&self.batch_running);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                tokio::time::sleep(SESSION_IDLE_TTL).await;
+                if batch_running.load(Ordering::Relaxed) {
+                    return;
+                }
+                if let Ok(mut guard) = session.lock() {
+                    if guard.generation == gen {
+                        guard.session = None;
+                    }
+                }
+            });
+        } else if let Ok(mut guard) = self.session.lock() {
+            if guard.generation == gen {
+                guard.session = None;
+            }
+        }
     }
 
     /// Run batch embedding over a list of tracks in the background, emitting
@@ -368,6 +524,7 @@ impl EmbeddingEngine {
             let mut embedded = 0usize;
             let mut skipped = 0usize;
             let mut failed = 0usize;
+            let mut dirty_since_flush = 0usize;
 
             let _ = app.emit(
                 "embedding://batch-progress",
@@ -399,19 +556,32 @@ impl EmbeddingEngine {
                     },
                 );
 
-                match engine.embed_track_blocking(&item.song_id, &item.audio_uri) {
-                    Ok(true) => embedded += 1,
+                match engine.embed_track_inner(&item.song_id, &item.audio_uri, false) {
+                    Ok(true) => {
+                        embedded += 1;
+                        dirty_since_flush += 1;
+                        if dirty_since_flush >= BATCH_PERSIST_INTERVAL
+                            && engine.flush_embeddings().is_ok()
+                        {
+                            dirty_since_flush = 0;
+                        }
+                    }
                     Ok(false) => skipped += 1,
                     Err(_) => failed += 1,
                 }
                 done += 1;
             }
 
+            if dirty_since_flush > 0 {
+                let _ = engine.flush_embeddings();
+            }
+
             engine.batch_running.store(false, Ordering::SeqCst);
             engine.batch_cancel.store(false, Ordering::SeqCst);
             // Release ONNX session memory after a batch finishes.
             if let Ok(mut guard) = engine.session.lock() {
-                *guard = None;
+                guard.session = None;
+                guard.generation = guard.generation.wrapping_add(1);
             }
 
             let _ = app.emit(
@@ -436,7 +606,7 @@ impl EmbeddingEngine {
             .session
             .lock()
             .map_err(|_| HushError::Other("EffNet session lock poisoned.".into()))?;
-        if guard.is_none() {
+        if guard.session.is_none() {
             crate::align::shared_ort_env()?;
             let threads = std::thread::available_parallelism()
                 .map(|n| n.get().clamp(2, 4))
@@ -449,10 +619,12 @@ impl EmbeddingEngine {
                 .map_err(|e| HushError::Other(format!("EffNet threads failed: {e}")))?
                 .commit_from_file(&self.model_path)
                 .map_err(|e| HushError::Other(format!("Failed to load Discogs-EffNet: {e}")))?;
-            *guard = Some(session);
+            guard.session = Some(session);
         }
+        guard.generation = guard.generation.wrapping_add(1);
 
         let session = guard
+            .session
             .as_mut()
             .ok_or_else(|| HushError::Other("EffNet session unavailable.".into()))?;
 
@@ -503,7 +675,7 @@ impl EmbeddingEngine {
         Ok(avg)
     }
 
-    fn persist_locked(&self, vectors: &HashMap<String, Vec<f32>>) -> Result<()> {
+    fn persist_snapshot(&self, vectors: &HashMap<String, Arc<[f32]>>) -> Result<()> {
         if let Some(parent) = self.cache_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -569,6 +741,30 @@ fn build_mel_filterbank() -> Vec<Vec<(usize, f32)>> {
     bank
 }
 
+struct EffnetDsp {
+    hann: Vec<f32>,
+    filterbank: Vec<Vec<(usize, f32)>>,
+    fft: Arc<dyn Fft<f32>>,
+}
+
+static EFFNET_DSP: OnceLock<EffnetDsp> = OnceLock::new();
+
+fn effnet_dsp() -> &'static EffnetDsp {
+    EFFNET_DSP.get_or_init(|| {
+        let hann = (0..FRAME_SIZE)
+            .map(|i| 0.5 * (1.0 - (2.0 * PI * i as f32 / FRAME_SIZE as f32).cos()))
+            .collect();
+        let filterbank = build_mel_filterbank();
+        let mut planner = FftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(FRAME_SIZE);
+        EffnetDsp {
+            hann,
+            filterbank,
+            fft,
+        }
+    })
+}
+
 /// Compute Essentia-compatible `[n_patches, 128, 96]` log-mel spectrogram patches
 /// from 16 kHz mono f32 PCM.
 pub fn compute_effnet_patches(pcm: &[f32]) -> (usize, Vec<f32>) {
@@ -589,13 +785,10 @@ pub fn compute_effnet_patches(pcm: &[f32]) -> (usize, Vec<f32>) {
         return (0, Vec::new());
     }
 
-    let hann: Vec<f32> = (0..FRAME_SIZE)
-        .map(|i| 0.5 * (1.0 - (2.0 * PI * i as f32 / FRAME_SIZE as f32).cos()))
-        .collect();
-    let filterbank = build_mel_filterbank();
-
-    let mut planner = FftPlanner::<f32>::new();
-    let fft = planner.plan_fft_forward(FRAME_SIZE);
+    let dsp = effnet_dsp();
+    let hann = &dsp.hann;
+    let filterbank = &dsp.filterbank;
+    let fft = &dsp.fft;
     let mut buf = vec![Complex::new(0.0_f32, 0.0_f32); FRAME_SIZE];
     let mut power = vec![0.0_f32; N_BINS];
     let mut frames = Vec::with_capacity(n_frames * N_MELS);
@@ -609,7 +802,7 @@ pub fn compute_effnet_patches(pcm: &[f32]) -> (usize, Vec<f32>) {
         for (dst, c) in power.iter_mut().zip(buf.iter().take(N_BINS)) {
             *dst = c.re * c.re + c.im * c.im;
         }
-        for band in &filterbank {
+        for band in filterbank {
             let mut energy = 0.0_f32;
             for &(bin, w) in band {
                 energy += power[bin] * w;

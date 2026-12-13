@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc::Receiver, Arc, Mutex};
+use std::sync::{mpsc::Receiver, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use gstreamer as gst;
@@ -16,12 +16,14 @@ use crate::player::waveform::WaveformHandle;
 use super::{Command, PlaybackStatus, PlayerSnapshot, TrackInfo};
 
 const POSITION_INTERVAL: Duration = Duration::from_millis(200);
+const BACKGROUND_POSITION_INTERVAL: Duration = Duration::from_millis(1000);
+const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const PAUSED_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const MPRIS_POSITION_INTERVAL: Duration = Duration::from_millis(1000);
 const DISCORD_REFRESH: Duration = Duration::from_secs(12);
 const LEVELS_INTERVAL: Duration = Duration::from_millis(40);
 const SPECTRUM_INTERVAL: Duration = Duration::from_millis(40);
 const PLAYBACK_POLL_INTERVAL: Duration = Duration::from_millis(16);
-const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(60);
 const TICK_INTERVAL: Duration = Duration::from_millis(60);
 const SPECTRUM_BANDS: u32 = 512;
 const SPECTRUM_OUTPUT_BANDS: usize = 5;
@@ -187,6 +189,8 @@ struct Engine {
     rg_el: Option<gst::Element>,
     eq_preamp_el: Option<gst::Element>,
     eq_el: Option<gst::Element>,
+    level_el: Option<gst::Element>,
+    spectrum_el: Option<gst::Element>,
     eq_applied: Option<AppliedEqState>,
     uri: Option<String>,
 
@@ -222,6 +226,15 @@ struct Engine {
     last_levels: Option<(f64, f64)>,
     last_level_emit: Instant,
 
+    ui_visible: bool,
+    spectrum_requested: bool,
+    /// Shared lock-free gate read by the `spec_queue` pad probe so the FFT
+    /// branch drops buffers before `audioconvert`/`spectrum` whenever no
+    /// visible UI needs spectrum data.
+    spectrum_active: Arc<AtomicBool>,
+    spectrum_dirty: bool,
+    spectrum_mags_buf: Vec<f64>,
+    spectrum_power_buf: Vec<f64>,
     last_spectrum: [f32; SPECTRUM_OUTPUT_BANDS],
     last_detailed_spectrum: [f32; SPECTRUM_DETAILED_BANDS],
     last_analyzer_spectrum: Vec<f32>,
@@ -278,6 +291,8 @@ pub fn run(
         rg_el: None,
         eq_preamp_el: None,
         eq_el: None,
+        level_el: None,
+        spectrum_el: None,
         eq_applied: None,
         uri: None,
         rg_mode: replaygain,
@@ -305,6 +320,12 @@ pub fn run(
         last_levels: None,
         last_level_emit: Instant::now() - LEVELS_INTERVAL,
 
+        ui_visible: true,
+        spectrum_requested: false,
+        spectrum_active: Arc::new(AtomicBool::new(false)),
+        spectrum_dirty: false,
+        spectrum_mags_buf: Vec::with_capacity(SPECTRUM_BANDS as usize),
+        spectrum_power_buf: Vec::with_capacity(SPECTRUM_BANDS as usize),
         last_spectrum: [0.0; SPECTRUM_OUTPUT_BANDS],
         last_detailed_spectrum: [0.0; SPECTRUM_DETAILED_BANDS],
         last_analyzer_spectrum: vec![0.0; SPECTRUM_ANALYZER_BANDS],
@@ -324,13 +345,13 @@ pub fn run(
     let mut last_tick = Instant::now() - TICK_INTERVAL;
 
     loop {
-        let playing = engine.snap().status == PlaybackStatus::Playing;
-        let poll_timeout = if playing {
-            PLAYBACK_POLL_INTERVAL
-        } else {
-            IDLE_POLL_INTERVAL
+        let next = match engine.poll_timeout() {
+            Some(timeout) => rx.recv_timeout(timeout),
+            None => rx
+                .recv()
+                .map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
         };
-        match rx.recv_timeout(poll_timeout) {
+        match next {
             Ok(command) => engine.handle(command),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -359,6 +380,27 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    fn snap_transport(&self) -> (PlaybackStatus, f64, f64) {
+        self.snapshot
+            .lock()
+            .map(|guard| (guard.status, guard.position, guard.duration))
+            .unwrap_or((PlaybackStatus::Stopped, 0.0, 0.0))
+    }
+
+    fn snap_transport_buffering(&self) -> (PlaybackStatus, f64, f64, bool) {
+        self.snapshot
+            .lock()
+            .map(|guard| {
+                (
+                    guard.status,
+                    guard.position,
+                    guard.duration,
+                    guard.buffering,
+                )
+            })
+            .unwrap_or((PlaybackStatus::Stopped, 0.0, 0.0, false))
+    }
+
     fn mutate(&self, f: impl FnOnce(&mut PlayerSnapshot)) {
         if let Ok(mut guard) = self.snapshot.lock() {
             f(&mut guard);
@@ -371,14 +413,10 @@ impl Engine {
     }
 
     fn emit_position(&self) {
-        let snapshot = self.snap();
-        let _ = self.app.emit(
-            "player://position",
-            PositionEvent {
-                position: snapshot.position,
-                duration: snapshot.duration,
-            },
-        );
+        let (_, position, duration) = self.snap_transport();
+        let _ = self
+            .app
+            .emit("player://position", PositionEvent { position, duration });
     }
 
     // ----- command handling ------------------------------------------------
@@ -396,7 +434,7 @@ impl Engine {
             Command::Stop => self.stop(),
             Command::Seek(position) => self.seek(position),
             Command::SeekBy(delta) => {
-                let target = (self.snap().position + delta).max(0.0);
+                let target = (self.snap_transport().1 + delta).max(0.0);
                 self.seek(target);
             }
             Command::SetRate(rate) => self.set_rate(rate),
@@ -416,8 +454,37 @@ impl Engine {
             Command::ClearPreload => self.clear_preload(),
             Command::SetLevelsEnabled(enabled) => {
                 self.levels_enabled = enabled;
+                if let Some(level) = self.level_el.clone() {
+                    level.set_property("post-messages", enabled);
+                }
                 if !enabled {
                     self.last_levels = None;
+                }
+            }
+            Command::SetSpectrumEnabled(enabled) => {
+                self.spectrum_requested = enabled;
+                self.sync_spectrum_active();
+            }
+            Command::SetUiVisible(visible) => {
+                let was_visible = self.ui_visible;
+                self.ui_visible = visible;
+                self.sync_spectrum_active();
+                if visible && !was_visible {
+                    let (status, _, duration) = self.snap_transport();
+                    if status == PlaybackStatus::Playing || status == PlaybackStatus::Paused {
+                        if let Some(seconds) = self.playback_position() {
+                            if seconds.is_finite() {
+                                let clamped = if duration > 0.0 {
+                                    seconds.clamp(0.0, duration)
+                                } else {
+                                    seconds.max(0.0)
+                                };
+                                self.mutate(|state| state.position = clamped);
+                            }
+                        }
+                        self.emit_position();
+                        self.last_position_emit = Instant::now();
+                    }
                 }
             }
             Command::SetTransition(mode, seconds) => {
@@ -440,7 +507,7 @@ impl Engine {
             Command::QueryPosition(reply) => {
                 let position = self
                     .playback_position()
-                    .unwrap_or_else(|| self.snap().position);
+                    .unwrap_or_else(|| self.snap_transport().1);
                 let _ = reply.send(position);
             }
         }
@@ -651,6 +718,7 @@ impl Engine {
 
         let level = match gst::ElementFactory::make("level")
             .property("interval", 40_000_000u64)
+            .property("post-messages", self.levels_enabled)
             .build()
         {
             Ok(level) => {
@@ -759,6 +827,17 @@ impl Engine {
             .ok_or_else(|| "queue has no sink pad".to_string())?;
         tap_src.link(&tap_queue_sink).map_err(|e| e.to_string())?;
 
+        let waveforms_gate = self.waveforms.clone();
+        if let Some(pad) = tap_queue.static_pad("src") {
+            pad.add_probe(gst::PadProbeType::BUFFER, move |_pad, _info| {
+                if waveforms_gate.is_playing_complete() {
+                    gst::PadProbeReturn::Drop
+                } else {
+                    gst::PadProbeReturn::Ok
+                }
+            });
+        }
+
         let waveforms = self.waveforms.clone();
         if let Some(pad) = tap_filter.static_pad("src") {
             pad.add_probe(gst::PadProbeType::BUFFER, move |_pad, info| {
@@ -773,12 +852,13 @@ impl Engine {
         }
 
         // Spectrum visualizer branch (pre-volume so it dances even when muted).
-        if let Ok(spectrum) = gst::ElementFactory::make("spectrum")
+        let spectrum_active_now = self.is_spectrum_active();
+        let spectrum_el = if let Ok(spectrum) = gst::ElementFactory::make("spectrum")
             .property("name", SPECTRUM_ELEMENT_NAME)
             .property("bands", SPECTRUM_BANDS)
             .property("interval", 40_000_000u64)
             .property("threshold", -90i32)
-            .property("post-messages", true)
+            .property("post-messages", spectrum_active_now)
             .property("message-magnitude", true)
             .build()
         {
@@ -789,6 +869,16 @@ impl Engine {
             // here: it returns `NO_PREROLL` on READY->PAUSED, which clobbers
             // the real audio sink's `ASYNC` state change inside `playsink`.
             let spec_queue = make_leaky_branch_queue()?;
+            let spec_active_gate = self.spectrum_active.clone();
+            if let Some(pad) = spec_queue.static_pad("src") {
+                pad.add_probe(gst::PadProbeType::BUFFER, move |_pad, _info| {
+                    if spec_active_gate.load(Ordering::Relaxed) {
+                        gst::PadProbeReturn::Ok
+                    } else {
+                        gst::PadProbeReturn::Drop
+                    }
+                });
+            }
             let spec_convert = gst::ElementFactory::make("audioconvert")
                 .build()
                 .map_err(|err| element_error("audioconvert", err))?;
@@ -806,9 +896,11 @@ impl Engine {
                 .static_pad("sink")
                 .ok_or_else(|| "queue has no sink pad".to_string())?;
             spec_src.link(&spec_queue_sink).map_err(|e| e.to_string())?;
+            Some(spectrum)
         } else {
             eprintln!("[hush] spectrum element unavailable; visualizer will fall back");
-        }
+            None
+        };
 
         let tee_sink = tee
             .static_pad("sink")
@@ -858,6 +950,8 @@ impl Engine {
         self.rg_el = rg_el;
         self.eq_preamp_el = eq_preamp_el;
         self.eq_el = eq_el;
+        self.level_el = level;
+        self.spectrum_el = spectrum_el;
         self.eq_applied = eq_applied;
         Ok(())
     }
@@ -889,7 +983,7 @@ impl Engine {
             self.mutate(|snapshot| snapshot.status = PlaybackStatus::Paused);
         }
 
-        self.mpris.set_status(self.snap().status);
+        self.mpris.set_status(self.snap_transport().0);
         self.emit_state();
         self.emit_position();
     }
@@ -903,7 +997,7 @@ impl Engine {
             self.mpris.set_status(PlaybackStatus::Playing);
             self.update_discord();
         } else if let Some(uri) = self.uri.clone() {
-            let position = self.snap().position;
+            let position = self.snap_transport().1;
             match self.build(&uri) {
                 Ok(()) => {
                     self.start_playback(position, true);
@@ -984,7 +1078,7 @@ impl Engine {
         self.awaiting_advance = None;
         self.awaiting_wrap_hits = 0;
 
-        let duration = self.snap().duration;
+        let duration = self.snap_transport().2;
         let target = if !position.is_finite() {
             0.0
         } else if duration > 0.0 {
@@ -1029,12 +1123,12 @@ impl Engine {
             let Some(uri) = self.uri.clone() else {
                 return;
             };
-            let snapshot = self.snap();
+            let (status, snap_position, _) = self.snap_transport();
             let position = self
                 .playback_position()
                 .filter(|value| value.is_finite() && *value >= 0.0)
-                .unwrap_or(snapshot.position);
-            let was_playing = snapshot.status == PlaybackStatus::Playing;
+                .unwrap_or(snap_position);
+            let was_playing = status == PlaybackStatus::Playing;
             self.teardown();
             match self.build(&uri) {
                 Ok(()) => self.start_playback(position, was_playing),
@@ -1043,7 +1137,7 @@ impl Engine {
         } else if let Some(pipeline) = self.pipeline.clone() {
             let pos = self
                 .playback_position()
-                .unwrap_or_else(|| self.snap().position)
+                .unwrap_or_else(|| self.snap_transport().1)
                 .max(0.0);
             let _ = pipeline.seek(
                 clamped,
@@ -1182,8 +1276,8 @@ impl Engine {
         if was_off || now_off {
             // The gain stage must be added/removed, so rebuild while keeping
             // the current position and transport state.
-            let snapshot = self.snap();
-            if snapshot.status != PlaybackStatus::Stopped {
+            let (status, position, _) = self.snap_transport();
+            if status != PlaybackStatus::Stopped {
                 if let Some(uri) = self.uri.clone() {
                     self.awaiting_advance = None;
                     self.awaiting_wrap_hits = 0;
@@ -1191,8 +1285,8 @@ impl Engine {
                     self.teardown();
                     match self.build(&uri) {
                         Ok(()) => {
-                            let play = snapshot.status == PlaybackStatus::Playing;
-                            self.start_playback(snapshot.position, play);
+                            let play = status == PlaybackStatus::Playing;
+                            self.start_playback(position, play);
                         }
                         Err(err) => self.fail(&err),
                     }
@@ -1229,8 +1323,8 @@ impl Engine {
             return;
         }
         self.audio_device = normalized;
-        let snapshot = self.snap();
-        if snapshot.status != PlaybackStatus::Stopped {
+        let (status, position, _) = self.snap_transport();
+        if status != PlaybackStatus::Stopped {
             if let Some(uri) = self.uri.clone() {
                 self.awaiting_advance = None;
                 self.awaiting_wrap_hits = 0;
@@ -1238,8 +1332,8 @@ impl Engine {
                 self.teardown();
                 match self.build(&uri) {
                     Ok(()) => {
-                        let play = snapshot.status == PlaybackStatus::Playing;
-                        self.start_playback(snapshot.position, play);
+                        let play = status == PlaybackStatus::Playing;
+                        self.start_playback(position, play);
                     }
                     Err(err) => self.fail(&err),
                 }
@@ -1320,12 +1414,12 @@ impl Engine {
             self.boundary_ticks = 0;
             return;
         }
-        let snapshot = self.snap();
-        if snapshot.status != PlaybackStatus::Playing || snapshot.duration <= 0.0 {
+        let (status, position, duration) = self.snap_transport();
+        if status != PlaybackStatus::Playing || duration <= 0.0 {
             self.boundary_ticks = 0;
             return;
         }
-        let remaining = snapshot.duration - snapshot.position;
+        let remaining = duration - position;
         if !remaining.is_finite() || remaining <= 0.0 {
             self.boundary_ticks = 0;
             return;
@@ -1418,8 +1512,8 @@ impl Engine {
         let Some(pair) = self.awaiting_advance.clone() else {
             return;
         };
-        let snapshot = self.snap();
-        let remaining = (snapshot.duration - snapshot.position).max(0.0);
+        let (_, position, duration) = self.snap_transport();
+        let remaining = (duration - position).max(0.0);
         if remaining > WRAP_WINDOW {
             // STREAM_START can be posted while the next item is being
             // prerolled; defer until the real end-of-track switch.
@@ -1439,9 +1533,9 @@ impl Engine {
             self.awaiting_wrap_hits = 0;
             return;
         };
-        let snapshot = self.snap();
-        let remaining = (snapshot.duration - snapshot.position).max(0.0);
-        if snapshot.status != PlaybackStatus::Playing || snapshot.buffering {
+        let (status, position, duration, buffering) = self.snap_transport_buffering();
+        let remaining = (duration - position).max(0.0);
+        if status != PlaybackStatus::Playing || buffering {
             // Keep the deadline tracking remaining playback time while paused
             // or buffering so resuming never triggers a premature advance.
             self.advance_deadline =
@@ -1452,10 +1546,7 @@ impl Engine {
         let near_end = remaining <= WRAP_WINDOW;
         let query = self.playback_position();
 
-        if near_end
-            && snapshot.position > 0.5
-            && query.map(|seconds| seconds < 0.5).unwrap_or(false)
-        {
+        if near_end && position > 0.5 && query.map(|seconds| seconds < 0.5).unwrap_or(false) {
             self.awaiting_wrap_hits = self.awaiting_wrap_hits.saturating_add(1);
         } else {
             self.awaiting_wrap_hits = 0;
@@ -1492,6 +1583,10 @@ impl Engine {
             pending.push(message);
         }
 
+        let mut latest_level: Option<gst::Message> = None;
+        let mut latest_spectrum: Option<gst::Message> = None;
+        let mut aborted = false;
+
         for message in pending {
             match message.view() {
                 gst::MessageView::Eos(_) => self.on_eos(),
@@ -1507,9 +1602,11 @@ impl Engine {
                     if is_transient_playback_error(&detail, &debug)
                         && self.try_recover_stream(&text)
                     {
+                        aborted = true;
                         break;
                     }
                     self.fail(&text);
+                    aborted = true;
                     break;
                 }
                 gst::MessageView::Warning(warning) => {
@@ -1536,9 +1633,34 @@ impl Engine {
                     self.refresh_duration();
                 }
                 gst::MessageView::Element(element) => {
-                    self.on_element_message(element);
+                    let coalesced = element
+                        .src()
+                        .zip(element.structure())
+                        .map(|(src, st)| (src.name(), st.name()));
+                    match coalesced {
+                        Some((src, st)) if src == LEVEL_ELEMENT_NAME && st == "level" => {
+                            latest_level = Some(message);
+                        }
+                        Some((src, st)) if src == SPECTRUM_ELEMENT_NAME && st == "spectrum" => {
+                            latest_spectrum = Some(message);
+                        }
+                        _ => self.on_element_message(element),
+                    }
                 }
                 _ => {}
+            }
+        }
+
+        if !aborted {
+            if let Some(msg) = latest_level {
+                if let gst::MessageView::Element(element) = msg.view() {
+                    self.on_element_message(element);
+                }
+            }
+            if let Some(msg) = latest_spectrum {
+                if let gst::MessageView::Element(element) = msg.view() {
+                    self.on_element_message(element);
+                }
             }
         }
     }
@@ -1554,23 +1676,38 @@ impl Engine {
         let structure_name = structure.name();
 
         if self.levels_enabled && name == LEVEL_ELEMENT_NAME && structure_name == "level" {
-            let peak = read_level_array(structure, "peak")
-                .into_iter()
-                .fold(f64::NEG_INFINITY, f64::max);
-            let rms = read_level_array(structure, "rms")
-                .into_iter()
-                .fold(f64::NEG_INFINITY, f64::max);
+            let peak = read_level_max(structure, "peak");
+            let rms = read_level_max(structure, "rms");
 
             self.last_levels = Some((db_to_amplitude(peak, true), db_to_amplitude(rms, false)));
             return;
         }
 
         if name == SPECTRUM_ELEMENT_NAME && structure_name == "spectrum" {
-            let (bands, detailed, analyzer) = read_spectrum(structure, self.spectrum_boost);
-            self.last_spectrum = bands;
-            self.last_detailed_spectrum = detailed;
-            self.last_analyzer_spectrum = analyzer;
-            if self.snap().status == PlaybackStatus::Playing {
+            if !self.is_spectrum_active() {
+                return;
+            }
+            read_level_array_into(structure, "magnitude", &mut self.spectrum_mags_buf);
+            self.spectrum_power_buf.clear();
+            self.spectrum_power_buf.extend(
+                self.spectrum_mags_buf
+                    .iter()
+                    .map(|&db| 10_f64.powf(db / 10.0)),
+            );
+            self.last_spectrum =
+                aggregate_spectrum_from_powers(&self.spectrum_power_buf, self.spectrum_boost);
+            self.last_detailed_spectrum = aggregate_detailed_spectrum_from_powers(
+                &self.spectrum_power_buf,
+                self.spectrum_boost,
+            );
+            aggregate_analyzer_spectrum_into(
+                &self.spectrum_mags_buf,
+                &self.spectrum_power_buf,
+                self.spectrum_boost,
+                &mut self.last_analyzer_spectrum,
+            );
+            self.spectrum_dirty = true;
+            if self.snap_transport().0 == PlaybackStatus::Playing {
                 self.emit_spectrum();
             }
         }
@@ -1603,8 +1740,8 @@ impl Engine {
             .ok()
             .and_then(|mut guard| guard.take());
         if let Some((url, track)) = pending {
-            let snapshot = self.snap();
-            let remaining = (snapshot.duration - snapshot.position).max(0.0);
+            let (_, position, duration) = self.snap_transport();
+            let remaining = (duration - position).max(0.0);
             self.advance_deadline =
                 Instant::now() + Duration::from_secs_f64(remaining + ADVANCE_DEADLINE_MARGIN);
             self.awaiting_advance = Some((url, track));
@@ -1618,8 +1755,7 @@ impl Engine {
         self.tick_fade();
         self.tick_boundary();
 
-        let snapshot = self.snap();
-        let status = snapshot.status;
+        let (status, mut current_position, duration) = self.snap_transport();
 
         if status == PlaybackStatus::Playing {
             // After an advance, reject the old track's tail position for a
@@ -1634,23 +1770,29 @@ impl Engine {
                     let value = seconds.max(0.0);
                     let plausible = settle_limit.map(|limit| value <= limit).unwrap_or(true);
                     if plausible {
-                        let clamped = if snapshot.duration > 0.0 {
-                            value.clamp(0.0, snapshot.duration)
+                        let clamped = if duration > 0.0 {
+                            value.clamp(0.0, duration)
                         } else {
                             value
                         };
+                        current_position = clamped;
                         self.mutate(|state| state.position = clamped);
                     }
                 }
             }
 
-            if self.last_position_emit.elapsed() >= POSITION_INTERVAL {
+            let position_interval = if self.ui_visible {
+                POSITION_INTERVAL
+            } else {
+                BACKGROUND_POSITION_INTERVAL
+            };
+            if self.last_position_emit.elapsed() >= position_interval {
                 self.emit_position();
                 self.last_position_emit = Instant::now();
             }
 
             if self.last_mpris_position.elapsed() >= MPRIS_POSITION_INTERVAL {
-                self.mpris.set_position(self.snap().position);
+                self.mpris.set_position(current_position);
                 self.last_mpris_position = Instant::now();
             }
 
@@ -1671,22 +1813,70 @@ impl Engine {
             self.settle_until = None;
         }
 
-        if let Some(element) = self.rg_el.clone() {
-            let gain = element.property::<f64>("result-gain");
-            let changed = self
-                .last_gain
-                .map(|previous| (previous - gain).abs() > 0.05)
-                .unwrap_or(true);
-            if changed {
-                self.last_gain = Some(gain);
-                let _ = self.app.emit(
-                    "player://gain",
-                    GainEvent {
-                        applied: Some(gain),
-                        mode: self.rg_mode,
-                        effective: self.effective_rg_mode(),
-                    },
-                );
+        if status != PlaybackStatus::Stopped {
+            if let Some(element) = self.rg_el.clone() {
+                let gain = element.property::<f64>("result-gain");
+                let changed = self
+                    .last_gain
+                    .map(|previous| (previous - gain).abs() > 0.05)
+                    .unwrap_or(true);
+                if changed {
+                    self.last_gain = Some(gain);
+                    let _ = self.app.emit(
+                        "player://gain",
+                        GainEvent {
+                            applied: Some(gain),
+                            mode: self.rg_mode,
+                            effective: self.effective_rg_mode(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn is_spectrum_active(&self) -> bool {
+        self.ui_visible && self.spectrum_requested
+    }
+
+    fn sync_spectrum_active(&mut self) {
+        let active = self.is_spectrum_active();
+        self.spectrum_active.store(active, Ordering::Relaxed);
+        if let Some(spectrum) = self.spectrum_el.clone() {
+            spectrum.set_property("post-messages", active);
+        }
+        if !active {
+            self.spectrum_dirty = false;
+            self.last_spectrum = [0.0; SPECTRUM_OUTPUT_BANDS];
+            self.last_detailed_spectrum = [0.0; SPECTRUM_DETAILED_BANDS];
+            self.last_analyzer_spectrum.fill(0.0);
+        }
+    }
+
+    fn poll_timeout(&self) -> Option<Duration> {
+        let (status, position, duration) = self.snap_transport();
+        if self.pipeline.is_none() && status == PlaybackStatus::Stopped {
+            return None;
+        }
+        if self.fade_ramp.is_some() || self.awaiting_advance.is_some() {
+            return Some(TICK_INTERVAL);
+        }
+        match status {
+            PlaybackStatus::Stopped => None,
+            PlaybackStatus::Paused => Some(PAUSED_POLL_INTERVAL),
+            PlaybackStatus::Playing => {
+                if self.is_spectrum_active() {
+                    return Some(PLAYBACK_POLL_INTERVAL);
+                }
+                if self.ui_visible {
+                    return Some(TICK_INTERVAL);
+                }
+                let near_end = duration > 0.0 && (duration - position) <= (self.fade_seconds + 5.0);
+                if near_end {
+                    Some(TICK_INTERVAL)
+                } else {
+                    Some(BACKGROUND_POLL_INTERVAL)
+                }
             }
         }
     }
@@ -1703,9 +1893,13 @@ impl Engine {
     }
 
     fn emit_spectrum(&mut self) {
-        if self.last_spectrum_emit.elapsed() < SPECTRUM_INTERVAL {
+        if !self.spectrum_dirty
+            || !self.is_spectrum_active()
+            || self.last_spectrum_emit.elapsed() < SPECTRUM_INTERVAL
+        {
             return;
         }
+        self.spectrum_dirty = false;
         self.last_spectrum_emit = Instant::now();
         let _ = self.app.emit(
             "player://spectrum",
@@ -1760,7 +1954,7 @@ impl Engine {
         }
 
         // Nothing was preloaded: the queue (or repeat) is handled upstream.
-        let duration = self.snap().duration;
+        let duration = self.snap_transport().2;
         self.boundary_ticks = 0;
         self.mutate(|snapshot| {
             snapshot.status = PlaybackStatus::Stopped;
@@ -1790,12 +1984,12 @@ impl Engine {
         self.stream_recovery_attempts += 1;
         self.last_recovery_at = Some(Instant::now());
 
-        let snapshot = self.snap();
-        let was_playing = snapshot.status == PlaybackStatus::Playing;
+        let (status, snap_position, _) = self.snap_transport();
+        let was_playing = status == PlaybackStatus::Playing;
         let position = self
             .playback_position()
             .filter(|p| p.is_finite() && *p >= 0.0)
-            .unwrap_or(snapshot.position);
+            .unwrap_or(snap_position);
 
         log_line(&format!(
             "transient stream error (attempt {}): {reason}; recovering at {position:.2}s",
@@ -1874,9 +2068,12 @@ impl Engine {
         self.rg_el = None;
         self.eq_preamp_el = None;
         self.eq_el = None;
+        self.level_el = None;
+        self.spectrum_el = None;
         self.eq_applied = None;
         self.last_gain = None;
         self.last_levels = None;
+        self.spectrum_dirty = false;
         self.settle_until = None;
     }
 }
@@ -2042,49 +2239,72 @@ fn find_output_sink(pipeline: &gst::Pipeline) -> Option<gst::Element> {
     }
 }
 
-fn read_level_array(structure: &gst::StructureRef, name: &str) -> Vec<f64> {
-    // GStreamer 1.20+ uses GstValueList for level/spectrum arrays; older
-    // versions used GValueArray. Try both so we work either way.
-    let result = structure
-        .get::<gst::List>(name)
-        .map(|list| {
-            list.iter()
-                .filter_map(|value| {
-                    value
-                        .get::<f64>()
-                        .ok()
-                        .or_else(|| value.get::<f32>().ok().map(f64::from))
-                })
-                .collect::<Vec<f64>>()
-        })
-        .or_else(|_| {
-            structure.get::<gst::Array>(name).map(|array| {
-                array
-                    .iter()
-                    .filter_map(|value| {
-                        value
-                            .get::<f64>()
-                            .ok()
-                            .or_else(|| value.get::<f32>().ok().map(f64::from))
-                    })
-                    .collect::<Vec<f64>>()
+fn read_level_array_into(structure: &gst::StructureRef, name: &str, out: &mut Vec<f64>) {
+    out.clear();
+    if let Ok(list) = structure.get::<gst::List>(name) {
+        out.extend(list.iter().filter_map(|value| {
+            value
+                .get::<f64>()
+                .ok()
+                .or_else(|| value.get::<f32>().ok().map(f64::from))
+        }));
+        return;
+    }
+    if let Ok(array) = structure.get::<gst::Array>(name) {
+        out.extend(array.iter().filter_map(|value| {
+            value
+                .get::<f64>()
+                .ok()
+                .or_else(|| value.get::<f32>().ok().map(f64::from))
+        }));
+        return;
+    }
+    if let Ok(array) = structure.get::<glib::ValueArray>(name) {
+        out.extend(array.as_slice().iter().filter_map(|value| {
+            value
+                .get::<f64>()
+                .ok()
+                .or_else(|| value.get::<f32>().ok().map(f64::from))
+        }));
+    }
+}
+
+fn read_level_max(structure: &gst::StructureRef, name: &str) -> f64 {
+    if let Ok(list) = structure.get::<gst::List>(name) {
+        return list
+            .iter()
+            .filter_map(|value| {
+                value
+                    .get::<f64>()
+                    .ok()
+                    .or_else(|| value.get::<f32>().ok().map(f64::from))
             })
-        })
-        .or_else(|_| {
-            structure.get::<glib::ValueArray>(name).map(|array| {
-                array
-                    .as_slice()
-                    .iter()
-                    .filter_map(|value| {
-                        value
-                            .get::<f64>()
-                            .ok()
-                            .or_else(|| value.get::<f32>().ok().map(f64::from))
-                    })
-                    .collect::<Vec<f64>>()
+            .fold(f64::NEG_INFINITY, f64::max);
+    }
+    if let Ok(array) = structure.get::<gst::Array>(name) {
+        return array
+            .iter()
+            .filter_map(|value| {
+                value
+                    .get::<f64>()
+                    .ok()
+                    .or_else(|| value.get::<f32>().ok().map(f64::from))
             })
-        });
-    result.unwrap_or_default()
+            .fold(f64::NEG_INFINITY, f64::max);
+    }
+    if let Ok(array) = structure.get::<glib::ValueArray>(name) {
+        return array
+            .as_slice()
+            .iter()
+            .filter_map(|value| {
+                value
+                    .get::<f64>()
+                    .ok()
+                    .or_else(|| value.get::<f32>().ok().map(f64::from))
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+    }
+    f64::NEG_INFINITY
 }
 
 /// `level` reports peak as a power ratio (10·log10) and RMS as amplitude
@@ -2109,34 +2329,137 @@ fn spectrum_band_value(db: f64) -> f64 {
     ((db - floor) / (headroom - floor)).clamp(0.0, 1.0)
 }
 
-/// Aggregate the spectrum band magnitudes into `SPECTRUM_OUTPUT_BANDS` buckets.
-/// The spectrum element's bands are evenly spaced in frequency, so most musical
-/// energy sits in the first few bands; we use musical band edges and an
-/// adjustable high-frequency boost (applied in the dB domain) so the right-hand
-/// bars stay lively.
-fn aggregate_spectrum(magnitudes: &[f64], boost_db: f64) -> [f32; SPECTRUM_OUTPUT_BANDS] {
-    if magnitudes.len() < SPECTRUM_OUTPUT_BANDS {
+#[derive(Clone, Copy)]
+enum AnalyzerBin {
+    Range {
+        start: usize,
+        end: usize,
+        tilt: f64,
+    },
+    Interp {
+        i0: usize,
+        i1: usize,
+        frac: f64,
+        tilt: f64,
+    },
+}
+
+struct SpectrumTable {
+    output: [(usize, usize, f64); SPECTRUM_OUTPUT_BANDS],
+    detailed: [(usize, usize, f64); SPECTRUM_DETAILED_BANDS],
+    analyzer: [AnalyzerBin; SPECTRUM_ANALYZER_BANDS],
+}
+
+static SPECTRUM_TABLE_512: OnceLock<SpectrumTable> = OnceLock::new();
+
+fn spectrum_table_512() -> &'static SpectrumTable {
+    SPECTRUM_TABLE_512.get_or_init(|| build_spectrum_table(SPECTRUM_BANDS as usize))
+}
+
+fn build_spectrum_table(band_count: usize) -> SpectrumTable {
+    const NYQUIST_HZ: f64 = 24_000.0;
+
+    const BUCKET_EDGES_HZ: [f64; SPECTRUM_OUTPUT_BANDS + 1] =
+        [0.0, 500.0, 1_500.0, 4_000.0, 9_000.0, 16_000.0];
+    let mut boundaries = [0usize; SPECTRUM_OUTPUT_BANDS + 1];
+    for i in 1..=SPECTRUM_OUTPUT_BANDS {
+        let fraction = BUCKET_EDGES_HZ[i] / NYQUIST_HZ;
+        let index = (fraction * band_count as f64).round() as usize;
+        boundaries[i] = index.clamp(
+            boundaries[i - 1] + 1,
+            band_count - (SPECTRUM_OUTPUT_BANDS - i),
+        );
+    }
+    let output_last = (SPECTRUM_OUTPUT_BANDS - 1) as f64;
+    let mut output = [(0usize, 0usize, 0.0f64); SPECTRUM_OUTPUT_BANDS];
+    for (i, slot) in output.iter_mut().enumerate() {
+        let start = boundaries[i];
+        let end = boundaries[i + 1].min(band_count).max(start);
+        let tilt = (i as f64 / output_last).powf(1.2);
+        *slot = (start, end, tilt);
+    }
+
+    const DET_MIN_HZ: f64 = 45.0;
+    const DET_MAX_HZ: f64 = 16_000.0;
+    let det_ratio = DET_MAX_HZ / DET_MIN_HZ;
+    let det_last = (SPECTRUM_DETAILED_BANDS - 1) as f64;
+    let mut detailed = [(0usize, 0usize, 0.0f64); SPECTRUM_DETAILED_BANDS];
+    let mut prev_end = 0usize;
+    for (i, slot) in detailed.iter_mut().enumerate() {
+        let hi_hz = DET_MIN_HZ * det_ratio.powf((i + 1) as f64 / SPECTRUM_DETAILED_BANDS as f64);
+        let raw_end = ((hi_hz / NYQUIST_HZ) * band_count as f64).round() as usize;
+        let end = raw_end.clamp(prev_end + 1, band_count);
+        let start = prev_end.min(end.saturating_sub(1));
+        prev_end = end.min(band_count.saturating_sub(1));
+        let tilt = (i as f64 / det_last).powf(1.2);
+        *slot = (start, end, tilt);
+    }
+
+    const ANA_MIN_HZ: f64 = 20.0;
+    const ANA_MAX_HZ: f64 = 20_000.0;
+    let ana_ratio = ANA_MAX_HZ / ANA_MIN_HZ;
+    let ana_last = (SPECTRUM_ANALYZER_BANDS - 1) as f64;
+    let mut analyzer = [AnalyzerBin::Range {
+        start: 0,
+        end: 1,
+        tilt: 0.0,
+    }; SPECTRUM_ANALYZER_BANDS];
+    for (i, slot) in analyzer.iter_mut().enumerate() {
+        let f_lo = ANA_MIN_HZ * ana_ratio.powf(i as f64 / SPECTRUM_ANALYZER_BANDS as f64);
+        let f_hi = ANA_MIN_HZ * ana_ratio.powf((i + 1) as f64 / SPECTRUM_ANALYZER_BANDS as f64);
+        let f_center = (f_lo * f_hi).sqrt();
+        let bin_f = (f_center / NYQUIST_HZ) * (band_count - 1) as f64;
+        let lo_idx = (f_lo / NYQUIST_HZ * band_count as f64).floor() as usize;
+        let hi_idx = (f_hi / NYQUIST_HZ * band_count as f64).ceil() as usize;
+        let tilt = (i as f64 / ana_last).powf(1.1);
+        *slot = if hi_idx > lo_idx + 1 {
+            let start = lo_idx.min(band_count - 1);
+            let end = hi_idx.clamp(start + 1, band_count);
+            AnalyzerBin::Range { start, end, tilt }
+        } else {
+            let i0 = (bin_f.floor() as usize).min(band_count - 1);
+            let i1 = (i0 + 1).min(band_count - 1);
+            let frac = bin_f - i0 as f64;
+            AnalyzerBin::Interp { i0, i1, frac, tilt }
+        };
+    }
+
+    SpectrumTable {
+        output,
+        detailed,
+        analyzer,
+    }
+}
+
+fn aggregate_spectrum_from_powers(powers: &[f64], boost_db: f64) -> [f32; SPECTRUM_OUTPUT_BANDS] {
+    if powers.len() < SPECTRUM_OUTPUT_BANDS {
         return [0.0; SPECTRUM_OUTPUT_BANDS];
     }
 
-    let band_count = magnitudes.len();
-    let mut out = [0.0_f64; SPECTRUM_OUTPUT_BANDS];
+    let mut out = [0.0_f32; SPECTRUM_OUTPUT_BANDS];
+    if powers.len() == SPECTRUM_BANDS as usize {
+        let table = &spectrum_table_512().output;
+        for (slot, &(start, end, tilt)) in out.iter_mut().zip(table.iter()) {
+            let slice = &powers[start..end];
+            if slice.is_empty() {
+                continue;
+            }
+            let power = slice.iter().sum::<f64>() / slice.len() as f64;
+            let avg_db = 10.0 * power.log10();
+            *slot = spectrum_band_value(avg_db + boost_db * tilt) as f32;
+        }
+        return out;
+    }
 
-    // Musical band edges (Hz) mapped onto the spectrum element's linear
-    // frequency bands. The element splits 0..Nyquist evenly, so the top of the
-    // range (above ~16 kHz) is almost always empty. Capping the last bucket
-    // around 16 kHz keeps the right-hand bar responsive instead of dead.
+    let band_count = powers.len();
     const BUCKET_EDGES_HZ: [f64; SPECTRUM_OUTPUT_BANDS + 1] =
         [0.0, 500.0, 1_500.0, 4_000.0, 9_000.0, 16_000.0];
     const NYQUIST_HZ: f64 = 24_000.0;
 
     let mut boundaries = [0usize; SPECTRUM_OUTPUT_BANDS + 1];
-    boundaries[0] = 0;
-
     for i in 1..=SPECTRUM_OUTPUT_BANDS {
         let fraction = BUCKET_EDGES_HZ[i] / NYQUIST_HZ;
         let index = (fraction * band_count as f64).round() as usize;
-        // Guarantee at least one band per bucket, even for small test inputs.
         boundaries[i] = index.clamp(
             boundaries[i - 1] + 1,
             band_count - (SPECTRUM_OUTPUT_BANDS - i),
@@ -2144,39 +2467,55 @@ fn aggregate_spectrum(magnitudes: &[f64], boost_db: f64) -> [f32; SPECTRUM_OUTPU
     }
 
     let last = (SPECTRUM_OUTPUT_BANDS - 1) as f64;
-
     for (i, bucket) in out.iter_mut().enumerate() {
         let start = boundaries[i];
         let end = boundaries[i + 1].min(band_count).max(start);
-        let slice = &magnitudes[start..end];
+        let slice = &powers[start..end];
         if slice.is_empty() {
             continue;
         }
-
-        // Average the bucket's energy (power domain), then stay in dB for the
-        // height mapping. A plain mean would let dozens of empty high bands
-        // dilute a single cymbal hit; the energy average keeps sparse
-        // high-frequency content visible without returning to linear
-        // amplitude heights.
-        let power = slice.iter().map(|db| 10_f64.powf(db / 10.0)).sum::<f64>() / slice.len() as f64;
+        let power = slice.iter().sum::<f64>() / slice.len() as f64;
         let avg_db = 10.0 * power.log10();
         let tilt = (i as f64 / last).powf(1.2);
-        *bucket = spectrum_band_value(avg_db + boost_db * tilt);
+        *bucket = spectrum_band_value(avg_db + boost_db * tilt) as f32;
     }
 
-    out.map(|v| v as f32)
+    out
 }
 
-fn aggregate_detailed_spectrum(
-    magnitudes: &[f64],
+#[cfg(test)]
+fn aggregate_spectrum(magnitudes: &[f64], boost_db: f64) -> [f32; SPECTRUM_OUTPUT_BANDS] {
+    let powers: Vec<f64> = magnitudes
+        .iter()
+        .map(|&db| 10_f64.powf(db / 10.0))
+        .collect();
+    aggregate_spectrum_from_powers(&powers, boost_db)
+}
+
+fn aggregate_detailed_spectrum_from_powers(
+    powers: &[f64],
     boost_db: f64,
 ) -> [f32; SPECTRUM_DETAILED_BANDS] {
-    if magnitudes.len() < SPECTRUM_DETAILED_BANDS {
+    if powers.len() < SPECTRUM_DETAILED_BANDS {
         return [0.0; SPECTRUM_DETAILED_BANDS];
     }
 
-    let band_count = magnitudes.len();
     let mut out = [0.0_f32; SPECTRUM_DETAILED_BANDS];
+    if powers.len() == SPECTRUM_BANDS as usize {
+        let table = &spectrum_table_512().detailed;
+        for (slot, &(start, end, tilt)) in out.iter_mut().zip(table.iter()) {
+            let slice = &powers[start..end];
+            if slice.is_empty() {
+                continue;
+            }
+            let power = slice.iter().sum::<f64>() / slice.len() as f64;
+            let avg_db = 10.0 * power.log10();
+            *slot = spectrum_band_value(avg_db + boost_db * tilt) as f32;
+        }
+        return out;
+    }
+
+    let band_count = powers.len();
     const MIN_HZ: f64 = 45.0;
     const MAX_HZ: f64 = 16_000.0;
     const NYQUIST_HZ: f64 = 24_000.0;
@@ -2191,11 +2530,11 @@ fn aggregate_detailed_spectrum(
         let start = prev_end.min(end.saturating_sub(1));
         prev_end = end.min(band_count.saturating_sub(1));
 
-        let slice = &magnitudes[start..end];
+        let slice = &powers[start..end];
         if slice.is_empty() {
             continue;
         }
-        let power = slice.iter().map(|db| 10_f64.powf(db / 10.0)).sum::<f64>() / slice.len() as f64;
+        let power = slice.iter().sum::<f64>() / slice.len() as f64;
         let avg_db = 10.0 * power.log10();
         let tilt = (i as f64 / last).powf(1.2);
         *slot = spectrum_band_value(avg_db + boost_db * tilt) as f32;
@@ -2204,13 +2543,38 @@ fn aggregate_detailed_spectrum(
     out
 }
 
-fn aggregate_analyzer_spectrum(magnitudes: &[f64], boost_db: f64) -> Vec<f32> {
-    if magnitudes.is_empty() {
-        return vec![0.0; SPECTRUM_ANALYZER_BANDS];
+fn aggregate_analyzer_spectrum_into(
+    magnitudes: &[f64],
+    powers: &[f64],
+    boost_db: f64,
+    out: &mut Vec<f32>,
+) {
+    out.resize(SPECTRUM_ANALYZER_BANDS, 0.0);
+    if magnitudes.is_empty() || powers.len() != magnitudes.len() {
+        out.fill(0.0);
+        return;
+    }
+
+    let scaled_boost = boost_db * 0.75;
+    if magnitudes.len() == SPECTRUM_BANDS as usize {
+        let table = &spectrum_table_512().analyzer;
+        for (slot, bin) in out.iter_mut().zip(table.iter()) {
+            let (db, tilt) = match *bin {
+                AnalyzerBin::Range { start, end, tilt } => {
+                    let slice = &powers[start..end];
+                    let power = slice.iter().sum::<f64>() / slice.len() as f64;
+                    (10.0 * power.log10(), tilt)
+                }
+                AnalyzerBin::Interp { i0, i1, frac, tilt } => {
+                    (magnitudes[i0] * (1.0 - frac) + magnitudes[i1] * frac, tilt)
+                }
+            };
+            *slot = spectrum_band_value(db + scaled_boost * tilt) as f32;
+        }
+        return;
     }
 
     let band_count = magnitudes.len();
-    let mut out = vec![0.0_f32; SPECTRUM_ANALYZER_BANDS];
     const MIN_HZ: f64 = 20.0;
     const MAX_HZ: f64 = 20_000.0;
     const NYQUIST_HZ: f64 = 24_000.0;
@@ -2229,9 +2593,8 @@ fn aggregate_analyzer_spectrum(magnitudes: &[f64], boost_db: f64) -> Vec<f32> {
         let db = if hi_idx > lo_idx + 1 {
             let start = lo_idx.min(band_count - 1);
             let end = hi_idx.clamp(start + 1, band_count);
-            let slice = &magnitudes[start..end];
-            let power =
-                slice.iter().map(|d| 10_f64.powf(d / 10.0)).sum::<f64>() / slice.len() as f64;
+            let slice = &powers[start..end];
+            let power = slice.iter().sum::<f64>() / slice.len() as f64;
             10.0 * power.log10()
         } else {
             let i0 = (bin_f.floor() as usize).min(band_count - 1);
@@ -2241,26 +2604,8 @@ fn aggregate_analyzer_spectrum(magnitudes: &[f64], boost_db: f64) -> Vec<f32> {
         };
 
         let tilt = (i as f64 / last).powf(1.1);
-        *slot = spectrum_band_value(db + (boost_db * 0.75) * tilt) as f32;
+        *slot = spectrum_band_value(db + scaled_boost * tilt) as f32;
     }
-
-    out
-}
-
-fn read_spectrum(
-    structure: &gst::StructureRef,
-    boost_db: f64,
-) -> (
-    [f32; SPECTRUM_OUTPUT_BANDS],
-    [f32; SPECTRUM_DETAILED_BANDS],
-    Vec<f32>,
-) {
-    let magnitudes = read_level_array(structure, "magnitude");
-    (
-        aggregate_spectrum(&magnitudes, boost_db),
-        aggregate_detailed_spectrum(&magnitudes, boost_db),
-        aggregate_analyzer_spectrum(&magnitudes, boost_db),
-    )
 }
 
 const EQ_MAX_BANDS: usize = 24;

@@ -5,6 +5,11 @@ import { Slider } from "../../components/ui/Slider";
 import { Switch } from "../../components/ui/Switch";
 import { resolveActiveEqProfile } from "../../lib/autoeq";
 import { api } from "../../lib/ipc";
+import {
+  type EcoModePreference,
+  useEcoMode,
+  useEcoModePreference,
+} from "../../lib/power";
 import { useEqModal } from "../../store/eq";
 import type {
   AudioDevice,
@@ -24,6 +29,12 @@ const REPLAYGAIN_LABELS: Record<ReplayGainMode, string> = {
   album: "Album",
 };
 
+const ECO_MODE_LABELS: Record<EcoModePreference, string> = {
+  auto: "Auto",
+  on: "On",
+  off: "Off",
+};
+
 interface PlaybackSectionProps {
   form: Settings;
   update: (patch: Partial<Settings>) => void;
@@ -32,6 +43,8 @@ interface PlaybackSectionProps {
 export function PlaybackSection({ form, update }: PlaybackSectionProps) {
   const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(false);
+  const [ecoPref, setEcoPref] = useEcoModePreference();
+  const ecoActive = useEcoMode();
 
   const loadDevices = useCallback(async () => {
     setLoadingDevices(true);
@@ -257,6 +270,32 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
               onClick={() => update({ timelineStyle: style })}
             >
               {style === "normal" ? "Normal" : "Waveform"}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className={styles.rowBetween}>
+        <div>
+          <div className={styles.rowLabel}>Battery Eco Mode</div>
+          <div className={styles.rowHint}>
+            Caps visualizer/lyrics frame rate and disables heavy blur effects to
+            save power. Auto activates only while running on battery
+            {ecoPref === "auto"
+              ? ` (currently ${ecoActive ? "active" : "inactive"})`
+              : ""}
+            .
+          </div>
+        </div>
+        <div className={ui.segmented}>
+          {(["auto", "on", "off"] as EcoModePreference[]).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              className={`${ui.segment} ${ecoPref === mode ? ui.segmentActive : ""}`}
+              onClick={() => setEcoPref(mode)}
+            >
+              {ECO_MODE_LABELS[mode]}
             </button>
           ))}
         </div>

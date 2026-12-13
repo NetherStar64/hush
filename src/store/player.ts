@@ -335,6 +335,7 @@ interface PlayerStore {
   playIndex: (index: number) => void;
   playNext: (song: Song) => void;
   addToQueue: (song: Song) => void;
+  addManyToQueue: (songs: Song[]) => void;
   removeFromQueue: (index: number) => void;
   moveInQueue: (from: number, to: number) => void;
   clearQueue: () => void;
@@ -421,7 +422,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
             return;
           }
           for (const song of additions) radioSeenIds.add(song.id);
-          for (const song of additions) get().addToQueue(song);
+          get().addManyToQueue(additions);
         })
         .catch(() => {
           if (token === radioRequestToken) {
@@ -450,7 +451,7 @@ export const usePlayer = create<PlayerStore>((set, get) => {
           return;
         }
         for (const song of additions) radioSeenIds.add(song.id);
-        for (const song of additions) get().addToQueue(song);
+        get().addManyToQueue(additions);
       })
       .catch(() => {
         if (token === radioRequestToken) set({ radioActive: false });
@@ -1186,6 +1187,19 @@ export const usePlayer = create<PlayerStore>((set, get) => {
       set({
         queue: [...queue, entry],
         baseQueue: [...baseQueue, { ...entry }],
+      });
+      scheduleSessionSave(get);
+      syncAutoReplayGain(get);
+      get().preloadNext();
+    },
+
+    addManyToQueue: (songs) => {
+      if (!songs.length) return;
+      const { queue, baseQueue } = get();
+      const entries = songs.map(withQueueId);
+      set({
+        queue: [...queue, ...entries],
+        baseQueue: [...baseQueue, ...entries.map((entry) => ({ ...entry }))],
       });
       scheduleSessionSave(get);
       syncAutoReplayGain(get);

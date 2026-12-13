@@ -20,9 +20,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use futures_util::future::join_all;
+use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{HushError, Result};
@@ -140,43 +143,128 @@ impl CatalogCache {
     }
 }
 
+struct CatalogSlot {
+    cache: Arc<CatalogCache>,
+    features: Arc<Vec<TrackFeatures>>,
+}
+
 pub struct CatalogStore {
     path: PathBuf,
-    cache: Mutex<CatalogCache>,
+    slot: Mutex<CatalogSlot>,
+    loaded: AtomicBool,
+    ready_signal: (Mutex<bool>, Condvar),
     sync_lock: tokio::sync::Mutex<()>,
+}
+
+fn load_catalog_from_disk(path: &std::path::Path) -> (Arc<CatalogCache>, Arc<Vec<TrackFeatures>>) {
+    let cache = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<CatalogCache>(&raw).ok())
+        .unwrap_or_default();
+    let features = Arc::new(build_features(&cache));
+    (Arc::new(cache), features)
+}
+
+fn persist_catalog_to_disk(path: &std::path::Path, cache: &CatalogCache) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec(cache)?;
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 impl CatalogStore {
     pub fn load(data_dir: PathBuf) -> Self {
         let path = data_dir.join(CACHE_FILE);
-        let cache = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<CatalogCache>(&raw).ok())
-            .unwrap_or_default();
+        let (cache, features) = load_catalog_from_disk(&path);
         Self {
             path,
-            cache: Mutex::new(cache),
+            slot: Mutex::new(CatalogSlot { cache, features }),
+            loaded: AtomicBool::new(true),
+            ready_signal: (Mutex::new(true), Condvar::new()),
             sync_lock: tokio::sync::Mutex::new(()),
         }
     }
 
-    pub fn snapshot(&self) -> Result<CatalogCache> {
-        self.cache
+    /// Create a catalog store whose disk cache and track features are loaded on a background thread.
+    pub fn load_in_background(data_dir: PathBuf) -> Arc<Self> {
+        let path = data_dir.join(CACHE_FILE);
+        let store = Arc::new(Self {
+            path: path.clone(),
+            slot: Mutex::new(CatalogSlot {
+                cache: Arc::new(CatalogCache::default()),
+                features: Arc::new(Vec::new()),
+            }),
+            loaded: AtomicBool::new(false),
+            ready_signal: (Mutex::new(false), Condvar::new()),
+            sync_lock: tokio::sync::Mutex::new(()),
+        });
+        let bg = Arc::clone(&store);
+        std::thread::spawn(move || {
+            let (cache, features) = load_catalog_from_disk(&path);
+            if let Ok(mut guard) = bg.slot.lock() {
+                guard.cache = cache;
+                guard.features = features;
+            }
+            let (lock, cvar) = &bg.ready_signal;
+            if let Ok(mut ready) = lock.lock() {
+                *ready = true;
+                bg.loaded.store(true, Ordering::Release);
+                cvar.notify_all();
+            } else {
+                bg.loaded.store(true, Ordering::Release);
+            }
+        });
+        store
+    }
+
+    fn wait_ready(&self) {
+        if self.loaded.load(Ordering::Acquire) {
+            return;
+        }
+        let (lock, cvar) = &self.ready_signal;
+        if let Ok(mut ready) = lock.lock() {
+            while !*ready {
+                match cvar.wait(ready) {
+                    Ok(g) => ready = g,
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> Result<Arc<CatalogCache>> {
+        self.wait_ready();
+        self.slot
             .lock()
-            .map(|guard| guard.clone())
+            .map(|guard| Arc::clone(&guard.cache))
             .map_err(|_| HushError::Other("Catalog cache lock poisoned.".into()))
     }
 
+    pub(crate) fn features_for(&self, cache: &Arc<CatalogCache>) -> Arc<Vec<TrackFeatures>> {
+        self.wait_ready();
+        if let Ok(guard) = self.slot.lock() {
+            if Arc::ptr_eq(&guard.cache, cache) {
+                return Arc::clone(&guard.features);
+            }
+        }
+        Arc::new(build_features(cache))
+    }
+
     pub fn status(&self, server_key: &str) -> Result<CatalogStatus> {
+        self.wait_ready();
         let guard = self
-            .cache
+            .slot
             .lock()
             .map_err(|_| HushError::Other("Catalog cache lock poisoned.".into()))?;
         let now = now_ms();
-        let matches = guard.server_key == server_key;
-        let catalog_size = if matches { guard.songs.len() } else { 0 };
-        let synced_at = if matches { guard.synced_at } else { 0 };
-        let stale = !guard.is_fresh(server_key, now);
+        let matches = guard.cache.server_key == server_key;
+        let catalog_size = if matches { guard.cache.songs.len() } else { 0 };
+        let synced_at = if matches { guard.cache.synced_at } else { 0 };
+        let stale = !guard.cache.is_fresh(server_key, now);
         Ok(CatalogStatus {
             catalog_size,
             synced_at,
@@ -185,8 +273,9 @@ impl CatalogStore {
     }
 
     pub fn clear(&self) -> Result<()> {
+        self.wait_ready();
         let mut guard = self
-            .cache
+            .slot
             .lock()
             .map_err(|_| HushError::Other("Catalog cache lock poisoned.".into()))?;
         match std::fs::remove_file(&self.path) {
@@ -194,8 +283,26 @@ impl CatalogStore {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => return Err(err.into()),
         }
-        *guard = CatalogCache::default();
+        guard.cache = Arc::new(CatalogCache::default());
+        guard.features = Arc::new(Vec::new());
         Ok(())
+    }
+
+    fn fresh_snapshot_if_valid(
+        &self,
+        server_key: &str,
+        now: u64,
+    ) -> Result<Option<Arc<CatalogCache>>> {
+        self.wait_ready();
+        let guard = self
+            .slot
+            .lock()
+            .map_err(|_| HushError::Other("Catalog cache lock poisoned.".into()))?;
+        if guard.cache.is_fresh(server_key, now) {
+            Ok(Some(Arc::clone(&guard.cache)))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Ensure the local metadata catalog is synced for `server_key`.
@@ -205,11 +312,10 @@ impl CatalogStore {
         server: Arc<dyn MusicServer>,
         server_key: &str,
         force: bool,
-    ) -> Result<CatalogCache> {
+    ) -> Result<Arc<CatalogCache>> {
         let now = now_ms();
         if !force {
-            let current = self.snapshot()?;
-            if current.is_fresh(server_key, now) {
+            if let Some(current) = self.fresh_snapshot_if_valid(server_key, now)? {
                 return Ok(current);
             }
         }
@@ -218,8 +324,7 @@ impl CatalogStore {
         // Re-check after acquiring the lock in case another caller just finished syncing.
         let now = now_ms();
         if !force {
-            let current = self.snapshot()?;
-            if current.is_fresh(server_key, now) {
+            if let Some(current) = self.fresh_snapshot_if_valid(server_key, now)? {
                 return Ok(current);
             }
         }
@@ -240,8 +345,9 @@ impl CatalogStore {
             }
         }
 
-        let (starred_song_ids, starred_album_ids, starred_artist_ids) = match server.starred().await
-        {
+        let (starred_res, playlists_res) = tokio::join!(server.starred(), server.playlists());
+
+        let (starred_song_ids, starred_album_ids, starred_artist_ids) = match starred_res {
             Ok(res) => (
                 res.songs.into_iter().map(|s| s.id).collect(),
                 res.albums.into_iter().map(|a| a.id).collect(),
@@ -250,31 +356,43 @@ impl CatalogStore {
             Err(_) => (HashSet::new(), HashSet::new(), HashSet::new()),
         };
 
-        let mut playlists = Vec::new();
-        if let Ok(list) = server.playlists().await {
-            for pl in list.into_iter().take(MAX_PLAYLISTS_TO_SYNC) {
-                if pl.song_count.unwrap_or(0) == 0 {
-                    continue;
-                }
-                if let Ok(detail) = server.playlist(&pl.id).await {
-                    let song_ids: Vec<String> = detail
-                        .songs
-                        .into_iter()
-                        .map(|s| s.id)
-                        .filter(|id| !id.is_empty())
-                        .collect();
-                    if !song_ids.is_empty() {
-                        playlists.push(CachedPlaylist {
-                            id: detail.playlist.id,
-                            name: detail.playlist.name,
-                            song_ids,
-                        });
-                    }
+        let playlists = if let Ok(list) = playlists_res {
+            let playlist_ids: Vec<String> = list
+                .into_iter()
+                .take(MAX_PLAYLISTS_TO_SYNC)
+                .filter(|pl| pl.song_count.unwrap_or(0) > 0)
+                .map(|pl| pl.id)
+                .collect();
+            let details = stream::iter(playlist_ids)
+                .map(|pl_id| {
+                    let server = Arc::clone(&server);
+                    async move { server.playlist(&pl_id).await.ok() }
+                })
+                .buffer_unordered(6)
+                .collect::<Vec<_>>()
+                .await;
+            let mut out = Vec::with_capacity(details.len());
+            for detail in details.into_iter().flatten() {
+                let song_ids: Vec<String> = detail
+                    .songs
+                    .into_iter()
+                    .map(|s| s.id)
+                    .filter(|id| !id.is_empty())
+                    .collect();
+                if !song_ids.is_empty() {
+                    out.push(CachedPlaylist {
+                        id: detail.playlist.id,
+                        name: detail.playlist.name,
+                        song_ids,
+                    });
                 }
             }
-        }
+            out
+        } else {
+            Vec::new()
+        };
 
-        let next = CatalogCache {
+        let next = Arc::new(CatalogCache {
             server_key: server_key.to_string(),
             synced_at: now_ms(),
             songs,
@@ -282,42 +400,44 @@ impl CatalogStore {
             starred_album_ids,
             starred_artist_ids,
             playlists,
-        };
+        });
 
-        self.persist(&next)?;
+        let path = self.path.clone();
+        let next_for_bg = Arc::clone(&next);
+        let features =
+            tauri::async_runtime::spawn_blocking(move || -> Result<Arc<Vec<TrackFeatures>>> {
+                persist_catalog_to_disk(&path, &next_for_bg)?;
+                Ok(Arc::new(build_features(&next_for_bg)))
+            })
+            .await
+            .map_err(|err| HushError::Other(err.to_string()))??;
+
         let mut guard = self
-            .cache
+            .slot
             .lock()
             .map_err(|_| HushError::Other("Catalog cache lock poisoned.".into()))?;
-        *guard = next.clone();
+        guard.cache = Arc::clone(&next);
+        guard.features = features;
         Ok(next)
-    }
-
-    fn persist(&self, cache: &CatalogCache) -> Result<()> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = self.path.with_extension("json.tmp");
-        let bytes = serde_json::to_vec(cache)?;
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, &self.path)?;
-        Ok(())
     }
 }
 
 /// Optional server-side similarity enrichment: asks `similar_songs` for 1–2
-/// anchor tracks (best-effort; silently ignored on error or empty response).
+/// anchor tracks concurrently (best-effort; silently ignored on error or empty response).
 pub async fn fetch_server_similar_boost(
     server: &dyn MusicServer,
     anchor_ids: &[String],
 ) -> HashSet<String> {
+    let futures = anchor_ids
+        .iter()
+        .take(2)
+        .map(|id| server.similar_songs(id, 30));
+    let results = join_all(futures).await;
     let mut boosted = HashSet::new();
-    for id in anchor_ids.iter().take(2) {
-        if let Ok(similar) = server.similar_songs(id, 30).await {
-            for song in similar {
-                if !song.id.is_empty() {
-                    boosted.insert(song.id);
-                }
+    for similar in results.into_iter().flatten() {
+        for song in similar {
+            if !song.id.is_empty() {
+                boosted.insert(song.id);
             }
         }
     }
@@ -501,7 +621,7 @@ fn split_people(raw: &str) -> Vec<String> {
 // Precomputed Track Features & Taste Profile
 // ---------------------------------------------------------------------------
 
-struct TrackFeatures {
+pub(crate) struct TrackFeatures {
     idx: usize,
     primary_artist: String,
     artists: Vec<String>,
@@ -832,34 +952,6 @@ fn build_taste_profile(
         }
     }
 
-    // Playlist co-occurrence graph (tracks curated together in the same playlist).
-    for pl in &cache.playlists {
-        let n = pl.song_ids.len();
-        if !(2..=250).contains(&n) {
-            continue;
-        }
-        let w = 1.5 / (n as f64).sqrt();
-        for i in 0..n {
-            for j in (i + 1)..n {
-                let a = &pl.song_ids[i];
-                let b = &pl.song_ids[j];
-                if a == b {
-                    continue;
-                }
-                *song_cooccur
-                    .entry(a.clone())
-                    .or_default()
-                    .entry(b.clone())
-                    .or_insert(0.0) += w;
-                *song_cooccur
-                    .entry(b.clone())
-                    .or_default()
-                    .entry(a.clone())
-                    .or_insert(0.0) += w;
-            }
-        }
-    }
-
     // Artist listening share (0..1) — used for proportional artist spacing!
     let mut artist_share: HashMap<String, f64> = HashMap::new();
     if total_artist_weight > 0.0 {
@@ -993,7 +1085,7 @@ struct SonicTasteModel {
 
 impl SonicTasteModel {
     #[allow(clippy::too_many_arguments)]
-    fn build(
+    fn build<V: AsRef<[f32]>>(
         cache: &CatalogCache,
         features: &[TrackFeatures],
         profile: &TasteProfile,
@@ -1001,7 +1093,7 @@ impl SonicTasteModel {
         recent_song_ids: &[String],
         skipped_ids: &HashSet<&str>,
         liked_ids: &HashSet<&str>,
-        embeddings: &HashMap<String, Vec<f32>>,
+        embeddings: &HashMap<String, V>,
     ) -> Option<Self> {
         if embeddings.is_empty() {
             return None;
@@ -1044,7 +1136,7 @@ impl SonicTasteModel {
 
         let pos_samples: Vec<(&[f32], f64)> = pos_weights
             .iter()
-            .filter_map(|(&id, &w)| embeddings.get(id).map(|v| (v.as_slice(), w)))
+            .filter_map(|(&id, &w)| embeddings.get(id).map(|v| (v.as_ref(), w)))
             .collect();
         if pos_samples.is_empty() {
             return None;
@@ -1059,13 +1151,13 @@ impl SonicTasteModel {
         let mut session_vecs: Vec<&[f32]> = Vec::new();
         for id in liked_ids.iter().take(3) {
             if let Some(v) = embeddings.get(*id) {
-                session_vecs.push(v.as_slice());
+                session_vecs.push(v.as_ref());
             }
         }
         for id in recent_song_ids.iter().rev().take(3) {
             if !skipped_ids.contains(id.as_str()) {
                 if let Some(v) = embeddings.get(id.as_str()) {
-                    session_vecs.push(v.as_slice());
+                    session_vecs.push(v.as_ref());
                 }
             }
         }
@@ -1117,12 +1209,12 @@ impl SonicTasteModel {
                 continue;
             };
             if skipped_ids.contains(song.id.as_str()) {
-                explicit_negs.push((vec.as_slice(), 1.4));
+                explicit_negs.push((vec.as_ref(), 1.4));
                 continue;
             }
             if let Some(hist) = profile.track_history.get(&song.id) {
                 if hist.skips >= 2 && hist.skips > hist.plays && !f.starred {
-                    explicit_negs.push((vec.as_slice(), 1.0));
+                    explicit_negs.push((vec.as_ref(), 1.0));
                 }
             }
         }
@@ -1151,7 +1243,7 @@ impl SonicTasteModel {
                 .copied()
                 .unwrap_or(0.0);
             if a_aff < 0.15 {
-                bg_pool.push(vec.as_slice());
+                bg_pool.push(vec.as_ref());
             }
         }
 
@@ -1378,12 +1470,42 @@ fn fit_logistic_probe(train: &[(&[f32], f64, f64)]) -> Option<LinearPreferencePr
 // Core Recommendation Generator
 // ---------------------------------------------------------------------------
 
-pub fn generate_recommendations(
+pub fn generate_recommendations<V: AsRef<[f32]>>(
     cache: &CatalogCache,
     events: &[PlayEvent],
     ctx: &SessionContext,
     server_similar_ids: &HashSet<String>,
-    embeddings: &HashMap<String, Vec<f32>>,
+    embeddings: &HashMap<String, V>,
+    now: u64,
+) -> ForYouResponse {
+    if cache.songs.is_empty() {
+        return ForYouResponse {
+            mode: ctx.mode,
+            tracks: Vec::new(),
+            catalog_size: 0,
+            synced_at: cache.synced_at,
+            subtitle: "Library is empty".to_string(),
+        };
+    }
+    let features = build_features(cache);
+    generate_recommendations_with_features(
+        cache,
+        &features,
+        events,
+        ctx,
+        server_similar_ids,
+        embeddings,
+        now,
+    )
+}
+
+pub(crate) fn generate_recommendations_with_features<V: AsRef<[f32]>>(
+    cache: &CatalogCache,
+    features: &[TrackFeatures],
+    events: &[PlayEvent],
+    ctx: &SessionContext,
+    server_similar_ids: &HashSet<String>,
+    embeddings: &HashMap<String, V>,
     now: u64,
 ) -> ForYouResponse {
     let limit = ctx.limit.unwrap_or(25).clamp(1, 60);
@@ -1397,8 +1519,7 @@ pub fn generate_recommendations(
         };
     }
 
-    let features = build_features(cache);
-    let profile = build_taste_profile(cache, &features, events, ctx.local_hour, now);
+    let profile = build_taste_profile(cache, features, events, ctx.local_hour, now);
     let idx_by_id: HashMap<&str, usize> = cache
         .songs
         .iter()
@@ -1471,11 +1592,49 @@ pub fn generate_recommendations(
         }
     }
 
+    // Anchor-only playlist co-occurrence pass: O(P * N) instead of O(P * N^2).
+    let mut playlist_cooccur: HashMap<&str, f64> = HashMap::new();
+    let mut anchor_weights: HashMap<&str, f64> = HashMap::new();
+    for (id, w) in &active_anchors {
+        *anchor_weights.entry(id.as_str()).or_insert(0.0) += *w;
+    }
+    if !anchor_weights.is_empty() {
+        for pl in &cache.playlists {
+            let n = pl.song_ids.len();
+            if !(2..=250).contains(&n) {
+                continue;
+            }
+            let mut total_anchor_w = 0.0_f64;
+            let mut present_anchors: Vec<(&str, f64)> = Vec::new();
+            for sid in &pl.song_ids {
+                if let Some(&aw) = anchor_weights.get(sid.as_str()) {
+                    total_anchor_w += aw;
+                    present_anchors.push((sid.as_str(), aw));
+                }
+            }
+            if total_anchor_w == 0.0 {
+                continue;
+            }
+            let w = 1.5 / (n as f64).sqrt();
+            for sid in &pl.song_ids {
+                let self_w: f64 = present_anchors
+                    .iter()
+                    .filter(|&&(aid, _)| aid == sid.as_str())
+                    .map(|&(_, aw)| aw)
+                    .sum();
+                let contrib = (total_anchor_w - self_w) * w;
+                if contrib > 0.0 {
+                    *playlist_cooccur.entry(sid.as_str()).or_insert(0.0) += contrib;
+                }
+            }
+        }
+    }
+
     // Build multi-cluster sonic moods + L2-regularized personal preference probe
     // from cached Discogs-EffNet audio embeddings.
     let sonic_model = SonicTasteModel::build(
         cache,
-        &features,
+        features,
         &profile,
         &active_anchors,
         &ctx.recent_song_ids,
@@ -1484,20 +1643,25 @@ pub fn generate_recommendations(
         embeddings,
     );
 
-    // Compute baseline cluster similarity across embedded candidates so the
-    // sonic signal is zero-centered: embedded songs that match your sonic taste
-    // get boosted, sonic clashes get pushed down, and unembedded songs stay
-    // neutral (0.0) instead of being unfairly crowded out.
+    // Compute baseline cluster similarity across embedded candidates once and
+    // cache per-track similarity so the main scoring pass doesn't recompute it.
+    let mut cached_sonic_sim: Vec<f64> = if sonic_model.is_some() {
+        vec![f64::NAN; features.len()]
+    } else {
+        Vec::new()
+    };
     let sonic_baseline: f64 = if let Some(model) = &sonic_model {
         let mut sum = 0.0_f64;
         let mut count = 0usize;
-        for f in &features {
+        for f in features {
             let song = &cache.songs[f.idx];
             if exclude_ids.contains(song.id.as_str()) || skipped_ids.contains(song.id.as_str()) {
                 continue;
             }
             if let Some(vec) = embeddings.get(&song.id) {
-                sum += model.cluster_similarity(vec);
+                let sim = model.cluster_similarity(vec.as_ref());
+                cached_sonic_sim[f.idx] = sim;
+                sum += sim;
                 count += 1;
             }
         }
@@ -1518,7 +1682,7 @@ pub fn generate_recommendations(
     }
 
     let mut candidates: Vec<ScoredCandidate> = Vec::with_capacity(features.len());
-    for f in &features {
+    for f in features {
         let song = &cache.songs[f.idx];
         if exclude_ids.contains(song.id.as_str()) || skipped_ids.contains(song.id.as_str()) {
             continue;
@@ -1605,8 +1769,11 @@ pub fn generate_recommendations(
             (ha * 0.55 + hg * 0.45).min(1.0)
         };
 
-        // Co-occurrence score against active anchors (songs & artists).
-        let mut cooccur_score = 0.0_f64;
+        // Co-occurrence score against active anchors (songs, playlists & artists).
+        let mut cooccur_score = playlist_cooccur
+            .get(song.id.as_str())
+            .copied()
+            .unwrap_or(0.0);
         for (anchor_id, anchor_w) in &active_anchors {
             if let Some(edges) = profile.song_cooccur.get(anchor_id) {
                 if let Some(&edge_w) = edges.get(&song.id) {
@@ -1642,10 +1809,15 @@ pub fn generate_recommendations(
 
         let (sonic_sim, sonic_delta, sonic_prob) = match (&sonic_model, embeddings.get(&song.id)) {
             (Some(model), Some(vec)) => {
-                let sim = model.cluster_similarity(vec);
+                let sim = cached_sonic_sim
+                    .get(f.idx)
+                    .copied()
+                    .filter(|v| !v.is_nan())
+                    .unwrap_or_else(|| model.cluster_similarity(vec.as_ref()));
                 let cluster_delta = (sim - sonic_baseline).clamp(-0.35, 0.35);
-                let raw_delta = if let Some(prob) = model.preference_prob(vec) {
-                    let probe_delta = ((prob - 0.5) * 0.70).clamp(-0.35, 0.35);
+                let prob = model.preference_prob(vec.as_ref());
+                let raw_delta = if let Some(p) = prob {
+                    let probe_delta = ((p - 0.5) * 0.70).clamp(-0.35, 0.35);
                     let probe_w = 0.45 * model.probe_confidence;
                     (1.0 - probe_w) * cluster_delta + probe_w * probe_delta
                 } else {
@@ -1654,7 +1826,7 @@ pub fn generate_recommendations(
                 (
                     sim,
                     (raw_delta * sparse_tags_boost).clamp(-0.40, 0.40),
-                    model.preference_prob(vec),
+                    prob,
                 )
             }
             _ => (0.0, 0.0, None),
@@ -1941,8 +2113,8 @@ pub fn generate_recommendations(
                     prev,
                     f,
                     &profile,
-                    embeddings.get(prev_id).map(|v| v.as_slice()),
-                    embeddings.get(cand_id).map(|v| v.as_slice()),
+                    embeddings.get(prev_id).map(|v| v.as_ref()),
+                    embeddings.get(cand_id).map(|v| v.as_ref()),
                 );
             }
 
@@ -2033,9 +2205,10 @@ pub fn select_smart_unplayed_sample(
     // Part 1: Top unembedded candidates from For You + Discovery (up to 50% of budget).
     let rec_budget = limit / 2;
     if rec_budget > 0 {
+        let features = build_features(cache);
         let exclude: Vec<String> = already_embedded.iter().cloned().collect();
         let empty_set = HashSet::new();
-        let empty_emb = HashMap::new();
+        let empty_emb: HashMap<String, Vec<f32>> = HashMap::new();
         for mode in [ForYouMode::ForYou, ForYouMode::Discovery] {
             let ctx = SessionContext {
                 mode,
@@ -2044,7 +2217,9 @@ pub fn select_smart_unplayed_sample(
                 seed_offset: Some(now / 1000),
                 ..Default::default()
             };
-            let res = generate_recommendations(cache, events, &ctx, &empty_set, &empty_emb, now);
+            let res = generate_recommendations_with_features(
+                cache, &features, events, &ctx, &empty_set, &empty_emb, now,
+            );
             for item in res.tracks {
                 if chosen.len() >= rec_budget {
                     break;
@@ -2493,8 +2668,14 @@ mod tests {
             seed_offset: Some(42),
             ..Default::default()
         };
-        let res =
-            generate_recommendations(&cache, &[], &ctx, &HashSet::new(), &HashMap::new(), now);
+        let res = generate_recommendations::<Vec<f32>>(
+            &cache,
+            &[],
+            &ctx,
+            &HashSet::new(),
+            &HashMap::new(),
+            now,
+        );
         let lucid_count = res
             .tracks
             .iter()
@@ -2568,8 +2749,14 @@ mod tests {
             seed_offset: Some(7),
             ..Default::default()
         };
-        let res =
-            generate_recommendations(&cache, &events, &ctx, &HashSet::new(), &HashMap::new(), now);
+        let res = generate_recommendations::<Vec<f32>>(
+            &cache,
+            &events,
+            &ctx,
+            &HashSet::new(),
+            &HashMap::new(),
+            now,
+        );
         assert_eq!(res.tracks.len(), 3);
         // The heavily played track should be ranked last in Discovery mode.
         assert_eq!(res.tracks.last().unwrap().song.id, "played1");
@@ -2622,8 +2809,14 @@ mod tests {
             seed_offset: Some(1),
             ..Default::default()
         };
-        let res =
-            generate_recommendations(&cache, &[], &ctx, &HashSet::new(), &HashMap::new(), now);
+        let res = generate_recommendations::<Vec<f32>>(
+            &cache,
+            &[],
+            &ctx,
+            &HashSet::new(),
+            &HashMap::new(),
+            now,
+        );
         assert_eq!(res.tracks[0].song.id, "keep1");
     }
 
@@ -2715,8 +2908,14 @@ mod tests {
             seed_offset: Some(11),
             ..Default::default()
         };
-        let res =
-            generate_recommendations(&cache, &events, &ctx, &HashSet::new(), &HashMap::new(), now);
+        let res = generate_recommendations::<Vec<f32>>(
+            &cache,
+            &events,
+            &ctx,
+            &HashSet::new(),
+            &HashMap::new(),
+            now,
+        );
         assert_eq!(res.tracks[0].song.id, "solo2");
     }
 

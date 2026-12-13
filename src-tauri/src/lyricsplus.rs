@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Deserialize;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 
 use crate::lrclib::LyricsMeta;
 use crate::server::types::{LyricLine, LyricSyllable, Lyrics, LyricsSource};
@@ -18,12 +19,22 @@ const MIRRORS: &[&str] = &[
     "https://lyricsplus-seven.vercel.app/v2/lyrics/get",
 ];
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+const HEDGE_DELAY: Duration = Duration::from_millis(1500);
+const MAX_CONCURRENT_REQUESTS: usize = 4;
 const MAX_CACHE_ENTRIES: usize = 128;
+
+enum FetchOutcome {
+    Found(Lyrics),
+    NotFound,
+    TransientError,
+}
 
 #[derive(Clone)]
 pub struct LyricsPlus {
     http: reqwest::Client,
     cache: Arc<Mutex<HashMap<String, Option<Lyrics>>>>,
+    inflight: Arc<AsyncMutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
+    slots: Arc<Semaphore>,
 }
 
 impl LyricsPlus {
@@ -31,6 +42,8 @@ impl LyricsPlus {
         Self {
             http,
             cache: Arc::new(Mutex::new(HashMap::new())),
+            inflight: Arc::new(AsyncMutex::new(HashMap::new())),
+            slots: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
         }
     }
 
@@ -52,28 +65,98 @@ impl LyricsPlus {
         }
 
         let key = cache_key(meta);
-        if let Some(cached) = self
-            .cache
-            .lock()
-            .ok()
-            .and_then(|map| map.get(&key).cloned())
-        {
+        if let Some(cached) = self.lookup_cache(&key) {
             return cached;
         }
 
-        let fetched = self.query_mirrors(title, artist, meta).await;
+        let gate = {
+            let mut map = self.inflight.lock().await;
+            map.entry(key.clone())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+                .clone()
+        };
+        let _guard = gate.lock().await;
 
+        if let Some(cached) = self.lookup_cache(&key) {
+            self.release_inflight(&key, &gate).await;
+            return cached;
+        }
+
+        let Ok(_permit) = self.slots.acquire().await else {
+            self.release_inflight(&key, &gate).await;
+            return None;
+        };
+
+        let outcome = self.query_mirrors(title, artist, meta).await;
+        let result = match outcome {
+            FetchOutcome::Found(lyrics) => {
+                self.insert_cache(key.clone(), Some(lyrics.clone()));
+                Some(lyrics)
+            }
+            FetchOutcome::NotFound => {
+                self.insert_cache(key.clone(), None);
+                None
+            }
+            FetchOutcome::TransientError => None,
+        };
+
+        self.release_inflight(&key, &gate).await;
+        result
+    }
+
+    fn lookup_cache(&self, key: &str) -> Option<Option<Lyrics>> {
+        self.cache.lock().ok().and_then(|map| map.get(key).cloned())
+    }
+
+    fn insert_cache(&self, key: String, value: Option<Lyrics>) {
         if let Ok(mut map) = self.cache.lock() {
             if map.len() >= MAX_CACHE_ENTRIES {
                 map.clear();
             }
-            map.insert(key, fetched.clone());
+            map.insert(key, value);
         }
-
-        fetched
     }
 
-    async fn query_mirrors(&self, title: &str, artist: &str, meta: &LyricsMeta) -> Option<Lyrics> {
+    async fn release_inflight(&self, key: &str, gate: &Arc<AsyncMutex<()>>) {
+        let mut map = self.inflight.lock().await;
+        if map.get(key).is_some_and(|entry| Arc::ptr_eq(entry, gate))
+            && Arc::strong_count(gate) == 2
+        {
+            map.remove(key);
+        }
+    }
+
+    async fn query_one_mirror(&self, endpoint: &str, params: &[(&str, String)]) -> FetchOutcome {
+        let response = match self
+            .http
+            .get(endpoint)
+            .query(params)
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await
+        {
+            Ok(resp) => resp,
+            Err(_) => return FetchOutcome::TransientError,
+        };
+
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return FetchOutcome::NotFound;
+        }
+        if !status.is_success() {
+            return FetchOutcome::TransientError;
+        }
+
+        let Ok(payload) = response.json::<ApiResponse>().await else {
+            return FetchOutcome::TransientError;
+        };
+        match parse_response(payload) {
+            Some(lyrics) => FetchOutcome::Found(lyrics),
+            None => FetchOutcome::NotFound,
+        }
+    }
+
+    async fn query_mirrors(&self, title: &str, artist: &str, meta: &LyricsMeta) -> FetchOutcome {
         let mut params: Vec<(&str, String)> = vec![
             ("title", title.to_string()),
             ("artist", artist.to_string()),
@@ -91,28 +174,72 @@ impl LyricsPlus {
             params.push(("duration", (duration.round() as u64).to_string()));
         }
 
-        for endpoint in MIRRORS {
-            let response = match self
-                .http
-                .get(*endpoint)
-                .query(&params)
-                .timeout(REQUEST_TIMEOUT)
-                .send()
-                .await
-            {
-                Ok(resp) if resp.status().is_success() => resp,
-                _ => continue,
-            };
+        let mut saw_transient = false;
 
-            let Ok(payload) = response.json::<ApiResponse>().await else {
-                continue;
-            };
-            if let Some(lyrics) = parse_response(payload) {
-                return Some(lyrics);
+        if MIRRORS.len() == 2 {
+            let primary = self.query_one_mirror(MIRRORS[0], &params);
+            tokio::pin!(primary);
+
+            tokio::select! {
+                res = &mut primary => {
+                    match res {
+                        FetchOutcome::Found(lyrics) => return FetchOutcome::Found(lyrics),
+                        FetchOutcome::TransientError => saw_transient = true,
+                        FetchOutcome::NotFound => {}
+                    }
+                    match self.query_one_mirror(MIRRORS[1], &params).await {
+                        FetchOutcome::Found(lyrics) => return FetchOutcome::Found(lyrics),
+                        FetchOutcome::TransientError => saw_transient = true,
+                        FetchOutcome::NotFound => {}
+                    }
+                }
+                _ = tokio::time::sleep(HEDGE_DELAY) => {
+                    let secondary = self.query_one_mirror(MIRRORS[1], &params);
+                    tokio::pin!(secondary);
+
+                    tokio::select! {
+                        res = &mut primary => {
+                            match res {
+                                FetchOutcome::Found(lyrics) => return FetchOutcome::Found(lyrics),
+                                FetchOutcome::TransientError => saw_transient = true,
+                                FetchOutcome::NotFound => {}
+                            }
+                            match secondary.await {
+                                FetchOutcome::Found(lyrics) => return FetchOutcome::Found(lyrics),
+                                FetchOutcome::TransientError => saw_transient = true,
+                                FetchOutcome::NotFound => {}
+                            }
+                        }
+                        res = &mut secondary => {
+                            match res {
+                                FetchOutcome::Found(lyrics) => return FetchOutcome::Found(lyrics),
+                                FetchOutcome::TransientError => saw_transient = true,
+                                FetchOutcome::NotFound => {}
+                            }
+                            match primary.await {
+                                FetchOutcome::Found(lyrics) => return FetchOutcome::Found(lyrics),
+                                FetchOutcome::TransientError => saw_transient = true,
+                                FetchOutcome::NotFound => {}
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for endpoint in MIRRORS {
+                match self.query_one_mirror(endpoint, &params).await {
+                    FetchOutcome::Found(lyrics) => return FetchOutcome::Found(lyrics),
+                    FetchOutcome::TransientError => saw_transient = true,
+                    FetchOutcome::NotFound => {}
+                }
             }
         }
 
-        None
+        if saw_transient {
+            FetchOutcome::TransientError
+        } else {
+            FetchOutcome::NotFound
+        }
     }
 }
 

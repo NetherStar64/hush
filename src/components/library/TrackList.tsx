@@ -1,6 +1,7 @@
 import { Download, Heart, MoreHorizontal, Play } from "lucide-react";
 import {
   memo,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -10,6 +11,7 @@ import {
 import { Link } from "react-router-dom";
 
 import { formatTime, isExplicit } from "../../lib/format";
+import { useSpectrumDemand, useWindowVisible } from "../../lib/power";
 import { getSpectrumBands, SPECTRUM_BANDS } from "../../lib/spectrum";
 import type { Song } from "../../lib/types";
 import { useContextMenu } from "../../store/contextMenu";
@@ -28,12 +30,17 @@ const REDUCED_MOTION =
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 function SpectrumBars({ playing }: { playing: boolean }) {
+  const windowVisible = useWindowVisible();
+  const nowPlayingOpen = usePlayer((state) => state.nowPlayingOpen);
+  const active = playing && windowVisible && !nowPlayingOpen && !REDUCED_MOTION;
+  useSpectrumDemand(active);
+
   const barsRef = useRef<(HTMLSpanElement | null)[]>([]);
   const currentRef = useRef<number[]>(new Array(BAR_COUNT).fill(MIN_BAR));
   const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!playing || REDUCED_MOTION) {
+    if (!active) {
       if (rafRef.current != null) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
@@ -82,7 +89,7 @@ function SpectrumBars({ playing }: { playing: boolean }) {
     return () => {
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
     };
-  }, [playing]);
+  }, [active]);
 
   if (REDUCED_MOTION) {
     return (
@@ -115,6 +122,7 @@ function SpectrumBars({ playing }: { playing: boolean }) {
 interface TrackRowProps {
   song: Song;
   index: number;
+  itemIndex: number;
   showArtwork: boolean;
   showAlbum: boolean;
   columns: string;
@@ -123,17 +131,18 @@ interface TrackRowProps {
   animate: boolean;
   /** Visually call out this row (e.g. when linked to from the player bar). */
   marked: boolean;
-  onPlay: () => void;
-  onMore: (x: number, y: number) => void;
-  onDragStart: () => void;
-  onDragOver: (event: DragEvent) => void;
-  onDrop: () => void;
+  onPlay: (itemIndex: number) => void;
+  onMore: (song: Song, x: number, y: number, itemIndex: number) => void;
+  onDragStart: (itemIndex: number) => void;
+  onDragOver: (itemIndex: number, event: DragEvent) => void;
+  onDrop: (itemIndex: number) => void;
   onDragEnd: () => void;
 }
 
 const TrackRow = memo(function TrackRow({
   song,
   index,
+  itemIndex,
   showArtwork,
   showAlbum,
   columns,
@@ -156,9 +165,7 @@ const TrackRow = memo(function TrackRow({
     state.isStarred("song", song.id, song.starred),
   );
   const toggleStar = useLibrary((state) => state.toggleStar);
-  const offline = useOffline((state) =>
-    state.tracks.some((track) => track.id === song.id),
-  );
+  const offline = useOffline((state) => state.offlineIds.has(song.id));
 
   return (
     <div
@@ -172,23 +179,23 @@ const TrackRow = memo(function TrackRow({
       }
       data-song-id={song.id}
       draggable={draggable}
-      onDragStart={onDragStart}
-      onDragOver={onDragOver}
+      onDragStart={() => onDragStart(itemIndex)}
+      onDragOver={(event) => onDragOver(itemIndex, event)}
       onDrop={(event) => {
         event.preventDefault();
-        onDrop();
+        onDrop(itemIndex);
       }}
       onDragEnd={onDragEnd}
-      onDoubleClick={onPlay}
+      onDoubleClick={() => onPlay(itemIndex)}
       onContextMenu={(event: MouseEvent) => {
         event.preventDefault();
-        onMore(event.clientX, event.clientY);
+        onMore(song, event.clientX, event.clientY, itemIndex);
       }}
     >
       <button
         type="button"
         className={styles.index}
-        onClick={onPlay}
+        onClick={() => onPlay(itemIndex)}
         aria-label={`Play ${song.title}`}
         title="Play"
       >
@@ -301,7 +308,7 @@ const TrackRow = memo(function TrackRow({
         onClick={(event) => {
           event.stopPropagation();
           const rect = event.currentTarget.getBoundingClientRect();
-          onMore(rect.left, rect.bottom + 4);
+          onMore(song, rect.left, rect.bottom + 4, itemIndex);
         }}
       >
         <MoreHorizontal size={16} />
@@ -366,7 +373,7 @@ interface TrackListProps {
   className?: string;
   /** Animate rows in with a top-to-bottom stagger. */
   animate?: boolean;
-  /** Render only the visible slice of a long list. Disabled for drag/drop. */
+  /** Render only the visible slice of a long list. */
   virtualize?: boolean;
   /** Highlight the row with this song id without playing it. */
   highlightId?: string | null;
@@ -397,13 +404,66 @@ export function TrackList({
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [overIndex, setOverIndex] = useState<number | null>(null);
 
-  const handleDrop = (target: number) => {
-    if (dragIndex != null && dragIndex !== target) {
-      onMove?.(dragIndex, target);
+  const songsRef = useRef(songs);
+  songsRef.current = songs;
+  const onPlayRef = useRef(onPlay);
+  onPlayRef.current = onPlay;
+  const onMoreRef = useRef(onMore);
+  onMoreRef.current = onMore;
+  const onMoveRef = useRef(onMove);
+  onMoveRef.current = onMove;
+  const dragIndexRef = useRef(dragIndex);
+  dragIndexRef.current = dragIndex;
+
+  const handlePlay = useCallback(
+    (index: number) => {
+      if (onPlayRef.current) onPlayRef.current(index);
+      else playSongs(songsRef.current, index);
+    },
+    [playSongs],
+  );
+
+  const handleMore = useCallback(
+    (song: Song, x: number, y: number, index: number) => {
+      if (onMoreRef.current) onMoreRef.current(song, x, y, index);
+      else openMenu(song, x, y);
+    },
+    [openMenu],
+  );
+
+  const handleDragStart = useCallback((index: number) => {
+    setDragIndex(index);
+  }, []);
+
+  const handleDragOver = useCallback((index: number, event: DragEvent) => {
+    if (!onMoveRef.current) return;
+    event.preventDefault();
+    setOverIndex((prev) => (prev === index ? prev : index));
+  }, []);
+
+  const handleDrop = useCallback((target: number) => {
+    const from = dragIndexRef.current;
+    if (from != null && from !== target) {
+      onMoveRef.current?.(from, target);
     }
     setDragIndex(null);
     setOverIndex(null);
-  };
+  }, []);
+
+  const handleDragEnd = useCallback(() => {
+    setDragIndex(null);
+    setOverIndex(null);
+  }, []);
+
+  useEffect(() => {
+    if (dragIndex === null) return;
+    const clearDrag = () => {
+      setDragIndex(null);
+      setOverIndex(null);
+    };
+    window.addEventListener("dragend", clearDrag);
+    return () => window.removeEventListener("dragend", clearDrag);
+  }, [dragIndex]);
 
   const columns =
     !showArtwork && !showAlbum
@@ -414,7 +474,7 @@ export function TrackList({
           ? styles.columnsNoAlbum
           : styles.columnsFull;
 
-  const enableVirtual = virtualize && !onMove && songs.length > 40;
+  const enableVirtual = virtualize && songs.length > 40;
   const { bodyRef, range } = useVirtualRange(
     enableVirtual ? songs.length : 0,
   );
@@ -426,6 +486,7 @@ export function TrackList({
         key={`${song.id}-${index}`}
         song={song}
         index={absoluteIndex}
+        itemIndex={index}
         showArtwork={showArtwork}
         showAlbum={showAlbum}
         columns={columns}
@@ -433,21 +494,12 @@ export function TrackList({
         dragOver={overIndex === index && dragIndex !== index}
         animate={animate}
         marked={highlightId != null && song.id === highlightId}
-        onPlay={() => (onPlay ? onPlay(index) : playSongs(songs, index))}
-        onMore={(x, y) =>
-          onMore ? onMore(song, x, y, index) : openMenu(song, x, y)
-        }
-        onDragStart={() => setDragIndex(index)}
-        onDragOver={(event) => {
-          if (!onMove) return;
-          event.preventDefault();
-          setOverIndex(index);
-        }}
-        onDrop={() => handleDrop(index)}
-        onDragEnd={() => {
-          setDragIndex(null);
-          setOverIndex(null);
-        }}
+        onPlay={handlePlay}
+        onMore={handleMore}
+        onDragStart={handleDragStart}
+        onDragOver={handleDragOver}
+        onDrop={handleDrop}
+        onDragEnd={handleDragEnd}
       />
     );
   };

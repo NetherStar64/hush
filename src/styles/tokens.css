@@ -77,3 +77,11 @@
 :root[data-maximized="1"] {
   --window-radius: 0px;
 }
+
+/* Reduced backdrop blur when Eco Mode is active. */
+:root[data-eco-mode="true"] {
+  --glass-blur: none;
+  --glass-blur-heavy: none;
+  --glass-bg: rgba(16, 15, 21, 0.86);
+  --glass-bg-strong: rgba(14, 13, 18, 0.92);
+}

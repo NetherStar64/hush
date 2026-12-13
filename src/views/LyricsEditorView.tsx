@@ -150,6 +150,133 @@ function TimeField({
   );
 }
 
+function findActiveLineIndex(
+  lines: EditableLine[],
+  positionMs: number,
+): number {
+  for (let i = 0; i < lines.length; i += 1) {
+    const startMs = lines[i].startMs;
+    if (
+      startMs != null &&
+      positionMs >= startMs &&
+      (lines[i + 1]?.startMs ?? Number.POSITIVE_INFINITY) > positionMs
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function EditorTransportBar({
+  trackId,
+  song,
+  isCurrent,
+  playing,
+  duration,
+  lineRate,
+  onPlay,
+  onSeek,
+  onChangeRate,
+}: {
+  trackId: string;
+  song: Song | null;
+  isCurrent: boolean;
+  playing: boolean;
+  duration: number;
+  lineRate: number;
+  onPlay: () => void;
+  onSeek: (value: number) => void;
+  onChangeRate: (rate: number) => void;
+}) {
+  const playerPosition = usePlayer((state) => state.position);
+  const position = isCurrent ? playerPosition : 0;
+
+  return (
+    <div className={styles.transport}>
+      <button
+        type="button"
+        className={`${styles.playBtn} ${playing ? styles.playBtnAccent : ""}`}
+        onClick={onPlay}
+        aria-label={playing ? "Pause" : "Play track"}
+        disabled={!song}
+      >
+        {playing ? <Pause size={17} /> : <Play size={17} />}
+      </button>
+      <div className={styles.transportTime}>
+        <strong>{formatTime(position)}</strong> / {formatTime(duration)}
+      </div>
+      <WaveformSeek
+        className={styles.transportWave}
+        value={position}
+        max={duration}
+        onCommit={onSeek}
+        trackId={trackId}
+        ariaLabel="Track position"
+        height={42}
+      />
+      <div className={styles.speedPills} role="group" aria-label="Playback speed">
+        {([0.5, 0.75, 1] as const).map((opt) => (
+          <button
+            key={opt}
+            type="button"
+            className={`${styles.speedPill} ${lineRate === opt ? styles.speedPillActive : ""}`}
+            onClick={() => onChangeRate(opt)}
+            title={`Play at ${opt}x speed`}
+          >
+            {opt}x
+          </button>
+        ))}
+      </div>
+      <span className={styles.rowMeta}>
+        {isCurrent ? "" : "Load the track to sync"}
+      </span>
+    </div>
+  );
+}
+
+function WordTimingEditorBridge({
+  trackId,
+  durationSec,
+  wordLines,
+  isCurrent,
+  playing,
+  onPlayToggle,
+  onChange,
+  onSeek,
+  onConvertFromLines,
+  getExactPositionMs,
+}: {
+  trackId: string;
+  durationSec: number;
+  wordLines: EditableWordLine[];
+  isCurrent: boolean;
+  playing: boolean;
+  onPlayToggle: () => void;
+  onChange: (next: EditableWordLine[]) => void;
+  onSeek: (sec: number) => void;
+  onConvertFromLines: () => void;
+  getExactPositionMs: () => Promise<number>;
+}) {
+  const playerPosition = usePlayer((state) => state.position);
+  const positionMs = isCurrent ? playerPosition * 1000 : 0;
+
+  return (
+    <WordTimingEditor
+      trackId={trackId}
+      durationSec={durationSec}
+      wordLines={wordLines}
+      positionMs={positionMs}
+      isCurrent={isCurrent}
+      playing={playing}
+      onPlayToggle={onPlayToggle}
+      onChange={onChange}
+      onSeek={onSeek}
+      onConvertFromLines={onConvertFromLines}
+      getExactPositionMs={getExactPositionMs}
+    />
+  );
+}
+
 export function LyricsEditorView() {
   const { trackId = "" } = useParams();
   const navigate = useNavigate();
@@ -203,7 +330,6 @@ export function LyricsEditorView() {
   const setAlignVocalSeparation = useLyricsProvider((state) => state.setAlignVocalSeparation);
   const setResolvedLyrics = useLyricsProvider((state) => state.setResolved);
   const playerStatus = usePlayer((state) => state.status);
-  const playerPosition = usePlayer((state) => state.position);
   const playerDuration = usePlayer((state) => state.duration);
   const playSongs = usePlayer((state) => state.playSongs);
   const toggle = usePlayer((state) => state.toggle);
@@ -213,8 +339,12 @@ export function LyricsEditorView() {
   const isCurrent = currentTrack?.id === trackId;
   const duration =
     isCurrent && playerDuration > 0 ? playerDuration : song?.duration ?? 0;
-  const position = isCurrent ? playerPosition : 0;
   const playing = isCurrent && playerStatus === "playing";
+  const activeLineIndex = usePlayer((state) =>
+    isCurrent && editorMode === "lines"
+      ? findActiveLineIndex(lines, state.position * 1000)
+      : -1,
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -990,50 +1120,20 @@ export function LyricsEditorView() {
       </header>
 
       {editorMode === "lines" ? (
-      <div className={styles.transport}>
-        <button
-          type="button"
-          className={`${styles.playBtn} ${playing ? styles.playBtnAccent : ""}`}
-          onClick={handlePlay}
-          aria-label={playing ? "Pause" : "Play track"}
-          disabled={!song}
-        >
-          {playing ? <Pause size={17} /> : <Play size={17} />}
-        </button>
-        <div className={styles.transportTime}>
-          <strong>{formatTime(position)}</strong> / {formatTime(duration)}
-        </div>
-        <WaveformSeek
-          className={styles.transportWave}
-          value={position}
-          max={duration}
-          onCommit={(value) => {
-            if (isCurrent) seek(value);
-            else if (song) {
-              playSongs([song], 0);
-            }
-          }}
+        <EditorTransportBar
           trackId={trackId}
-          ariaLabel="Track position"
-          height={42}
+          song={song}
+          isCurrent={isCurrent}
+          playing={playing}
+          duration={duration}
+          lineRate={lineRate}
+          onPlay={handlePlay}
+          onSeek={(value) => {
+            if (isCurrent) seek(value);
+            else if (song) playSongs([song], 0);
+          }}
+          onChangeRate={changeLineRate}
         />
-        <div className={styles.speedPills} role="group" aria-label="Playback speed">
-          {([0.5, 0.75, 1] as const).map((opt) => (
-            <button
-              key={opt}
-              type="button"
-              className={`${styles.speedPill} ${lineRate === opt ? styles.speedPillActive : ""}`}
-              onClick={() => changeLineRate(opt)}
-              title={`Play at ${opt}x speed`}
-            >
-              {opt}x
-            </button>
-          ))}
-        </div>
-        <span className={styles.rowMeta}>
-          {isCurrent ? "" : "Load the track to sync"}
-        </span>
-      </div>
       ) : null}
 
       <div className={styles.modeSwitchRow}>
@@ -1272,11 +1372,10 @@ export function LyricsEditorView() {
       ) : null}
 
       {editorMode === "words" ? (
-        <WordTimingEditor
+        <WordTimingEditorBridge
           trackId={trackId}
           durationSec={duration}
           wordLines={wordLines}
-          positionMs={position * 1000}
           isCurrent={isCurrent}
           playing={playing}
           onPlayToggle={handlePlay}
@@ -1292,12 +1391,7 @@ export function LyricsEditorView() {
           <div className={styles.lines}>
         {lines.map((line, index) => {
           const isSelected = line.id === selectedId;
-          const near =
-            isCurrent &&
-            line.startMs != null &&
-            position * 1000 >= line.startMs &&
-            (lines[index + 1]?.startMs ?? Number.POSITIVE_INFINITY) >
-              position * 1000;
+          const near = index === activeLineIndex;
           return (
             <div
               key={line.id}

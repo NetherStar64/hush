@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -79,6 +79,11 @@ enum DiscordCommand {
     Configure(DiscordConfig),
     SetPresence(PresenceData),
     Clear,
+    CoverResolved {
+        source: String,
+        proxy: String,
+        resolved: Option<String>,
+    },
 }
 
 #[derive(Clone)]
@@ -89,9 +94,10 @@ pub struct DiscordHandle {
 impl DiscordHandle {
     pub fn spawn() -> Self {
         let (tx, rx) = mpsc::channel();
+        let tx_for_thread = tx.clone();
         let _ = std::thread::Builder::new()
             .name("hush-discord".to_string())
-            .spawn(move || run(rx));
+            .spawn(move || run(rx, tx_for_thread));
         Self { tx }
     }
 
@@ -109,25 +115,43 @@ impl DiscordHandle {
 }
 
 struct ClientState {
+    tx: Sender<DiscordCommand>,
+    http: Option<reqwest::Client>,
     config: DiscordConfig,
     client: Option<DiscordIpcClient>,
     presence: Option<PresenceData>,
     last_attempt: Option<Instant>,
-    /// Cover source URL → public relay URL (or `None` after a failed upload).
+    /// Cover source URL → public relay URL.
     cover_cache: HashMap<String, Option<String>>,
+    cover_in_flight: HashSet<String>,
 }
 
-fn run(rx: Receiver<DiscordCommand>) {
+fn run(rx: Receiver<DiscordCommand>, tx: Sender<DiscordCommand>) {
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .ok();
     let mut state = ClientState {
+        tx,
+        http,
         config: DiscordConfig::default(),
         client: None,
         presence: None,
         last_attempt: None,
         cover_cache: HashMap::new(),
+        cover_in_flight: HashSet::new(),
     };
 
     loop {
-        match rx.recv_timeout(Duration::from_secs(2)) {
+        // Only poll while disconnected and retrying an active presence update.
+        let needs_retry =
+            state.client.is_none() && state.config.enabled && state.presence.is_some();
+        let next = if needs_retry {
+            rx.recv_timeout(Duration::from_secs(5))
+        } else {
+            rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        };
+        match next {
             Ok(DiscordCommand::Configure(config)) => {
                 if state.config.client_id != config.client_id {
                     if let Some(mut client) = state.client.take() {
@@ -138,6 +162,7 @@ fn run(rx: Receiver<DiscordCommand>) {
                 }
                 if state.config.cover_proxy != config.cover_proxy {
                     state.cover_cache.clear();
+                    state.cover_in_flight.clear();
                 }
                 state.config = config;
                 sync(&mut state);
@@ -149,6 +174,28 @@ fn run(rx: Receiver<DiscordCommand>) {
             Ok(DiscordCommand::Clear) => {
                 state.presence = None;
                 sync(&mut state);
+            }
+            Ok(DiscordCommand::CoverResolved {
+                source,
+                proxy,
+                resolved,
+            }) => {
+                if state.config.cover_proxy.as_deref() != Some(proxy.as_str()) {
+                    continue;
+                }
+                state.cover_in_flight.remove(&source);
+                if let Some(url) = resolved {
+                    if state.cover_cache.len() >= 64 {
+                        state.cover_cache.clear();
+                    }
+                    state.cover_cache.insert(source.clone(), Some(url));
+                    let matches_current =
+                        state.presence.as_ref().and_then(|p| p.cover_url.as_deref())
+                            == Some(source.as_str());
+                    if matches_current {
+                        sync(&mut state);
+                    }
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // Only retry connecting on timeout; when already connected,
@@ -250,32 +297,38 @@ fn resolve_cover(state: &mut ClientState, mut data: PresenceData) -> PresenceDat
         return data;
     };
 
-    let resolved = match publish_cover(&source, &proxy) {
-        Ok(url) => {
-            if state.cover_cache.len() >= 64 {
-                state.cover_cache.clear();
-            }
-            state.cover_cache.insert(source, Some(url.clone()));
-            Some(url)
+    if let Some(http) = state.http.clone() {
+        if state.cover_in_flight.insert(source.clone()) {
+            let tx = state.tx.clone();
+            tauri::async_runtime::spawn(async move {
+                let resolved = match publish_cover(&http, &source, &proxy).await {
+                    Ok(url) => Some(url),
+                    Err(err) => {
+                        eprintln!("[hush] discord cover proxy: {err}");
+                        None
+                    }
+                };
+                let _ = tx.send(DiscordCommand::CoverResolved {
+                    source,
+                    proxy,
+                    resolved,
+                });
+            });
         }
-        Err(err) => {
-            eprintln!("[hush] discord cover proxy: {err}");
-            None
-        }
-    };
-    data.cover_url = resolved;
+    }
+    data.cover_url = None;
     data
 }
 
-fn publish_cover(source: &str, proxy: &str) -> Result<String, String> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|err| err.without_url().to_string())?;
-
+async fn publish_cover(
+    client: &reqwest::Client,
+    source: &str,
+    proxy: &str,
+) -> Result<String, String> {
     let response = client
         .get(source)
         .send()
+        .await
         .map_err(|err| err.without_url().to_string())?;
     if !response.status().is_success() {
         return Err(format!("cover fetch failed: {}", response.status()));
@@ -286,7 +339,7 @@ fn publish_cover(source: &str, proxy: &str) -> Result<String, String> {
         .and_then(|value| value.to_str().ok())
         .unwrap_or("image/jpeg")
         .to_string();
-    let bytes = response.bytes().map_err(|err| err.to_string())?;
+    let bytes = response.bytes().await.map_err(|err| err.to_string())?;
     if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
         return Err("cover has an unsupported size".to_string());
     }
@@ -296,11 +349,12 @@ fn publish_cover(source: &str, proxy: &str) -> Result<String, String> {
         .header(reqwest::header::CONTENT_TYPE, content_type)
         .body(bytes)
         .send()
+        .await
         .map_err(|err| err.to_string())?;
     if !upload.status().is_success() {
         return Err(format!("cover upload failed: {}", upload.status()));
     }
-    let payload: serde_json::Value = upload.json().map_err(|err| err.to_string())?;
+    let payload: serde_json::Value = upload.json().await.map_err(|err| err.to_string())?;
     let token = payload
         .get("token")
         .and_then(|value| value.as_str())

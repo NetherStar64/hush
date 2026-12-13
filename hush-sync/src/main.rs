@@ -1,9 +1,9 @@
 mod updater;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::task::{Context, Poll};
 
 use futures_util::{SinkExt, StreamExt};
@@ -14,16 +14,19 @@ use hush_session_protocol::{
 use rand::Rng;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch, Mutex};
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
-type RelayState = Arc<Mutex<RelayInner>>;
-type CoverStore = Arc<Mutex<HashMap<String, StoredCover>>>;
+type RelayState = Arc<RwLock<RelayInner>>;
+type CoverStore = Arc<StdMutex<CoverCache>>;
 
 const MAX_CONNECTIONS: usize = 128;
 const OUTGOING_QUEUE_CAPACITY: usize = 32;
 const MAX_WS_MESSAGE_SIZE: usize = 64 * 1024;
 const CONNECTION_HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const COVER_BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const MAX_COVERS: usize = 128;
+const MAX_COVER_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 fn websocket_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
     tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
@@ -39,13 +42,13 @@ fn try_connection_permit(
 
 #[derive(Clone)]
 struct ClientTx {
-    tx: mpsc::Sender<ServerMessage>,
+    tx: mpsc::Sender<Arc<str>>,
     overloaded: watch::Sender<bool>,
 }
 
 impl ClientTx {
-    fn send(&self, message: ServerMessage) -> bool {
-        match self.tx.try_send(message) {
+    fn send_raw(&self, text: Arc<str>) -> bool {
+        match self.tx.try_send(text) {
             Ok(()) => true,
             Err(mpsc::error::TrySendError::Full(_)) => {
                 self.overloaded.send_replace(true);
@@ -53,6 +56,13 @@ impl ClientTx {
             }
             Err(mpsc::error::TrySendError::Closed(_)) => false,
         }
+    }
+
+    fn send(&self, message: ServerMessage) -> bool {
+        let Ok(json) = serde_json::to_string(&message) else {
+            return false;
+        };
+        self.send_raw(Arc::from(json))
     }
 }
 
@@ -76,8 +86,49 @@ struct ClientEntry {
 /// Discord can fetch an unauthenticated image URL without ever seeing the
 /// music server's credentials.
 struct StoredCover {
-    content_type: String,
-    bytes: Vec<u8>,
+    content_type: &'static str,
+    bytes: Arc<[u8]>,
+}
+
+#[derive(Default)]
+struct CoverCache {
+    entries: HashMap<String, StoredCover>,
+    order: VecDeque<String>,
+    total_bytes: usize,
+}
+
+impl CoverCache {
+    fn insert(&mut self, token: String, content_type: &'static str, bytes: Vec<u8>) {
+        let size = bytes.len();
+        while self.entries.len() >= MAX_COVERS
+            || (self.total_bytes.saturating_add(size) > MAX_COVER_CACHE_BYTES
+                && !self.entries.is_empty())
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
+            }
+        }
+        if let Some(previous) = self.entries.insert(
+            token.clone(),
+            StoredCover {
+                content_type,
+                bytes: Arc::from(bytes),
+            },
+        ) {
+            self.total_bytes = self.total_bytes.saturating_sub(previous.bytes.len());
+        }
+        self.total_bytes = self.total_bytes.saturating_add(size);
+        self.order.push_back(token);
+    }
+
+    fn get(&self, token: &str) -> Option<(&'static str, Arc<[u8]>)> {
+        self.entries
+            .get(token)
+            .map(|cover| (cover.content_type, Arc::clone(&cover.bytes)))
+    }
 }
 
 /// A TCP stream with a prefix that was already consumed while peeking at the
@@ -157,17 +208,24 @@ impl Room {
     }
 
     fn broadcast(&self, except: Option<&str>, message: &ServerMessage) {
+        let Ok(json) = serde_json::to_string(message) else {
+            return;
+        };
+        let text: Arc<str> = Arc::from(json);
         for (id, member) in &self.members {
             if Some(id.as_str()) == except {
                 continue;
             }
-            let _ = member.tx.send(message.clone());
+            let _ = member.tx.send_raw(Arc::clone(&text));
         }
     }
 
     fn send_to(&self, id: &str, message: &ServerMessage) {
         if let Some(member) = self.members.get(id) {
-            let _ = member.tx.send(message.clone());
+            let Ok(json) = serde_json::to_string(message) else {
+                return;
+            };
+            let _ = member.tx.send_raw(Arc::from(json));
         }
     }
 }
@@ -343,8 +401,8 @@ async fn main() {
         "[hush-sync] v{} listening on {bind}",
         env!("CARGO_PKG_VERSION")
     );
-    let state: RelayState = Arc::new(Mutex::new(RelayInner::default()));
-    let covers: CoverStore = Arc::new(Mutex::new(HashMap::new()));
+    let state: RelayState = Arc::new(RwLock::new(RelayInner::default()));
+    let covers: CoverStore = Arc::new(StdMutex::new(CoverCache::default()));
     let connections = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     let (restart_tx, mut restart_rx) = watch::channel(false);
 
@@ -368,7 +426,11 @@ async fn main() {
                             "[hush-sync] installed update {tag}; waiting for active sessions to finish before restarting"
                         );
                         loop {
-                            let active_rooms = update_state.lock().await.rooms.len();
+                            let active_rooms = update_state
+                                .read()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .rooms
+                                .len();
                             if active_rooms == 0 {
                                 eprintln!("[hush-sync] restarting into {tag}");
                                 let _ = update_restart.send(true);
@@ -467,16 +529,16 @@ fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-fn safe_content_type(value: Option<&str>) -> String {
+fn safe_content_type(value: Option<&str>) -> &'static str {
     let mime = value
         .and_then(|v| v.split(';').next())
         .map(|v| v.trim().to_ascii_lowercase());
     match mime.as_deref() {
-        Some("image/jpeg" | "image/jpg") => "image/jpeg".to_string(),
-        Some("image/png") => "image/png".to_string(),
-        Some("image/webp") => "image/webp".to_string(),
-        Some("image/gif") => "image/gif".to_string(),
-        _ => "image/jpeg".to_string(),
+        Some("image/jpeg" | "image/jpg") => "image/jpeg",
+        Some("image/png") => "image/png",
+        Some("image/webp") => "image/webp",
+        Some("image/gif") => "image/gif",
+        _ => "image/jpeg",
     }
 }
 
@@ -533,7 +595,7 @@ async fn handle_rooms_http(mut stream: TcpStream, state: RelayState, method: &st
 
     let server_filter = query_param(path, "server_id");
     let list: Vec<PublicRoom> = {
-        let guard = state.lock().await;
+        let guard = state.read().unwrap_or_else(|e| e.into_inner());
         let mut out: Vec<PublicRoom> = guard
             .rooms
             .iter()
@@ -599,7 +661,7 @@ async fn handle_listeners_http(mut stream: TcpStream, state: RelayState, method:
 
     let server_filter = query_param(path, "server_id");
     let list = {
-        let guard = state.lock().await;
+        let guard = state.read().unwrap_or_else(|e| e.into_inner());
         guard.public_listeners(server_filter)
     };
 
@@ -643,19 +705,29 @@ async fn handle_cover_http(
             }
 
             let body_start = head_len.min(buffered.len());
-            let mut body = buffered[body_start..].to_vec();
-            if body.len() > length {
-                body.truncate(length);
-            }
-            while body.len() < length {
+            let initial_slice = &buffered[body_start..];
+            let initial_len = initial_slice.len().min(length);
+            let mut body = Vec::with_capacity(length);
+            body.extend_from_slice(&initial_slice[..initial_len]);
+
+            let read_ok = if body.len() < length {
                 let mut chunk = vec![0u8; (length - body.len()).min(64 * 1024)];
-                match stream.read(&mut chunk).await {
-                    Ok(0) => break,
-                    Ok(read) => body.extend_from_slice(&chunk[..read]),
-                    Err(_) => break,
-                }
-            }
-            if body.len() != length {
+                tokio::time::timeout(COVER_BODY_TIMEOUT, async {
+                    while body.len() < length {
+                        let max_read = (length - body.len()).min(chunk.len());
+                        match stream.read(&mut chunk[..max_read]).await {
+                            Ok(0) => break,
+                            Ok(read) => body.extend_from_slice(&chunk[..read]),
+                            Err(_) => break,
+                        }
+                    }
+                })
+                .await
+                .is_ok()
+            } else {
+                true
+            };
+            if !read_ok || body.len() != length {
                 write_http_response(
                     &mut stream,
                     "400 Bad Request",
@@ -670,17 +742,8 @@ async fn handle_cover_http(
             let token = format!("{:032x}", rand::random::<u128>());
             let content_type = safe_content_type(header_value(head, "content-type"));
             {
-                let mut store = covers.lock().await;
-                if store.len() >= 128 {
-                    store.clear();
-                }
-                store.insert(
-                    token.clone(),
-                    StoredCover {
-                        content_type,
-                        bytes: body,
-                    },
-                );
+                let mut store = covers.lock().unwrap_or_else(|e| e.into_inner());
+                store.insert(token.clone(), content_type, body);
             }
             let payload = format!("{{\"token\":\"{token}\"}}");
             write_http_response(
@@ -695,10 +758,8 @@ async fn handle_cover_http(
         "GET" | "HEAD" => {
             let token = path.rsplit('/').next().unwrap_or_default();
             let cover = {
-                let store = covers.lock().await;
-                store
-                    .get(token)
-                    .map(|cover| (cover.content_type.clone(), cover.bytes.clone()))
+                let store = covers.lock().unwrap_or_else(|e| e.into_inner());
+                store.get(token)
             };
             let Some((content_type, bytes)) = cover else {
                 write_http_response(
@@ -711,14 +772,7 @@ async fn handle_cover_http(
                 .await;
                 return;
             };
-            write_http_response(
-                &mut stream,
-                "200 OK",
-                &content_type,
-                &bytes,
-                method == "GET",
-            )
-            .await;
+            write_http_response(&mut stream, "200 OK", content_type, &bytes, method == "GET").await;
         }
         _ => {
             write_http_response(
@@ -773,7 +827,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
 
     if clean_path == "/health" || clean_path.ends_with("/health") {
         let (rooms, listeners) = {
-            let guard = state.lock().await;
+            let guard = state.read().unwrap_or_else(|e| e.into_inner());
             (guard.rooms.len(), guard.clients.len())
         };
         let body = format!(
@@ -806,21 +860,17 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
         };
 
     let (mut sink, mut source) = ws.split();
-    let (tx, mut rx) = mpsc::channel::<ServerMessage>(OUTGOING_QUEUE_CAPACITY);
+    let (tx, mut rx) = mpsc::channel::<Arc<str>>(OUTGOING_QUEUE_CAPACITY);
     let (overloaded_tx, mut overloaded_rx) = watch::channel(false);
     let client_tx = ClientTx {
         tx,
         overloaded: overloaded_tx,
     };
     let writer = tokio::spawn(async move {
-        while let Some(message) = rx.recv().await {
-            let text = match serde_json::to_string(&message) {
-                Ok(text) => text,
-                Err(_) => continue,
-            };
+        while let Some(text) = rx.recv().await {
             match tokio::time::timeout(
                 std::time::Duration::from_secs(10),
-                sink.send(Message::Text(text.into())),
+                sink.send(Message::Text(text.as_ref().into())),
             )
             .await
             {
@@ -835,7 +885,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
 
     let mut name = "Listener".to_string();
     {
-        let mut guard = state.lock().await;
+        let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
         guard.clients.insert(
             id.clone(),
             ClientEntry {
@@ -910,7 +960,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 let clean_server = server_id
                     .map(|s| s.trim().chars().take(64).collect::<String>())
                     .filter(|s| !s.is_empty());
-                let mut guard = state.lock().await;
+                let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
                 if let Some(client) = guard.clients.get_mut(&id) {
                     client.name = name.clone();
                     client.server_id = clean_server;
@@ -922,7 +972,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 track,
                 playing,
             } => {
-                let mut guard = state.lock().await;
+                let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
                 if let Some(client) = guard.clients.get_mut(&id) {
                     client.is_private = is_private;
                     client.track = track;
@@ -930,7 +980,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 }
             }
             ClientMessage::Create { is_private } => {
-                let mut guard = state.lock().await;
+                let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
                 if guard
                     .clients
                     .get(&id)
@@ -983,7 +1033,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 eprintln!("[hush-sync] room {code} created by {name} (private={is_private})");
             }
             ClientMessage::Join { code } => {
-                let mut guard = state.lock().await;
+                let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
                 if guard
                     .clients
                     .get(&id)
@@ -1052,7 +1102,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 eprintln!("[hush-sync] {name} joined room {code}");
             }
             ClientMessage::JoinUser { target_id } => {
-                let mut guard = state.lock().await;
+                let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
                 if target_id == id {
                     let _ = client_tx.send(ServerMessage::Error {
                         message: "cannot join your own session".into(),
@@ -1222,7 +1272,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
             ClientMessage::State {
                 state: playback_state,
             } => {
-                let mut guard = state.lock().await;
+                let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
                 let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.clone()) else {
                     continue;
                 };
@@ -1248,7 +1298,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 );
             }
             ClientMessage::SyncReq { nonce, t0 } => {
-                let guard = state.lock().await;
+                let guard = state.read().unwrap_or_else(|e| e.into_inner());
                 let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.as_ref()) else {
                     continue;
                 };
@@ -1269,7 +1319,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 );
             }
             ClientMessage::SyncResp { to, nonce, t1, t2 } => {
-                let guard = state.lock().await;
+                let guard = state.read().unwrap_or_else(|e| e.into_inner());
                 let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.as_ref()) else {
                     continue;
                 };
@@ -1282,7 +1332,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 room.send_to(&to, &ServerMessage::SyncResp { nonce, t1, t2 });
             }
             ClientMessage::QueueAdd { track, play_next } => {
-                let guard = state.lock().await;
+                let guard = state.read().unwrap_or_else(|e| e.into_inner());
                 let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.as_ref()) else {
                     continue;
                 };
@@ -1306,7 +1356,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 );
             }
             ClientMessage::SetGuestQueue { enabled } => {
-                let mut guard = state.lock().await;
+                let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
                 let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.clone()) else {
                     continue;
                 };
@@ -1323,7 +1373,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 room.broadcast(None, &ServerMessage::GuestQueueChanged { enabled });
             }
             ClientMessage::SetReactionsEnabled { enabled } => {
-                let mut guard = state.lock().await;
+                let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
                 let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.clone()) else {
                     continue;
                 };
@@ -1340,7 +1390,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 room.broadcast(None, &ServerMessage::ReactionsEnabledChanged { enabled });
             }
             ClientMessage::SetPrivate { is_private } => {
-                let mut guard = state.lock().await;
+                let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
                 let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.clone()) else {
                     continue;
                 };
@@ -1357,7 +1407,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 room.broadcast(None, &ServerMessage::PrivateChanged { is_private });
             }
             ClientMessage::Kick { id: target_id } => {
-                let mut guard = state.lock().await;
+                let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
                 let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.clone()) else {
                     continue;
                 };
@@ -1393,7 +1443,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 }
             }
             ClientMessage::TransferHost { to } => {
-                let mut guard = state.lock().await;
+                let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
                 let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.clone()) else {
                     continue;
                 };
@@ -1424,7 +1474,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 if trimmed.is_empty() || trimmed.chars().count() > 16 || trimmed.len() > 64 {
                     continue;
                 }
-                let guard = state.lock().await;
+                let guard = state.read().unwrap_or_else(|e| e.into_inner());
                 let Some(code) = guard.clients.get(&id).and_then(|c| c.room_code.as_ref()) else {
                     continue;
                 };
@@ -1445,7 +1495,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 );
             }
             ClientMessage::Leave => {
-                let mut guard = state.lock().await;
+                let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
                 guard.leave_room(&id);
             }
             ClientMessage::Heartbeat => {}
@@ -1453,7 +1503,7 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
     }
 
     {
-        let mut guard = state.lock().await;
+        let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
         guard.leave_room(&id);
         guard.clients.remove(&id);
     }
@@ -1503,8 +1553,8 @@ mod tests {
     async fn websocket_rejects_oversized_client_messages() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let state = Arc::new(Mutex::new(RelayInner::default()));
-        let covers = Arc::new(Mutex::new(HashMap::new()));
+        let state = Arc::new(RwLock::new(RelayInner::default()));
+        let covers = Arc::new(StdMutex::new(CoverCache::default()));
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             handle_connection(stream, state, covers).await;

@@ -6,6 +6,28 @@ import { coverCacheKey, dataCache } from "../../lib/cache";
 import { api } from "../../lib/ipc";
 import styles from "./Artwork.module.css";
 
+const inFlightCovers = new Map<string, Promise<string>>();
+
+function fetchCoverArtUrl(
+  coverId: string,
+  size: number,
+  cacheKey: string,
+): Promise<string> {
+  const existing = inFlightCovers.get(cacheKey);
+  if (existing) return existing;
+  const req = api
+    .getCoverArtUrl(coverId, size)
+    .then((url) => {
+      dataCache.set(cacheKey, url);
+      return url;
+    })
+    .finally(() => {
+      inFlightCovers.delete(cacheKey);
+    });
+  inFlightCovers.set(cacheKey, req);
+  return req;
+}
+
 interface ArtworkProps {
   coverId?: string | null;
   src?: string | null;
@@ -27,7 +49,11 @@ export function Artwork({
   eager = false,
   style,
 }: ArtworkProps) {
-  const [resolved, setResolved] = useState<string | null>(src ?? null);
+  const [resolved, setResolved] = useState<string | null>(() => {
+    if (src) return src;
+    if (!coverId) return null;
+    return dataCache.get<string>(coverCacheKey(coverId, size)) ?? null;
+  });
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -50,13 +76,9 @@ export function Artwork({
       return;
     }
 
-    api
-      .getCoverArtUrl(coverId, size)
+    fetchCoverArtUrl(coverId, size, cacheKey)
       .then((url) => {
-        if (!cancelled) {
-          dataCache.set(cacheKey, url);
-          setResolved(url);
-        }
+        if (!cancelled) setResolved(url);
       })
       .catch(() => {
         if (!cancelled) setFailed(true);

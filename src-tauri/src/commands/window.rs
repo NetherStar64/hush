@@ -16,6 +16,9 @@ pub fn show_main(app: AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+    if let Some(state) = app.try_state::<AppState>() {
+        state.player.send(Command::SetUiVisible(true));
+    }
 }
 
 #[tauri::command]
@@ -56,12 +59,17 @@ pub async fn toggle_mini_player(app: AppHandle) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn hide_mini_player(app: AppHandle) -> Result<()> {
+pub fn hide_mini_player(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
     if let Some(window) = app.get_webview_window("mini") {
         window
             .close()
             .map_err(|err| HushError::Other(err.to_string()))?;
     }
+    let main_visible = app
+        .get_webview_window("main")
+        .map(|win| win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false))
+        .unwrap_or(false);
+    state.player.send(Command::SetUiVisible(main_visible));
     Ok(())
 }
 

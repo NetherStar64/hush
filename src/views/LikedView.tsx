@@ -38,6 +38,7 @@ function LikedBody({ results }: { results: SearchResults }) {
             showAlbum
             showArtwork
             showHeader={false}
+            virtualize
           />
         </section>
       ) : null}

@@ -1,15 +1,10 @@
 import {
-  Compass,
   Database,
-  Heart,
-  History,
   Play,
   Radio,
   RefreshCw,
   Shuffle,
-  Sparkles,
 } from "lucide-react";
-import type { ComponentType } from "react";
 import { useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
@@ -18,6 +13,7 @@ import { AsyncContent } from "../components/ui/AsyncContent";
 import { EmptyState } from "../components/ui/EmptyState";
 import { NotConfigured } from "../components/ui/NotConfigured";
 import { formatDuration, formatTime } from "../lib/format";
+import { FOR_YOU_MODES, type ForYouModeMeta } from "../lib/forYouModes";
 import { useConfigured } from "../lib/hooks";
 import { api } from "../lib/ipc";
 import type { ForYouMode, ForYouResponse } from "../lib/types";
@@ -32,39 +28,7 @@ import ui from "../styles/ui.module.css";
 
 const MIX_SIZE = 25;
 
-export interface ForYouModeMeta {
-  id: ForYouMode;
-  label: string;
-  description: string;
-  icon: ComponentType<{ size?: number }>;
-}
-
-export const FOR_YOU_MODES: ForYouModeMeta[] = [
-  {
-    id: "forYou",
-    label: "For You",
-    description: "Balanced mix tuned to your rotation, producers, and time of day.",
-    icon: Sparkles,
-  },
-  {
-    id: "familiar",
-    label: "Familiar",
-    description: "Comfort picks, top artists, starred tracks, and tight neighbors.",
-    icon: Heart,
-  },
-  {
-    id: "discovery",
-    label: "Discovery",
-    description: "Unheard tracks, deep cuts, and wider exploration across your library.",
-    icon: Compass,
-  },
-  {
-    id: "rediscover",
-    label: "Rediscover",
-    description: "Favorites you loved before but haven't spun in a while.",
-    icon: History,
-  },
-];
+export { FOR_YOU_MODES, type ForYouModeMeta };
 
 function parseMode(raw: string | null): ForYouMode {
   if (

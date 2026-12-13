@@ -21,7 +21,7 @@ const MAX_ENTRIES: usize = 2000;
 const MAX_BUILDERS: usize = 8;
 const MAX_QUEUE: usize = 6;
 const EMIT_INTERVAL: Duration = Duration::from_millis(400);
-const SAVE_INTERVAL: Duration = Duration::from_millis(2500);
+const SAVE_INTERVAL: Duration = Duration::from_secs(15);
 /// Let playback start buffering before the analyser opens a second stream.
 const ANALYZE_STAGGER: Duration = Duration::from_millis(1500);
 const ANALYSIS_TIMEOUT: Duration = Duration::from_secs(120);
@@ -45,12 +45,19 @@ pub struct WaveformEvent {
     pub complete: bool,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Deserialize)]
 struct WaveformFile {
     #[serde(default)]
+    #[allow(dead_code)]
     version: u32,
     #[serde(default)]
     tracks: HashMap<String, WaveformData>,
+}
+
+#[derive(Serialize)]
+struct WaveformFileRef<'a> {
+    version: u32,
+    tracks: HashMap<&'a str, &'a WaveformData>,
 }
 
 #[derive(Clone)]
@@ -60,7 +67,7 @@ struct Playing {
 }
 
 struct Entry {
-    data: WaveformData,
+    data: Arc<WaveformData>,
     lru: u64,
 }
 
@@ -128,56 +135,70 @@ pub struct WaveformHandle {
     path: Arc<PathBuf>,
     inner: Arc<Mutex<Inner>>,
     queue: Arc<Queue>,
-    save_dirty: Arc<AtomicBool>,
+    save_signal: Arc<(Mutex<bool>, Condvar)>,
+    playing_complete: Arc<AtomicBool>,
 }
 
 impl WaveformHandle {
     pub fn new(app: AppHandle, path: PathBuf) -> Self {
-        let file = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<WaveformFile>(&raw).ok())
-            .unwrap_or_default();
-
-        let mut inner = Inner::default();
-        for (id, mut data) in file.tracks {
-            data.peaks.truncate(OUT_BUCKETS);
-            for peak in &mut data.peaks {
-                *peak = peak.clamp(0.0, 1.0);
-            }
-            if data.peaks.is_empty() {
-                continue;
-            }
-            inner.seq += 1;
-            let lru = inner.seq;
-            inner.entries.insert(id, Entry { data, lru });
-        }
-        while inner.entries.len() > MAX_ENTRIES {
-            let oldest = inner
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.lru)
-                .map(|(id, _)| id.clone());
-            match oldest {
-                Some(id) => {
-                    inner.entries.remove(&id);
-                }
-                None => break,
-            }
-        }
-
         let handle = Self {
             app,
             path: Arc::new(path),
-            inner: Arc::new(Mutex::new(inner)),
+            inner: Arc::new(Mutex::new(Inner::default())),
             queue: Arc::new(Queue {
                 items: Mutex::new(VecDeque::new()),
                 signal: Condvar::new(),
             }),
-            save_dirty: Arc::new(AtomicBool::new(false)),
+            save_signal: Arc::new((Mutex::new(false), Condvar::new())),
+            playing_complete: Arc::new(AtomicBool::new(false)),
         };
+        handle.spawn_loader();
         handle.spawn_saver();
         handle.spawn_worker();
         handle
+    }
+
+    fn spawn_loader(&self) {
+        let this = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("hush-waveform-load".to_string())
+            .spawn(move || {
+                let file = std::fs::read_to_string(&*this.path)
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<WaveformFile>(&raw).ok());
+                let Some(file) = file else {
+                    return;
+                };
+
+                let mut emit_playing: Option<(String, Arc<WaveformData>)> = None;
+                {
+                    let Ok(mut inner) = this.inner.lock() else {
+                        return;
+                    };
+                    for (id, mut data) in file.tracks {
+                        data.peaks.truncate(OUT_BUCKETS);
+                        for peak in &mut data.peaks {
+                            *peak = peak.clamp(0.0, 1.0);
+                        }
+                        if data.peaks.is_empty() || inner.entries.contains_key(&id) {
+                            continue;
+                        }
+                        if inner.entries.len() >= MAX_ENTRIES {
+                            break;
+                        }
+                        let arc = Arc::new(data);
+                        if inner.playing.as_ref().is_some_and(|p| p.id == id) && arc.complete {
+                            this.playing_complete.store(true, Ordering::Relaxed);
+                            inner.builders.remove(&id);
+                            emit_playing = Some((id.clone(), Arc::clone(&arc)));
+                        }
+                        inner.entries.insert(id, Entry { data: arc, lru: 0 });
+                    }
+                }
+                if let Some((id, data)) = emit_playing {
+                    this.emit(&id, &data);
+                }
+            });
     }
 
     /// Current reduced data, including in-progress prefixes.
@@ -206,7 +227,7 @@ impl WaveformHandle {
                         });
                     }
                 }
-                Some(entry.data.clone())
+                Some((*entry.data).clone())
             }
             None => builder,
         }
@@ -239,10 +260,13 @@ impl WaveformHandle {
                 if !complete {
                     inner.builder(id, duration);
                 }
+                self.playing_complete.store(complete, Ordering::Relaxed);
                 inner.playing = Some(Playing {
                     id: id.to_string(),
                     duration,
                 });
+            } else {
+                self.playing_complete.store(true, Ordering::Relaxed);
             }
         }
         if let Some((id, data)) = finished {
@@ -270,6 +294,13 @@ impl WaveformHandle {
         if let Some(builder) = inner.builders.get_mut(&id) {
             builder.duration = duration;
         }
+    }
+
+    /// Lock-free check for the GStreamer playthrough tap pad probe: returns
+    /// `true` when the currently playing track already has a complete waveform
+    /// (or nothing is playing), so `audioconvert`/`audioresample` can be skipped.
+    pub fn is_playing_complete(&self) -> bool {
+        self.playing_complete.load(Ordering::Relaxed)
     }
 
     /// Feed decoded playback audio (4 kHz mono S16LE) at the given PTS.
@@ -406,9 +437,22 @@ impl WaveformHandle {
         }
         inner.seq += 1;
         let lru = inner.seq;
-        inner
-            .entries
-            .insert(track_id.to_string(), Entry { data, lru });
+        let is_complete = data.complete;
+        let is_playing = inner
+            .playing
+            .as_ref()
+            .map(|p| p.id == track_id)
+            .unwrap_or(false);
+        inner.entries.insert(
+            track_id.to_string(),
+            Entry {
+                data: Arc::new(data),
+                lru,
+            },
+        );
+        if is_playing && is_complete {
+            self.playing_complete.store(true, Ordering::Relaxed);
+        }
         while inner.entries.len() > MAX_ENTRIES {
             let oldest = inner
                 .entries
@@ -422,7 +466,17 @@ impl WaveformHandle {
                 None => break,
             }
         }
-        self.save_dirty.store(true, Ordering::Relaxed);
+        self.mark_save_dirty();
+    }
+
+    fn mark_save_dirty(&self) {
+        let (lock, cvar) = &*self.save_signal;
+        if let Ok(mut dirty) = lock.lock() {
+            if !*dirty {
+                *dirty = true;
+                cvar.notify_one();
+            }
+        }
     }
 
     fn emit(&self, track_id: &str, data: &WaveformData) {
@@ -441,35 +495,55 @@ impl WaveformHandle {
         let _ = std::thread::Builder::new()
             .name("hush-waveform-save".to_string())
             .spawn(move || loop {
+                {
+                    let (lock, cvar) = &*this.save_signal;
+                    let Ok(mut dirty) = lock.lock() else {
+                        break;
+                    };
+                    while !*dirty {
+                        dirty = match cvar.wait(dirty) {
+                            Ok(guard) => guard,
+                            Err(_) => return,
+                        };
+                    }
+                }
+                // Coalesce bursts of waveform completions before writing to disk.
                 std::thread::sleep(SAVE_INTERVAL);
-                if !this.save_dirty.swap(false, Ordering::Relaxed) {
-                    continue;
+                {
+                    let (lock, _) = &*this.save_signal;
+                    if let Ok(mut dirty) = lock.lock() {
+                        *dirty = false;
+                    }
                 }
                 if let Err(err) = this.save() {
                     eprintln!("[hush] could not save waveforms: {err}");
-                    this.save_dirty.store(true, Ordering::Relaxed);
+                    this.mark_save_dirty();
                 }
             });
     }
 
     fn save(&self) -> std::io::Result<()> {
-        let tracks = {
+        let snapshot: Vec<(String, Arc<WaveformData>)> = {
             let Ok(inner) = self.inner.lock() else {
                 return Ok(());
             };
             inner
                 .entries
                 .iter()
-                .map(|(id, entry)| (id.clone(), entry.data.clone()))
-                .collect::<HashMap<_, _>>()
+                .map(|(id, entry)| (id.clone(), Arc::clone(&entry.data)))
+                .collect()
         };
-        if tracks.is_empty() {
+        if snapshot.is_empty() {
             return Ok(());
         }
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let file = WaveformFile { version: 1, tracks };
+        let tracks: HashMap<&str, &WaveformData> = snapshot
+            .iter()
+            .map(|(id, data)| (id.as_str(), data.as_ref()))
+            .collect();
+        let file = WaveformFileRef { version: 1, tracks };
         let json = serde_json::to_string(&file)?;
         let tmp = self.path.with_extension("json.tmp");
         std::fs::write(&tmp, json)?;
@@ -704,6 +778,7 @@ impl WaveformHandle {
 struct Builder {
     buckets: Vec<f32>,
     known: Vec<bool>,
+    contiguous_prefix: usize,
     duration: f64,
     complete: bool,
     last_emit: Instant,
@@ -718,6 +793,7 @@ impl Builder {
         Self {
             buckets: Vec::new(),
             known: Vec::new(),
+            contiguous_prefix: 0,
             duration: duration.max(0.0),
             complete: false,
             last_emit: Instant::now() - EMIT_INTERVAL,
@@ -744,21 +820,30 @@ impl Builder {
         if rate <= 0.0 {
             return;
         }
+        let samples = data.as_chunks::<2>().0;
+        if samples.is_empty() {
+            return;
+        }
         self.last_touch = Instant::now();
         let base = (start.max(0.0) * RES_PER_SEC).floor() as usize;
-        for (index, chunk) in data.as_chunks::<2>().0.iter().enumerate() {
+        let max_offset = ((samples.len() - 1) as f64 / rate * RES_PER_SEC) as usize;
+        let max_bucket = base + max_offset;
+        if self.buckets.len() <= max_bucket {
+            self.buckets.resize(max_bucket + 1, 0.0);
+            self.known.resize(max_bucket + 1, false);
+        }
+        for (index, chunk) in samples.iter().enumerate() {
             let offset = (index as f64 / rate * RES_PER_SEC) as usize;
             let bucket = base + offset;
             let value = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32768.0;
             let magnitude = value.abs();
-            if self.buckets.len() <= bucket {
-                self.buckets.resize(bucket + 1, 0.0);
-                self.known.resize(bucket + 1, false);
-            }
             if magnitude > self.buckets[bucket] {
                 self.buckets[bucket] = magnitude;
             }
             self.known[bucket] = true;
+        }
+        while self.contiguous_prefix < self.known.len() && self.known[self.contiguous_prefix] {
+            self.contiguous_prefix += 1;
         }
 
         // If playback alone has covered the whole track, mark it done so the
@@ -772,7 +857,7 @@ impl Builder {
     }
 
     fn contiguous_known(&self) -> usize {
-        self.known.iter().take_while(|known| **known).count()
+        self.contiguous_prefix
     }
 
     fn data(&self) -> WaveformData {

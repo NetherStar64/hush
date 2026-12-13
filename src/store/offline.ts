@@ -26,6 +26,7 @@ function isCancellation(err: unknown): boolean {
 
 interface OfflineStore {
   tracks: OfflineTrack[];
+  offlineIds: Set<string>;
   info: OfflineInfo;
   loading: boolean;
   downloading: Record<string, DownloadProgress>;
@@ -43,6 +44,7 @@ interface OfflineStore {
 
 export const useOffline = create<OfflineStore>((set, get) => ({
   tracks: [],
+  offlineIds: new Set<string>(),
   info: { count: 0, bytes: 0 },
   loading: false,
   downloading: {},
@@ -56,7 +58,13 @@ export const useOffline = create<OfflineStore>((set, get) => ({
         api.listOfflineTracks(),
         api.offlineCacheInfo(),
       ]);
-      set({ tracks, info, loading: false, loadError: null });
+      set({
+        tracks,
+        offlineIds: new Set(tracks.map((track) => track.id)),
+        info,
+        loading: false,
+        loadError: null,
+      });
     } catch (err) {
       set({ loading: false, loadError: String(err) });
     }
@@ -96,7 +104,7 @@ export const useOffline = create<OfflineStore>((set, get) => ({
   },
 
   downloadMany: async (tracks, label) => {
-    const offlineIds = new Set(get().tracks.map((track) => track.id));
+    const offlineIds = get().offlineIds;
     const seen = new Set<string>();
     const pending = tracks.filter((track) => {
       if (seen.has(track.id)) return false;
@@ -175,7 +183,13 @@ export const useOffline = create<OfflineStore>((set, get) => ({
     }
     try {
       const cleared = await api.clearOfflineTracks();
-      set({ tracks: [], info: { count: 0, bytes: 0 }, failures: {}, loadError: null });
+      set({
+        tracks: [],
+        offlineIds: new Set<string>(),
+        info: { count: 0, bytes: 0 },
+        failures: {},
+        loadError: null,
+      });
       useToast
         .getState()
         .show(

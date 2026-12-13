@@ -30,17 +30,20 @@ import {
   resolveActiveEqProfile,
 } from "../../lib/autoeq";
 import {
-  bandResponseDb,
-  compositeResponseDb,
   computeAutoHeadroom,
-  computePeakBoost,
+  evalPreparedBiquadDb,
   formatFreqLabel,
   freqToMusicalNote,
   freqToNormX,
+  freqToPhi2,
   normXToFreq,
+  prepareBands,
+  prepareBiquad,
+  preparedCompositeResponseDb,
   qToOctaves,
 } from "../../lib/eqMath";
 import { api, subscribePlayerEvents } from "../../lib/ipc";
+import { isEcoMode, useSpectrumDemand, useWindowVisible } from "../../lib/power";
 import type {
   AudioDevice,
   EqBand,
@@ -49,6 +52,7 @@ import type {
   EqProfile,
 } from "../../lib/types";
 import { useEqModal } from "../../store/eq";
+import { usePlayer } from "../../store/player";
 import { useSettings } from "../../store/settings";
 import { useToast } from "../../store/toast";
 import styles from "../../styles/equalizer.module.css";
@@ -115,21 +119,22 @@ function buildCurvePath(
   evalFn: (freq: number) => number,
   range: number,
   samples = 180,
-): { line: string; area: string } {
-  const pts: [number, number][] = [];
+): { line: string; area: string; peakBoost: number } {
+  const parts: string[] = new Array(samples + 1);
+  let peakBoost = 0;
   for (let i = 0; i <= samples; i += 1) {
     const t = i / samples;
     const freq = normXToFreq(t);
     const x = PAD_L + t * PLOT_W;
-    const y = dbToY(evalFn(freq), range);
-    pts.push([x, y]);
+    const db = evalFn(freq);
+    if (db > peakBoost) peakBoost = db;
+    const y = dbToY(db, range);
+    parts[i] = `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
   }
   const zeroY = dbToY(0, range);
-  const line = pts
-    .map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`)
-    .join(" ");
+  const line = parts.join(" ");
   const area = `${line} L${(PAD_L + PLOT_W).toFixed(1)},${zeroY.toFixed(1)} L${PAD_L.toFixed(1)},${zeroY.toFixed(1)} Z`;
-  return { line, area };
+  return { line, area, peakBoost };
 }
 
 export function EqualizerModal() {
@@ -188,12 +193,85 @@ export function EqualizerModal() {
   }, []);
 
   // High-resolution 96-bin 20 Hz–20 kHz monochrome RTA + peak-hold trace behind the EQ curve.
+  const windowVisible = useWindowVisible();
+  const playing = usePlayer((state) => state.status === "playing");
+  useSpectrumDemand(open && windowVisible && playing);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open || !windowVisible) return;
     const target = new Float32Array(ANALYZER_BINS);
     const smoothed = new Float32Array(ANALYZER_BINS);
     const peaks = new Float32Array(ANALYZER_BINS);
     let rafId = 0;
+    let lastDrawAt = 0;
+    let ctx: CanvasRenderingContext2D | null = null;
+    let cssW = 0;
+    let cssH = 0;
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let fillGrad: CanvasGradient | null = null;
+    let observedCanvas: HTMLCanvasElement | null = null;
+
+    const syncCanvas = (canvas: HTMLCanvasElement, w: number, h: number) => {
+      if (w <= 0 || h <= 0) return;
+      const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+      const targetW = Math.round(w * nextDpr);
+      const targetH = Math.round(h * nextDpr);
+      const sizeChanged =
+        w !== cssW ||
+        h !== cssH ||
+        nextDpr !== dpr ||
+        canvas.width !== targetW ||
+        canvas.height !== targetH;
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      if (!ctx || ctx.canvas !== canvas) {
+        ctx = canvas.getContext("2d");
+        fillGrad = null;
+      }
+      if (ctx && (sizeChanged || !fillGrad)) {
+        cssW = w;
+        cssH = h;
+        dpr = nextDpr;
+        const scaleY = h / SVG_H;
+        const bottom = (PAD_T + PLOT_H) * scaleY;
+        const plotH = PLOT_H * scaleY;
+        const grad = ctx.createLinearGradient(0, bottom - plotH * 0.84, 0, bottom);
+        grad.addColorStop(0, "rgba(255, 255, 255, 0.14)");
+        grad.addColorStop(0.65, "rgba(255, 255, 255, 0.05)");
+        grad.addColorStop(1, "rgba(255, 255, 255, 0.005)");
+        fillGrad = grad;
+      }
+    };
+
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver((entries) => {
+            const entry = entries[0];
+            const canvas = canvasRef.current;
+            if (!entry || !canvas) return;
+            syncCanvas(canvas, entry.contentRect.width, entry.contentRect.height);
+          })
+        : null;
+
+    const ensureObserved = (canvas: HTMLCanvasElement) => {
+      if (observedCanvas === canvas) return;
+      if (observedCanvas) resizeObserver?.unobserve(observedCanvas);
+      observedCanvas = canvas;
+      resizeObserver?.observe(canvas);
+      syncCanvas(canvas, canvas.clientWidth, canvas.clientHeight);
+    };
+
+    if (canvasRef.current) {
+      ensureObserved(canvasRef.current);
+    }
+
+    const schedule = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(draw);
+      }
+    };
 
     const unsubscribe = subscribePlayerEvents({
       spectrum: (event) => {
@@ -208,106 +286,116 @@ export function EqualizerModal() {
           const v = (src[i0] ?? 0) * (1 - frac) + (src[i1] ?? 0) * frac;
           target[i] = Math.max(0, Math.min(1, v));
         }
+        schedule();
       },
     });
 
-    const draw = () => {
+    const draw = (now: number) => {
+      rafId = 0;
+      if (isEcoMode() && lastDrawAt > 0 && now - lastDrawAt < 30) {
+        schedule();
+        return;
+      }
+      lastDrawAt = now;
+
+      const isPlaying = usePlayer.getState().status === "playing";
+      if (!isPlaying) {
+        target.fill(0);
+      }
+      let activeEnergy = 0;
       const canvas = canvasRef.current;
       if (canvas) {
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const w = canvas.clientWidth;
-        const h = canvas.clientHeight;
-        if (w > 0 && h > 0) {
-          const targetW = Math.round(w * dpr);
-          const targetH = Math.round(h * dpr);
-          if (canvas.width !== targetW || canvas.height !== targetH) {
-            canvas.width = targetW;
-            canvas.height = targetH;
+        ensureObserved(canvas);
+        if (cssW <= 0 || cssH <= 0 || !ctx) {
+          syncCanvas(canvas, canvas.clientWidth, canvas.clientHeight);
+        }
+        const curDpr = Math.min(window.devicePixelRatio || 1, 2);
+        if (curDpr !== dpr && cssW > 0 && cssH > 0) {
+          syncCanvas(canvas, cssW, cssH);
+        }
+        if (ctx && cssW > 0 && cssH > 0) {
+          const w = cssW;
+          const h = cssH;
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, w, h);
+
+          let energy = 0;
+          for (let i = 0; i < ANALYZER_BINS; i += 1) {
+            const t = target[i];
+            const rate = t > smoothed[i] ? 0.42 : 0.14;
+            smoothed[i] += (t - smoothed[i]) * rate;
+            if (smoothed[i] >= peaks[i]) {
+              peaks[i] = smoothed[i];
+            } else {
+              peaks[i] = Math.max(smoothed[i], peaks[i] - 0.0045);
+            }
+            energy += peaks[i];
           }
-          const ctx = canvas.getContext("2d");
-          if (ctx) {
-            ctx.save();
-            ctx.scale(dpr, dpr);
-            ctx.clearRect(0, 0, w, h);
+          activeEnergy = energy;
 
-            let energy = 0;
+          if (energy > 0.01) {
+            const scaleX = w / SVG_W;
+            const scaleY = h / SVG_H;
+            const left = PAD_L * scaleX;
+            const width = PLOT_W * scaleX;
+            const bottom = (PAD_T + PLOT_H) * scaleY;
+            const plotH = PLOT_H * scaleY;
+
+            const traceY = (val: number) => bottom - Math.pow(val, 1.08) * plotH * 0.84;
+
+            // Live FFT filled spectrum
+            ctx.beginPath();
+            ctx.moveTo(left, bottom);
             for (let i = 0; i < ANALYZER_BINS; i += 1) {
-              const t = target[i];
-              const rate = t > smoothed[i] ? 0.42 : 0.14;
-              smoothed[i] += (t - smoothed[i]) * rate;
-              if (smoothed[i] >= peaks[i]) {
-                peaks[i] = smoothed[i];
-              } else {
-                peaks[i] = Math.max(smoothed[i], peaks[i] - 0.0045);
-              }
-              energy += peaks[i];
+              const x = left + (i / (ANALYZER_BINS - 1)) * width;
+              ctx.lineTo(x, traceY(smoothed[i]));
             }
+            ctx.lineTo(left + width, bottom);
+            ctx.closePath();
 
-            if (energy > 0.01) {
-              const scaleX = w / SVG_W;
-              const scaleY = h / SVG_H;
-              const left = PAD_L * scaleX;
-              const width = PLOT_W * scaleX;
-              const bottom = (PAD_T + PLOT_H) * scaleY;
-              const plotH = PLOT_H * scaleY;
-
-              const traceY = (val: number) => bottom - Math.pow(val, 1.08) * plotH * 0.84;
-
-              // Live FFT filled spectrum
-              ctx.beginPath();
-              ctx.moveTo(left, bottom);
-              for (let i = 0; i < ANALYZER_BINS; i += 1) {
-                const x = left + (i / (ANALYZER_BINS - 1)) * width;
-                ctx.lineTo(x, traceY(smoothed[i]));
-              }
-              ctx.lineTo(left + width, bottom);
-              ctx.closePath();
-
-              const grad = ctx.createLinearGradient(0, bottom - plotH * 0.84, 0, bottom);
-              grad.addColorStop(0, "rgba(255, 255, 255, 0.14)");
-              grad.addColorStop(0.65, "rgba(255, 255, 255, 0.05)");
-              grad.addColorStop(1, "rgba(255, 255, 255, 0.005)");
-              ctx.fillStyle = grad;
+            if (fillGrad) {
+              ctx.fillStyle = fillGrad;
               ctx.fill();
-
-              // Crisp live FFT stroke
-              ctx.beginPath();
-              for (let i = 0; i < ANALYZER_BINS; i += 1) {
-                const x = left + (i / (ANALYZER_BINS - 1)) * width;
-                const y = traceY(smoothed[i]);
-                if (i === 0) ctx.moveTo(x, y);
-                else ctx.lineTo(x, y);
-              }
-              ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
-              ctx.lineWidth = 1;
-              ctx.stroke();
-
-              // Delicate peak-hold trace
-              ctx.beginPath();
-              for (let i = 0; i < ANALYZER_BINS; i += 1) {
-                const x = left + (i / (ANALYZER_BINS - 1)) * width;
-                const y = traceY(peaks[i]);
-                if (i === 0) ctx.moveTo(x, y);
-                else ctx.lineTo(x, y);
-              }
-              ctx.strokeStyle = "rgba(255, 255, 255, 0.11)";
-              ctx.lineWidth = 0.8;
-              ctx.stroke();
             }
 
-            ctx.restore();
+            // Crisp live FFT stroke
+            ctx.beginPath();
+            for (let i = 0; i < ANALYZER_BINS; i += 1) {
+              const x = left + (i / (ANALYZER_BINS - 1)) * width;
+              const y = traceY(smoothed[i]);
+              if (i === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+
+            // Delicate peak-hold trace
+            ctx.beginPath();
+            for (let i = 0; i < ANALYZER_BINS; i += 1) {
+              const x = left + (i / (ANALYZER_BINS - 1)) * width;
+              const y = traceY(peaks[i]);
+              if (i === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.11)";
+            ctx.lineWidth = 0.8;
+            ctx.stroke();
           }
         }
       }
-      rafId = window.requestAnimationFrame(draw);
+      if (isPlaying || activeEnergy > 0.01) {
+        schedule();
+      }
     };
 
-    rafId = window.requestAnimationFrame(draw);
+    schedule();
     return () => {
-      window.cancelAnimationFrame(rafId);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
       unsubscribe();
     };
-  }, [open]);
+  }, [open, windowVisible]);
 
   const currentDeviceName = useMemo(() => {
     if (!currentDeviceId) return "System default";
@@ -405,10 +493,21 @@ export function EqualizerModal() {
     return { dbTicks: [24, 12, 0, -12, -24], dbMinorTicks: [18, 6, -6, -18] };
   }, [dbRange]);
 
-  const peakBoost = useMemo(
-    () => computePeakBoost(activeProfile.bands),
+  const preparedBands = useMemo(
+    () => prepareBands(activeProfile.bands),
     [activeProfile.bands],
   );
+
+  const composite = useMemo(
+    () =>
+      buildCurvePath(
+        (f) => preparedCompositeResponseDb(preparedBands, f),
+        dbRange,
+      ),
+    [preparedBands, dbRange],
+  );
+
+  const peakBoost = composite.peakBoost;
   const netPeak = peakBoost + activeProfile.preamp;
   const clipRisk = draft.enabled && netPeak > 0.1;
 
@@ -433,21 +532,16 @@ export function EqualizerModal() {
     );
   };
 
-  const composite = useMemo(
-    () =>
-      buildCurvePath(
-        (f) => compositeResponseDb(activeProfile.bands, f),
-        dbRange,
-      ),
-    [activeProfile.bands, dbRange],
-  );
-
   const selectedBandObj = activeProfile.bands[selectedBand] ?? null;
 
   const selectedBandCurve = useMemo(() => {
     if (!selectedBandObj || !selectedBandObj.enabled) return "";
+    const prepared = prepareBiquad(selectedBandObj);
+    if (!prepared) {
+      return buildCurvePath(() => 0, dbRange, 140).line;
+    }
     return buildCurvePath(
-      (f) => bandResponseDb(selectedBandObj, f),
+      (f) => evalPreparedBiquadDb(prepared, freqToPhi2(f)),
       dbRange,
       140,
     ).line;
@@ -1124,22 +1218,21 @@ export function EqualizerModal() {
             ±{dbRange} dB
           </button>
 
-          {hoverPt && draggingBand == null ? (
-            <div className={styles.graphHud}>
-              <span>{hoverPt.freq} Hz</span>
-              <span className={styles.hudSep}>·</span>
-              <span>{freqToMusicalNote(hoverPt.freq)}</span>
-              <span className={styles.hudSep}>·</span>
-              <span>
-                Curve{" "}
-                {compositeResponseDb(activeProfile.bands, hoverPt.freq) > 0
-                  ? "+"
-                  : ""}
-                {compositeResponseDb(activeProfile.bands, hoverPt.freq).toFixed(1)}{" "}
-                dB
-              </span>
-            </div>
-          ) : selectedBandObj ? (
+          {hoverPt && draggingBand == null ? (() => {
+            const hoverDb = preparedCompositeResponseDb(preparedBands, hoverPt.freq);
+            return (
+              <div className={styles.graphHud}>
+                <span>{hoverPt.freq} Hz</span>
+                <span className={styles.hudSep}>·</span>
+                <span>{freqToMusicalNote(hoverPt.freq)}</span>
+                <span className={styles.hudSep}>·</span>
+                <span>
+                  Curve {hoverDb > 0 ? "+" : ""}
+                  {hoverDb.toFixed(1)} dB
+                </span>
+              </div>
+            );
+          })() : selectedBandObj ? (
             <div className={styles.graphHud}>
               <span>Band {selectedBand + 1}</span>
               <span className={styles.hudSep}>·</span>

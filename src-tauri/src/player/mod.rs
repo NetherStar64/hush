@@ -118,6 +118,8 @@ pub enum Command {
     },
     ClearPreload,
     SetLevelsEnabled(bool),
+    SetSpectrumEnabled(bool),
+    SetUiVisible(bool),
     SetTransition(TransitionMode, f64),
     FadeOut {
         seconds: f64,

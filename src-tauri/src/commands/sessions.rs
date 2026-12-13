@@ -12,16 +12,22 @@ pub fn get_player_session(
 }
 
 #[tauri::command]
-pub fn save_player_session(
+pub async fn save_player_session(
     state: State<'_, AppState>,
     session: crate::session_state::PersistedPlayerState,
 ) -> Result<()> {
-    state.session_store.set(session)
+    let store = state.session_store.clone();
+    tauri::async_runtime::spawn_blocking(move || store.set(session))
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))?
 }
 
 #[tauri::command]
-pub fn clear_player_session(state: State<'_, AppState>) -> Result<()> {
-    state.session_store.clear()
+pub async fn clear_player_session(state: State<'_, AppState>) -> Result<()> {
+    let store = state.session_store.clone();
+    tauri::async_runtime::spawn_blocking(move || store.clear())
+        .await
+        .map_err(|err| HushError::Other(err.to_string()))?
 }
 
 // ---------------------------------------------------------------------------

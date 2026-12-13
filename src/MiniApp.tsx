@@ -26,6 +26,7 @@ import { ExplicitBadge } from "./components/ui/ExplicitBadge";
 import { TimelineSeek } from "./components/ui/TimelineSeek";
 import { formatTime, isExplicit } from "./lib/format";
 import { api, subscribePlayerEvents } from "./lib/ipc";
+import { initPowerManagement } from "./lib/power";
 import type { RepeatMode } from "./lib/types";
 import { usePlayer } from "./store/player";
 import { useSettings } from "./store/settings";
@@ -41,26 +42,69 @@ function currentWindow() {
   }
 }
 
+/** Isolated progress bar so 5 Hz position ticks don't re-render the whole MiniApp. */
+function MiniProgress({
+  trackId,
+  trackDuration,
+  hasTrack,
+}: {
+  trackId?: string;
+  trackDuration?: number;
+  hasTrack: boolean;
+}) {
+  const position = usePlayer((state) => state.position);
+  const duration = usePlayer((state) => state.duration);
+  const seek = usePlayer((state) => state.seek);
+  const [preview, setPreview] = useState<number | null>(null);
+
+  useEffect(() => {
+    setPreview(null);
+  }, [trackId]);
+
+  const total = duration || trackDuration || 0;
+  const shownPosition = preview ?? position;
+  const remaining = Math.max(0, total - shownPosition);
+
+  return (
+    <div className={styles.progress}>
+      <span className={styles.time}>{formatTime(shownPosition)}</span>
+      <TimelineSeek
+        className={styles.seek}
+        value={shownPosition}
+        max={total}
+        height={14}
+        disabled={!hasTrack || total <= 0}
+        ariaLabel="Seek"
+        onPreview={(value) => setPreview(value)}
+        onCommit={(value) => {
+          setPreview(null);
+          seek(value);
+        }}
+      />
+      <span className={`${styles.time} ${styles.timeRemaining}`}>
+        -{formatTime(remaining)}
+      </span>
+    </div>
+  );
+}
+
 /** Compact always-on-top window. Playback stays in the Rust engine. */
 export function MiniApp() {
   const track = usePlayer((state) => state.track);
   const status = usePlayer((state) => state.status);
-  const position = usePlayer((state) => state.position);
-  const duration = usePlayer((state) => state.duration);
   const volume = usePlayer((state) => state.volume);
   const muted = usePlayer((state) => state.muted);
   const toggle = usePlayer((state) => state.toggle);
-  const seek = usePlayer((state) => state.seek);
   const setVolume = usePlayer((state) => state.setVolume);
   const toggleMute = usePlayer((state) => state.toggleMute);
 
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState<RepeatMode>("off");
   const [menuOpen, setMenuOpen] = useState(false);
-  const [preview, setPreview] = useState<number | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    initPowerManagement();
     void useSettings.getState().load();
     void usePlayer.getState().init();
 
@@ -115,16 +159,8 @@ export function MiniApp() {
     };
   }, [menuOpen]);
 
-  useEffect(() => {
-    setPreview(null);
-  }, [track?.id]);
-
-
   const playing = status === "playing";
   const hasTrack = Boolean(track);
-  const total = duration || track?.duration || 0;
-  const shownPosition = preview ?? position;
-  const remaining = Math.max(0, total - shownPosition);
 
   const handleToggle = () => {
     // The main window owns the queue, so let it handle restarting a stopped
@@ -263,25 +299,11 @@ export function MiniApp() {
           </div>
         </div>
 
-        <div className={styles.progress}>
-          <span className={styles.time}>{formatTime(shownPosition)}</span>
-          <TimelineSeek
-            className={styles.seek}
-            value={shownPosition}
-            max={total}
-            height={14}
-            disabled={!hasTrack || total <= 0}
-            ariaLabel="Seek"
-            onPreview={(value) => setPreview(value)}
-            onCommit={(value) => {
-              setPreview(null);
-              seek(value);
-            }}
-          />
-          <span className={`${styles.time} ${styles.timeRemaining}`}>
-            -{formatTime(remaining)}
-          </span>
-        </div>
+        <MiniProgress
+          trackId={track?.id}
+          trackDuration={track?.duration}
+          hasTrack={hasTrack}
+        />
 
         <div className={styles.controls}>
           <button

@@ -203,22 +203,55 @@ export function extractPaletteFromPixels(data: Uint8ClampedArray): Palette {
   return [picked[0], picked[1], picked[2], picked[3]];
 }
 
+const PALETTE_CACHE_MAX = 64;
+const paletteCache = new Map<string, Palette>();
+let sharedExtractCtx: CanvasRenderingContext2D | null = null;
+
+function getSharedExtractContext(): CanvasRenderingContext2D | null {
+  if (sharedExtractCtx) return sharedExtractCtx;
+  if (typeof document === "undefined") return null;
+  const off = document.createElement("canvas");
+  off.width = 32;
+  off.height = 32;
+  const ctx = off.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+  sharedExtractCtx = ctx;
+  return sharedExtractCtx;
+}
+
 /** Extract 4 vibrant, hue-diverse (or monochrome) colors from an album cover image. */
 export function extractPaletteFromImage(img: HTMLImageElement): Palette {
+  const key = img.currentSrc || img.src;
+  if (key) {
+    const cached = paletteCache.get(key);
+    if (cached) {
+      paletteCache.delete(key);
+      paletteCache.set(key, cached);
+      return clonePalette(cached);
+    }
+  }
+
   const size = 32;
-  const off = document.createElement("canvas");
-  off.width = size;
-  off.height = size;
-  const ctx = off.getContext("2d", { willReadFrequently: true });
+  const ctx = getSharedExtractContext();
   if (!ctx) return DEFAULT_PALETTE;
 
+  ctx.clearRect(0, 0, size, size);
   ctx.drawImage(img, 0, 0, size, size);
   let data: Uint8ClampedArray;
   try {
     data = ctx.getImageData(0, 0, size, size).data;
   } catch {
+    sharedExtractCtx = null;
     return DEFAULT_PALETTE;
   }
 
-  return extractPaletteFromPixels(data);
+  const palette = extractPaletteFromPixels(data);
+  if (key) {
+    if (paletteCache.size >= PALETTE_CACHE_MAX) {
+      const oldest = paletteCache.keys().next().value;
+      if (oldest !== undefined) paletteCache.delete(oldest);
+    }
+    paletteCache.set(key, clonePalette(palette));
+  }
+  return palette;
 }
