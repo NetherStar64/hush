@@ -265,6 +265,8 @@ export const api = {
   cancelBatchEmbed: () => invoke<void>("cancel_batch_embed"),
   setStar: (kind: StarKind, id: string, starred: boolean) =>
     invoke<void>("set_star", { kind, id, starred }),
+  setRating: (id: string, rating: number) =>
+    invoke<void>("set_rating", { id, rating }),
 
   playerLoad: (track: TrackInfo, startPosition = 0) =>
     invoke<void>("player_load", { track, startPosition }),

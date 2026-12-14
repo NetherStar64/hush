@@ -367,6 +367,7 @@ pub fn run() {
             commands::embed_batch_tracks,
             commands::cancel_batch_embed,
             commands::set_star,
+            commands::set_rating,
             commands::player_load,
             commands::player_play,
             commands::player_pause,

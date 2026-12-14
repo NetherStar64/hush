@@ -98,6 +98,8 @@ pub trait MusicServer: Send + Sync {
     async fn delete_playlist(&self, id: &str) -> Result<()>;
     async fn scrobble(&self, id: &str, submission: bool) -> Result<()>;
     async fn set_star(&self, kind: StarKind, id: &str, starred: bool) -> Result<()>;
+    /// Set the user rating for a song, album or artist (1-5, 0 clears it).
+    async fn set_rating(&self, id: &str, rating: u32) -> Result<()>;
 
     fn stream_url(&self, id: &str) -> String;
     fn cover_url(&self, id: &str, size: u32) -> String;

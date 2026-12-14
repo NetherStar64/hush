@@ -611,6 +611,52 @@
   font-size: 12.5px;
   color: var(--text-faint);
 }
+.menuRating {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.menuRating svg {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.menuStars {
+  margin-left: auto;
+}
+
+/* ---------- Star rating ---------- */
+.stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+.star {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border-radius: 6px;
+  color: var(--text-faint);
+  transition: color var(--t), background var(--t), transform var(--t);
+}
+.star:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--glass-bg-subtle);
+  transform: scale(1.08);
+}
+.starFilled {
+  color: var(--accent-strong);
+}
+.star:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 
 /* ---------- Modal dialogs ---------- */
 .modalOverlay {

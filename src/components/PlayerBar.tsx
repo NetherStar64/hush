@@ -34,6 +34,7 @@ import styles from "../styles/player.module.css";
 import ui from "../styles/ui.module.css";
 import { Artwork } from "./ui/Artwork";
 import { JamReactButton } from "./ui/JamReactions";
+import { StarRating } from "./ui/StarRating";
 import { TimelineSeek } from "./ui/TimelineSeek";
 import { VolumeControl } from "./ui/VolumeControl";
 
@@ -57,6 +58,7 @@ export function PlayerBar() {
   const currentSong = usePlayer((state) => state.queue[state.currentIndex]);
   const stars = useLibrary((state) => state.stars);
   const toggleStar = useLibrary((state) => state.toggleStar);
+  const setRating = useLibrary((state) => state.setRating);
   const eqOpen = useEqModal((state) => state.open);
   const toggleEqModal = useEqModal((state) => state.toggleModal);
   const eqConfig = useSettings((state) => state.settings?.eq);
@@ -98,6 +100,15 @@ export function PlayerBar() {
     track &&
       (stars[`song:${track.id}`] ??
         Boolean(currentSong?.id === track.id && currentSong.starred)),
+  );
+  const rating = useLibrary((state) =>
+    track
+      ? state.getRating(
+          "song",
+          track.id,
+          currentSong?.id === track.id ? currentSong.userRating : undefined,
+        )
+      : 0,
   );
 
   const openTrackMenu = (event: MouseEvent) => {
@@ -200,6 +211,20 @@ export function PlayerBar() {
               ) : null}
             </span>
           )}
+          {track ? (
+            <div
+              className={`${styles.metaRating} ${
+                rating > 0 ? styles.metaRatingRated : ""
+              }`}
+            >
+              <StarRating
+                value={rating}
+                onChange={(next) => setRating("song", track.id, next, rating)}
+                label="Song"
+                size={13}
+              />
+            </div>
+          ) : null}
         </div>
       </div>
 

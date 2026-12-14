@@ -218,6 +218,13 @@ pub struct Song {
     pub size: Option<u64>,
     #[serde(default)]
     pub starred: Option<String>,
+    /// OpenSubsonic user rating: 1-5 stars (absent when unrated).
+    #[serde(
+        default,
+        deserialize_with = "opt_u32",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub user_rating: Option<u32>,
     #[serde(default, deserialize_with = "opt_u32")]
     pub play_count: Option<u32>,
     /// OpenSubsonic/Navidrome explicit content status: "explicit", "clean" or "".
@@ -281,6 +288,13 @@ pub struct Album {
     pub created: Option<String>,
     #[serde(default)]
     pub starred: Option<String>,
+    /// OpenSubsonic user rating: 1-5 stars (absent when unrated).
+    #[serde(
+        default,
+        deserialize_with = "opt_u32",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub user_rating: Option<u32>,
     /// OpenSubsonic/Navidrome explicit content status for the album.
     #[serde(default, deserialize_with = "opt_string_lossy")]
     pub explicit_status: Option<String>,
@@ -333,6 +347,13 @@ pub struct Artist {
     pub artist_image_url: Option<String>,
     #[serde(default)]
     pub starred: Option<String>,
+    /// OpenSubsonic user rating: 1-5 stars (absent when unrated).
+    #[serde(
+        default,
+        deserialize_with = "opt_u32",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub user_rating: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

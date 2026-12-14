@@ -785,6 +785,21 @@ impl MusicServer for SubsonicClient {
         Ok(())
     }
 
+    async fn set_rating(&self, id: &str, rating: u32) -> Result<()> {
+        if rating > 5 {
+            return Err(HushError::Other(
+                "rating must be between 0 and 5".to_string(),
+            ));
+        }
+        let _ = self
+            .call::<Empty>(
+                "setRating",
+                &[("id", id.to_string()), ("rating", rating.to_string())],
+            )
+            .await?;
+        Ok(())
+    }
+
     fn stream_url(&self, id: &str) -> String {
         self.endpoint("stream", &[("id", id.to_string())])
             .map(|url| url.to_string())

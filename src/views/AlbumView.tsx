@@ -8,6 +8,7 @@ import { Artwork } from "../components/ui/Artwork";
 import { ExplicitBadge } from "../components/ui/ExplicitBadge";
 import { NotConfigured } from "../components/ui/NotConfigured";
 import { TrackList } from "../components/library/TrackList";
+import { StarRating } from "../components/ui/StarRating";
 import { formatDuration, isExplicit } from "../lib/format";
 import { songToTrack } from "../lib/track";
 import { useConfigured } from "../lib/hooks";
@@ -84,6 +85,10 @@ function AlbumBody({ detail }: { detail: AlbumDetail }) {
     state.isStarred("album", album.id, album.starred),
   );
   const toggleStar = useLibrary((state) => state.toggleStar);
+  const albumRating = useLibrary((state) =>
+    state.getRating("album", album.id, album.userRating),
+  );
+  const setRating = useLibrary((state) => state.setRating);
 
   const groups = useMemo(() => {
     const map = new Map<number, Song[]>();
@@ -241,6 +246,17 @@ function AlbumBody({ detail }: { detail: AlbumDetail }) {
               <Info size={15} />
               Release info
             </button>
+          </div>
+          <div className={styles.heroRating}>
+            <span>Your rating</span>
+            <StarRating
+              value={albumRating}
+              onChange={(next) =>
+                setRating("album", album.id, next, albumRating)
+              }
+              label="Album"
+              size={17}
+            />
           </div>
         </div>
       </div>

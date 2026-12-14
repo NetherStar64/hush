@@ -94,6 +94,19 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.metaRating {
+  display: flex;
+  align-items: center;
+  margin-top: 2px;
+  line-height: 0;
+  opacity: 0;
+  transition: opacity var(--t);
+}
+.left:hover .metaRating,
+.metaRating:focus-within,
+.metaRatingRated {
+  opacity: 1;
+}
 
 .center {
   display: flex;

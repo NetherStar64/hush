@@ -52,5 +52,10 @@ pub async fn set_star(
     build_server(&state)?.set_star(kind, &id, starred).await
 }
 
+#[tauri::command]
+pub async fn set_rating(state: State<'_, AppState>, id: String, rating: u32) -> Result<()> {
+    build_server(&state)?.set_rating(&id, rating).await
+}
+
 // ---------------------------------------------------------------------------
 // Offline downloads

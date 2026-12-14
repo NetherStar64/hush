@@ -21,6 +21,7 @@ import { usePlayer } from "../../store/player";
 import styles from "../../styles/library.module.css";
 import { Artwork } from "../ui/Artwork";
 import { ExplicitBadge } from "../ui/ExplicitBadge";
+import { StarRating } from "../ui/StarRating";
 
 const BAR_COUNT = SPECTRUM_BANDS;
 const MIN_BAR = 0.08;
@@ -165,6 +166,10 @@ const TrackRow = memo(function TrackRow({
     state.isStarred("song", song.id, song.starred),
   );
   const toggleStar = useLibrary((state) => state.toggleStar);
+  const rating = useLibrary((state) =>
+    state.getRating("song", song.id, song.userRating),
+  );
+  const setRating = useLibrary((state) => state.setRating);
   const offline = useOffline((state) => state.offlineIds.has(song.id));
 
   return (
@@ -298,6 +303,18 @@ const TrackRow = memo(function TrackRow({
       >
         <Heart size={15} fill={starred ? "currentColor" : "none"} />
       </button>
+
+      <div
+        className={`${styles.rating} ${rating > 0 ? styles.ratingActive : ""}`}
+        onDoubleClick={(event) => event.stopPropagation()}
+      >
+        <StarRating
+          value={rating}
+          onChange={(next) => setRating("song", song.id, next, rating)}
+          label="Song"
+          size={14}
+        />
+      </div>
 
       <div className={styles.duration}>{formatTime(song.duration)}</div>
 
@@ -511,6 +528,7 @@ export function TrackList({
       <div>Title</div>
       {showAlbum ? <div>Album</div> : null}
       <div />
+      <div className={styles.colRating}>Rating</div>
       <div className={styles.colDuration}>Time</div>
       <div />
     </div>

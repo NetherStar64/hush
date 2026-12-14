@@ -100,6 +100,8 @@ export interface Song {
   channelCount?: number;
   size?: number;
   starred?: string;
+  /** OpenSubsonic user rating: 1-5 stars (absent when unrated). */
+  userRating?: number;
   playCount?: number;
   /** OpenSubsonic/Navidrome explicit content status: "explicit" | "clean" | "". */
   explicitStatus?: string;
@@ -273,6 +275,8 @@ export interface Album {
   genre?: string;
   created?: string;
   starred?: string;
+  /** OpenSubsonic user rating: 1-5 stars (absent when unrated). */
+  userRating?: number;
   explicitStatus?: string;
   version?: string;
   releaseTypes?: string[];
@@ -299,6 +303,8 @@ export interface Artist {
   coverArt?: string;
   artistImageUrl?: string;
   starred?: string;
+  /** OpenSubsonic user rating: 1-5 stars (absent when unrated). */
+  userRating?: number;
 }
 
 export interface AlbumDetail {

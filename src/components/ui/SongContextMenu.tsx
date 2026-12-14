@@ -33,6 +33,7 @@ import { useSession } from "../../store/session";
 import { useToast } from "../../store/toast";
 import ui from "../../styles/ui.module.css";
 import { PromptDialog } from "./Dialog";
+import { StarRating } from "./StarRating";
 
 export function SongContextMenu() {
   const contextSong = useContextMenu((state) => state.song);
@@ -68,6 +69,12 @@ export function SongContextMenu() {
       : false,
   );
   const toggleStar = useLibrary((state) => state.toggleStar);
+  const rating = useLibrary((state) =>
+    shownMenu
+      ? state.getRating("song", shownMenu.song.id, shownMenu.song.userRating)
+      : 0,
+  );
+  const setRating = useLibrary((state) => state.setRating);
   const offlineTracks = useOffline((state) => state.tracks);
   const downloadOffline = useOffline((state) => state.download);
   const removeOffline = useOffline((state) => state.remove);
@@ -286,6 +293,17 @@ export function SongContextMenu() {
               <ListPlus size={15} />
               Add to playlist
             </button>
+            <div className={ui.menuRating}>
+              <Star size={15} />
+              <span>Rating</span>
+              <StarRating
+                className={ui.menuStars}
+                value={rating}
+                onChange={(next) => setRating("song", song.id, next, rating)}
+                label="Song"
+                size={16}
+              />
+            </div>
             <button
               type="button"
               className={ui.menuItem}
