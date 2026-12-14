@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+import { sortAlbumSongs } from "./track";
 import type {
   AdvancedEvent,
   Album,
@@ -85,7 +86,13 @@ export const api = {
     invoke<Artist[]>("get_artists_page", { query, size, offset }),
   getAlbums: (sort = "newest", size = 100, offset = 0) =>
     invoke<Album[]>("get_albums", { sort, size, offset }),
-  getAlbum: (id: string) => invoke<AlbumDetail>("get_album", { id }),
+  // Album songs are sorted client-side: Navidrome returns them in artist order
+  // when an album has no usable track numbers.
+  getAlbum: (id: string) =>
+    invoke<AlbumDetail>("get_album", { id }).then((detail) => ({
+      ...detail,
+      songs: sortAlbumSongs(detail.songs),
+    })),
   getArtist: (id: string) => invoke<ArtistDetail>("get_artist", { id }),
   getSong: (id: string) => invoke<Song>("get_song", { id }),
   getPlaylists: () => invoke<Playlist[]>("get_playlists"),
