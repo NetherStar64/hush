@@ -38,7 +38,13 @@ import { StarRating } from "./ui/StarRating";
 import { TimelineSeek } from "./ui/TimelineSeek";
 import { VolumeControl } from "./ui/VolumeControl";
 
-export function PlayerBar() {
+export function PlayerBar({
+  variant = "default",
+}: {
+  /** `visualizer` renders the minimal dock bar shown over the visualizer. */
+  variant?: "default" | "visualizer";
+}) {
+  const minimal = variant === "visualizer";
   const track = usePlayer((state) => state.track);
   const status = usePlayer((state) => state.status);
   const shuffle = usePlayer((state) => state.shuffle);
@@ -102,7 +108,7 @@ export function PlayerBar() {
         Boolean(currentSong?.id === track.id && currentSong.starred)),
   );
   const rating = useLibrary((state) =>
-    track
+    track && !minimal
       ? state.getRating(
           "song",
           track.id,
@@ -186,7 +192,7 @@ export function PlayerBar() {
               {track?.artist ?? "Pick something from your library"}
             </span>
           )}
-          {(quality || rgLabel) && (
+          {!minimal && (quality || rgLabel) && (
             <span className={styles.metaBadges}>
               {quality && track ? (
                 <button
@@ -211,7 +217,7 @@ export function PlayerBar() {
               ) : null}
             </span>
           )}
-          {track ? (
+          {track && !minimal ? (
             <div
               className={`${styles.metaRating} ${
                 rating > 0 ? styles.metaRatingRated : ""

@@ -1,5 +1,5 @@
 import { Star } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 
 import ui from "../../styles/ui.module.css";
 
@@ -26,49 +26,100 @@ export function StarRating({
   className = "",
 }: StarRatingProps) {
   const [hovered, setHovered] = useState<number | null>(null);
+  const buttonsRef = useRef<Array<HTMLButtonElement | null>>([]);
   const current = Math.min(5, Math.max(0, Math.round(value) || 0));
   const shown = hovered ?? current;
+  // Roving tab stop so the group costs one Tab press instead of five.
+  const tabStop = current === 0 ? 1 : current;
+
+  const focusStar = (index: number) => {
+    const target = buttonsRef.current[index];
+    if (!target) return;
+    target.focus();
+    setHovered(RATINGS[index]);
+  };
+
+  const handleStep = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    switch (event.key) {
+      case "ArrowRight":
+      case "ArrowUp":
+        event.preventDefault();
+        focusStar((index + 1) % RATINGS.length);
+        break;
+      case "ArrowLeft":
+      case "ArrowDown":
+        event.preventDefault();
+        focusStar((index - 1 + RATINGS.length) % RATINGS.length);
+        break;
+      case "Home":
+        event.preventDefault();
+        focusStar(0);
+        break;
+      case "End":
+        event.preventDefault();
+        focusStar(RATINGS.length - 1);
+        break;
+    }
+  };
 
   return (
     <div
       className={`${ui.stars} ${className}`}
-      role="group"
+      role="radiogroup"
       aria-label={`${label} rating: ${current} of 5`}
-      onMouseLeave={() => setHovered(null)}
+      onMouseLeave={() => {
+        setHovered(null);
+      }}
+      onBlur={(event) => {
+        // Only clear the preview once focus leaves the whole group.
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setHovered(null);
+        }
+      }}
     >
-      {RATINGS.map((rating) => (
-        <button
-          key={rating}
-          type="button"
-          className={`${ui.star} ${rating <= current ? ui.starFilled : ""}`}
-          data-filled={rating <= shown}
-          disabled={disabled}
-          aria-label={
-            rating === current
-              ? `Clear ${label.toLowerCase()} rating (currently ${rating} of 5)`
-              : `Rate ${label.toLowerCase()} ${rating} of 5`
-          }
-          title={
-            rating === current
-              ? `${rating} of 5 — click to clear`
-              : `${rating} of 5`
-          }
-          onMouseEnter={() => setHovered(rating)}
-          onFocus={() => setHovered(rating)}
-          onBlur={() => setHovered(null)}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            onChange(rating === current ? 0 : rating);
-          }}
-        >
-          <Star
-            size={size}
-            strokeWidth={1.7}
-            fill={rating <= shown ? "currentColor" : "none"}
-          />
-        </button>
-      ))}
+      {RATINGS.map((rating, index) => {
+        const checked = rating === current;
+        return (
+          <button
+            key={rating}
+            ref={(element) => {
+              buttonsRef.current[index] = element;
+            }}
+            type="button"
+            role="radio"
+            aria-checked={checked}
+            tabIndex={rating === tabStop ? 0 : -1}
+            className={`${ui.star} ${rating <= current ? ui.starFilled : ""}`}
+            data-filled={rating <= shown}
+            disabled={disabled}
+            aria-label={
+              checked
+                ? `${label} rating ${rating} of 5, activate to clear`
+                : `Rate ${label.toLowerCase()} ${rating} of 5`
+            }
+            title={
+              checked ? `${rating} of 5 — click to clear` : `${rating} of 5`
+            }
+            onMouseEnter={() => setHovered(rating)}
+            onFocus={() => setHovered(rating)}
+            onKeyDown={(event) => handleStep(event, index)}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onChange(checked ? 0 : rating);
+            }}
+          >
+            <Star
+              size={size}
+              strokeWidth={1.7}
+              fill={rating <= shown ? "currentColor" : "none"}
+            />
+          </button>
+        );
+      })}
     </div>
   );
 }

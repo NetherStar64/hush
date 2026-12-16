@@ -22,8 +22,9 @@ export function formatBitrate(bitRate: number | undefined | null): string | null
 
 export function formatSampleRate(rate: number | undefined | null): string | null {
   if (!rate || !Number.isFinite(rate)) return null;
-  if (rate % 1000 === 0) return `${(rate / 1000).toFixed(1)} kHz`;
-  return `${(rate / 1000).toFixed(1)} kHz`;
+  // 96000 → "96 kHz", 44100 → "44.1 kHz".
+  const khz = (rate / 1000).toFixed(1).replace(/\.0$/, "");
+  return `${khz} kHz`;
 }
 
 export function formatBytes(bytes: number | undefined | null): string | null {
@@ -38,16 +39,30 @@ export function formatBytes(bytes: number | undefined | null): string | null {
   return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
 }
 
+function plural(value: number, unit: string): string {
+  return `${value} ${value === 1 ? unit : `${unit}s`}`;
+}
+
+/**
+ * Compact human duration, e.g. "42 min", "1 hr 8 min". With `long`, uses
+ * spelled-out units ("42 minutes", "1 hour 8 minutes").
+ */
 export function formatDuration(
   seconds: number | undefined | null,
   long = false,
 ): string {
-  if (!seconds || !Number.isFinite(seconds)) return long ? "0 minutes" : "0 min";
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return long ? `${minutes} minutes` : `${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return long ? `${hours} hr ${rest} min` : `${hours} hr ${rest} min`;
+  if (!seconds || !Number.isFinite(seconds) || seconds < 0) {
+    return long ? "0 minutes" : "0 min";
+  }
+  const totalMinutes = Math.round(seconds / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours === 0) {
+    return long ? plural(minutes, "minute") : `${minutes} min`;
+  }
+  const hourText = long ? plural(hours, "hour") : `${hours} hr`;
+  if (minutes === 0) return hourText;
+  return `${hourText} ${long ? plural(minutes, "minute") : `${minutes} min`}`;
 }
 
 export function formatFormat(suffix: string | undefined | null): string | null {

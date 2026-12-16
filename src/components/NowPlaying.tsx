@@ -32,7 +32,6 @@ import { Artwork } from "./ui/Artwork";
 import { ExplicitBadge } from "./ui/ExplicitBadge";
 import { JamReactButton } from "./ui/JamReactions";
 import { LyricsPanel } from "./ui/LyricsPanel";
-import { StarRating } from "./ui/StarRating";
 import { TimelineSeek } from "./ui/TimelineSeek";
 import { VolumeControl } from "./ui/VolumeControl";
 import { WindowControls } from "./ui/WindowControls";
@@ -70,7 +69,6 @@ function NowPlayingContent({
   const setOpen = usePlayer((state) => state.setNowPlayingOpen);
   const stars = useLibrary((state) => state.stars);
   const toggleStar = useLibrary((state) => state.toggleStar);
-  const setRating = useLibrary((state) => state.setRating);
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const [visualizerMode, setVisualizerMode] = useState(() => {
     try {
@@ -275,15 +273,6 @@ function NowPlayingContent({
     track &&
       (stars[`song:${track.id}`] ??
         Boolean(currentSong?.id === track.id && currentSong.starred)),
-  );
-  const rating = useLibrary((state) =>
-    track
-      ? state.getRating(
-          "song",
-          track.id,
-          currentSong?.id === track.id ? currentSong.userRating : undefined,
-        )
-      : 0,
   );
   const visualizerActive = visualizerMode && open && !closing;
   const hasSyncedLyrics = Boolean(
@@ -698,17 +687,6 @@ function NowPlayingContent({
                 sliderClassName={fullscreen.ambientVolumeSlider}
                 buttonClassName={fullscreen.ctrlBtn}
               />
-              <StarRating
-                className={fullscreen.ambientRating}
-                value={rating}
-                onChange={(next) => {
-                  if (!track) return;
-                  setRating("song", track.id, next, rating);
-                }}
-                label="Song"
-                size={20}
-                disabled={!hasTrack}
-              />
               <button
                 type="button"
                 className={`${fullscreen.ctrlBtn} ${isLiked ? fullscreen.likeActive : ""}`}
@@ -798,7 +776,7 @@ function NowPlayingContent({
       {visualizerMode ? (
         <div className={fullscreen.visualizerDock}>
           <div className={fullscreen.visualizerDockBar}>
-            <PlayerBar />
+            <PlayerBar variant="visualizer" />
           </div>
         </div>
       ) : null}
