@@ -2,6 +2,30 @@
 
 All notable changes to hush are documented here.
 
+## [0.5.1]
+
+### Added
+
+- **Fullscreen visualizer:** four WebGL2 presets — Liquid, Ribbons, Halo, and Horizon — driven by the live spectrum, bass, and vocal activity. Switch presets from the on-screen bar or with keys 1–4, and tune viscosity, reactivity, cymatics, and gloss in a live popover.
+- **Navidrome star ratings:** 5-star ratings on track lists, album pages, the player bar, and the song context menu, with optimistic updates, keyboard navigation, and click-again-to-clear.
+- **Battery Eco Mode:** an Auto/On/Off setting that caps visualizer and lyrics frame rate and disables heavy backdrop blur; Auto enables it only while on battery.
+- A setting to toggle the fullscreen player’s translucent glass panel.
+
+### Changed
+
+- Improved visualizer responsiveness: spectrum-to-motion latency is down from roughly 140 ms to 25 ms, liquid motion has smoother inertia, and sustained cymatic standing waves hold through bass notes.
+- The fullscreen player’s ambient card now scales to fit shorter viewports, and lyrics credits are centered in visualizer mode.
+- For You radio tuning now reduces probe exposure bias, locks a session mood, calibrates sonic clusters, and handles skips more reliably.
+- Broad performance work across rendering, WebGL shaders, Rust audio, library, and recommendation paths, ML memory use, Discord presence, and hush-sync lowers CPU/GPU usage and idle wakeups.
+
+### Fixed
+
+- Playback recovers automatically from transient WASAPI2 buffer and device I/O errors.
+- Albums without usable disc or track numbers now sort by title instead of the server’s artist grouping.
+- DirectML vocal separation initializes reliably on Intel iGPUs, and the working init tier is cached across sessions.
+- Linux CUDA packaging includes the CUDA providers on Arch and detects cuDNN 9.
+- Fixed stale drag state in the queue and track lists, unnecessary EQ and lyrics wakeups, and races in artist-image and embedding persistence.
+
 ## \[0.5.0\]
 
 ### Added
