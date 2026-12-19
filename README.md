@@ -15,6 +15,7 @@ A calm desktop music player for Navidrome and other Subsonic-compatible servers.
 - **hush Rewind**, a local year-in-music recap.
 - Mini player, fullscreen player, system media controls, tray controls, Discord Rich Presence, and optional Listen Together sessions through the self-hosted `hush-sync` relay.
 - **Settings → Diagnostics** checks server connectivity, GStreamer playback components and common decoders, and available audio output devices. Diagnostics are local; a server check contacts only the configured music server.
+- A rotating `hush.log` in the app log directory records warnings and playback errors (useful on Windows, where release builds have no console). Set `HUSH_LOG=off|error|warn|info|debug|trace` to change verbosity.
 
 ## Install
 

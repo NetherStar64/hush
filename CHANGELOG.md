@@ -2,6 +2,28 @@
 
 All notable changes to hush are documented here.
 
+## [Unreleased]
+
+### Security
+
+- **hush-sync auto-updates are now Minisign-signed.** Release binaries are signed with the same key as the desktop app, the signature is required, and the signed version must match the announced release. Unsigned or tampered binaries are never installed. `hush-sync` release assets now include a `.sig` file.
+- The relay throttles room joins, cover uploads, and its public directory per source IP; `HUSH_SYNC_PUBLIC_DIRECTORY=0` removes `/rooms` and `/listeners` entirely, and hush is now private-by-default in the listener directory.
+- Images proxied via `hushimg://` (cover art and server-provided artist images) are streamed with an 8 MB cap, a timeout, and type sniffing, so a mislabeled response can never be served as HTML/SVG, and oversized bodies cannot exhaust memory.
+- The WebView Content-Security-Policy no longer allows remote `connect-src`, and remote images are proxied through Rust, so the WebView never contacts a remote origin.
+- Lyrics import/export commands re-validate user-selected paths (absolute, expected extension, regular file, size cap, no symlinks), so the WebView cannot use them to read or clobber arbitrary files.
+- `settings.json` is written owner-only (0600) on Unix; `cargo audit` and `npm audit --omit=dev` run in CI, Dependabot is configured, and workflow actions are pinned by SHA. `serde_json` and `cookie` were updated to patched releases.
+
+### Added
+
+- On-disk cover-art cache (bounded, content-addressed) so artwork is not re-fetched and re-decoded every launch, plus a proxy for server-provided artist images.
+- A rotating, timestamped log file (`hush.log` in the app log directory) replaces `eprintln!` diagnostics that were invisible in release builds; set `HUSH_LOG=off|error|warn|info|debug|trace` to control verbosity.
+
+### Changed
+
+- The player bar now sizes itself with container queries, so its layout follows the bar's width rather than the window's.
+- The seek timeline is centred in the player bar (equal side columns).
+- Seek sliders expose `aria-valuetext`, so screen readers announce a time instead of raw seconds.
+
 ## [0.5.1]
 
 ### Added
