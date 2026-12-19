@@ -320,14 +320,10 @@ pub async fn export_lyrics_file(
 ) -> Result<()> {
     let lyrics = state.lyrics.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        let path = validate_lyrics_write_path(&path, &["lrc", "txt"])?;
         let local = lyrics
             .get(&track_id)
             .ok_or_else(|| HushError::Other("There are no saved lyrics for this track.".into()))?;
-        if let Some(parent) = std::path::Path::new(&path).parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
         std::fs::write(&path, local.text)?;
         Ok(())
     })
@@ -339,6 +335,7 @@ pub async fn export_lyrics_file(
 #[tauri::command]
 pub async fn import_lyrics_file(path: String) -> Result<crate::lyrics::ImportedLyrics> {
     tauri::async_runtime::spawn_blocking(move || -> Result<crate::lyrics::ImportedLyrics> {
+        let path = validate_lyrics_read_path(&path, &["lrc", "txt"], MAX_LYRICS_IMPORT_BYTES)?;
         let text = std::fs::read_to_string(&path)?;
         let parsed = crate::lyrics::parse(&text);
         Ok(crate::lyrics::ImportedLyrics {
@@ -362,6 +359,7 @@ pub async fn import_ttml_lyrics(
 ) -> Result<Lyrics> {
     let lyrics = state.lyrics.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<Lyrics> {
+        let path = validate_lyrics_read_path(&path, &["ttml", "xml"], MAX_TTML_IMPORT_BYTES)?;
         let xml = std::fs::read_to_string(&path)?;
         lyrics.save_ttml(&track_id, &xml)
     })
@@ -393,6 +391,7 @@ pub async fn export_ttml_file(
 ) -> Result<()> {
     let lyrics = state.lyrics.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        let path = validate_lyrics_write_path(&path, &["ttml", "xml"])?;
         let xml = lyrics
             .get_ttml_raw(&track_id)
             .ok_or_else(|| HushError::Other("No local TTML lyrics saved for this track.".into()))?;
@@ -421,4 +420,167 @@ pub async fn list_audio_devices() -> Result<Vec<crate::player::AudioDevice>> {
 #[tauri::command]
 pub async fn get_genres(state: State<'_, AppState>) -> Result<Vec<Genre>> {
     build_server(&state)?.genres().await
+}
+
+// ---------------------------------------------------------------------------
+// User-selected lyrics file paths
+//
+// Import/export commands receive paths from the WebView's save/open dialogs.
+// They are re-validated here (absolute path, expected extension, regular file,
+// size cap, no symlinks) so a compromised or injected WebView cannot use these
+// commands to read or clobber arbitrary files.
+// ---------------------------------------------------------------------------
+
+const MAX_LYRICS_IMPORT_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_TTML_IMPORT_BYTES: u64 = 4 * 1024 * 1024;
+
+fn has_extension(path: &std::path::Path, allowed: &[&str]) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            allowed
+                .iter()
+                .any(|allowed| extension.eq_ignore_ascii_case(allowed))
+        })
+}
+
+fn describe_extensions(allowed: &[&str]) -> String {
+    match allowed {
+        [] => String::new(),
+        [only] => format!(".{only}"),
+        [first, second] => format!(".{first} or .{second}"),
+        [first, rest @ ..] => format!(".{first} or .{}", rest.join("/.")),
+    }
+}
+
+fn validate_lyrics_path(raw: &str, allowed: &[&str]) -> Result<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(raw.trim());
+    if raw.trim().is_empty() {
+        return Err(HushError::Other("No lyrics file was selected.".into()));
+    }
+    if !path.is_absolute() {
+        return Err(HushError::Other(
+            "The lyrics file path must be absolute.".into(),
+        ));
+    }
+    if !has_extension(&path, allowed) {
+        return Err(HushError::Other(format!(
+            "Only {} files can be used for lyrics.",
+            describe_extensions(allowed)
+        )));
+    }
+    Ok(path)
+}
+
+fn validate_lyrics_read_path(
+    raw: &str,
+    allowed: &[&str],
+    max_bytes: u64,
+) -> Result<std::path::PathBuf> {
+    let path = validate_lyrics_path(raw, allowed)?;
+    // `symlink_metadata` rejects symlinks (including links to non-lyrics files).
+    let metadata = std::fs::symlink_metadata(&path)?;
+    if !metadata.is_file() {
+        return Err(HushError::Other(
+            "The selected lyrics file is not a regular file.".into(),
+        ));
+    }
+    if metadata.len() > max_bytes {
+        return Err(HushError::Other(format!(
+            "The selected lyrics file is larger than {} MB.",
+            max_bytes / (1024 * 1024)
+        )));
+    }
+    Ok(path)
+}
+
+fn validate_lyrics_write_path(raw: &str, allowed: &[&str]) -> Result<std::path::PathBuf> {
+    let path = validate_lyrics_path(raw, allowed)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| HushError::Other("The lyrics file has no parent directory.".into()))?;
+    if !parent.is_dir() {
+        return Err(HushError::Other(
+            "The destination folder does not exist.".into(),
+        ));
+    }
+    if std::fs::symlink_metadata(&path)
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(HushError::Other(
+            "Refusing to write lyrics through a symlink.".into(),
+        ));
+    }
+    Ok(path)
+}
+
+#[cfg(test)]
+mod lyrics_path_tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("hush-lyrics-path-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn rejects_relative_paths() {
+        assert!(validate_lyrics_read_path("lyrics.lrc", &["lrc"], 1024).is_err());
+        assert!(validate_lyrics_read_path("", &["lrc"], 1024).is_err());
+    }
+
+    #[test]
+    fn rejects_unexpected_extensions() {
+        let dir = temp_dir("extensions");
+        let path = dir.join("secrets.txt");
+        std::fs::write(&path, b"data").unwrap();
+        assert!(validate_lyrics_read_path(path.to_str().unwrap(), &["lrc"], 1024).is_err());
+        // Case-insensitive matching accepts the expected extension.
+        let upper = dir.join("LYRICS.LRC");
+        std::fs::write(&upper, b"[00:00.00]hi").unwrap();
+        assert!(validate_lyrics_read_path(upper.to_str().unwrap(), &["lrc"], 1024).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rejects_oversized_files() {
+        let dir = temp_dir("oversized");
+        let path = dir.join("big.lrc");
+        std::fs::write(&path, vec![b'a'; 2048]).unwrap();
+        assert!(validate_lyrics_read_path(path.to_str().unwrap(), &["lrc"], 1024).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rejects_directories() {
+        let dir = temp_dir("directory");
+        assert!(validate_lyrics_read_path(dir.to_str().unwrap(), &["lrc"], 4096).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinks() {
+        let dir = temp_dir("symlink");
+        let real = dir.join("real.txt");
+        std::fs::write(&real, b"not lyrics").unwrap();
+        let link = dir.join("link.lrc");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(validate_lyrics_read_path(link.to_str().unwrap(), &["lrc"], 4096).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn write_path_requires_an_existing_parent() {
+        let dir = temp_dir("write");
+        let missing = dir.join("missing").join("x.lrc");
+        assert!(validate_lyrics_write_path(missing.to_str().unwrap(), &["lrc"]).is_err());
+        let ok = dir.join("ok.lrc");
+        assert!(validate_lyrics_write_path(ok.to_str().unwrap(), &["lrc"]).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

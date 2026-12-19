@@ -2,10 +2,12 @@ pub mod align;
 pub mod artist_images;
 pub mod commands;
 pub mod config;
+pub mod cover_cache;
 pub mod discord;
 pub mod embeddings;
 pub mod error;
 pub mod events;
+pub mod logging;
 pub mod lrclib;
 pub mod lrcred;
 pub mod lyrics;
@@ -56,7 +58,73 @@ pub struct AppState {
     pub lyricsplus: lyricsplus::LyricsPlus,
     pub align: align::AlignEngine,
     pub artist_images: ArtistImageStore,
+    pub cover_cache: Arc<cover_cache::CoverCache>,
     pub http: reqwest::Client,
+}
+
+fn http_response(status: tauri::http::StatusCode, body: &[u8]) -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder()
+        .status(status)
+        .header(tauri::http::header::CONTENT_TYPE, "text/plain")
+        .header(tauri::http::header::CACHE_CONTROL, "no-store")
+        .body(body.to_vec())
+        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
+}
+
+/// A successful proxied image. `Access-Control-Allow-Origin` is required
+/// because the visualizer reads pixel data from the current cover on a canvas
+/// (`crossOrigin="anonymous"`), which would otherwise taint it.
+fn image_response(bytes: Vec<u8>, mime: &'static str) -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder()
+        .header(tauri::http::header::CONTENT_TYPE, mime)
+        .header(tauri::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(tauri::http::header::CACHE_CONTROL, "private, max-age=86400")
+        .body(bytes)
+        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
+}
+
+/// Fetch an image with a hard size cap and timeout. The MIME type is sniffed
+/// from the bytes, so a server cannot get HTML/SVG served from this scheme.
+async fn fetch_image(http: &reqwest::Client, url: &str) -> Option<(Vec<u8>, &'static str)> {
+    use futures_util::StreamExt;
+
+    let response = http.get(url).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    if response
+        .content_length()
+        .is_some_and(|len| len > cover_cache::MAX_IMAGE_BYTES as u64)
+    {
+        return None;
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    // Some servers omit Content-Type; the magic-byte sniff below is the real
+    // gate, so only reject an explicit non-image type.
+    if !content_type.is_empty() && !content_type.starts_with("image/") {
+        return None;
+    }
+
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    let read = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.ok()?;
+            if body.len() + chunk.len() > cover_cache::MAX_IMAGE_BYTES {
+                return None;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Some(())
+    })
+    .await;
+    read.ok().flatten()?;
+    cover_cache::sniff_image_mime(&body).map(|mime| (body, mime))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -70,115 +138,112 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol("hushimg", |ctx, request, responder| {
+            use tauri::http::StatusCode;
+
             let app = ctx.app_handle().clone();
             let path = request.uri().path().trim_start_matches('/').to_string();
 
             let Some(state) = app.try_state::<AppState>() else {
-                responder.respond(
-                    tauri::http::Response::builder()
-                        .status(tauri::http::StatusCode::SERVICE_UNAVAILABLE)
-                        .body(Vec::new())
-                        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
-                );
+                responder.respond(http_response(StatusCode::SERVICE_UNAVAILABLE, &[]));
                 return;
             };
 
-            // `/cover/{size}/{hex_id}` proxies Subsonic cover art without
-            // exposing server credentials to the WebView.
-            if let Some(rest) = path.strip_prefix("cover/") {
+            // `/cover/{size}/{hex_id}` proxies Subsonic cover art and
+            // `/external/{hex_url}` proxies server-provided remote image URLs
+            // (e.g. Navidrome's `artistImageUrl`). Both are fetched here so the
+            // WebView never sees server credentials or contacts a remote
+            // origin. Everything else in this scheme serves cached artist
+            // images.
+            enum Target {
+                Cover { size: u32, cover_id: String },
+                External { url: String },
+            }
+
+            let target = if let Some(rest) = path.strip_prefix("cover/") {
                 let mut parts = rest.splitn(2, '/');
                 let size = parts
                     .next()
-                    .and_then(|s| s.parse::<u32>().ok())
-                    .map(|s| s.clamp(32, 2048));
-                let cover_id = parts.next().and_then(playback::decode_cover_id);
-
-                let (Some(size), Some(cover_id)) = (size, cover_id) else {
-                    responder.respond(
-                        tauri::http::Response::builder()
-                            .status(tauri::http::StatusCode::BAD_REQUEST)
-                            .body(Vec::new())
-                            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
-                    );
-                    return;
-                };
-
-                let settings = state.config.get();
-                let http = state.http.clone();
-                tauri::async_runtime::spawn(async move {
-                    let response = async {
-                        let client = server::build(&settings, http.clone()).ok()?;
-                        let url = client.cover_url(&cover_id, size);
-                        let res = http.get(url).send().await.ok()?;
-                        if !res.status().is_success() {
-                            return None;
-                        }
-                        let content_type = res
-                            .headers()
-                            .get(reqwest::header::CONTENT_TYPE)
-                            .and_then(|v| v.to_str().ok())
-                            .unwrap_or("image/jpeg")
-                            .to_string();
-                        if !content_type.to_ascii_lowercase().starts_with("image/") {
-                            return None;
-                        }
-                        let bytes = res.bytes().await.ok()?.to_vec();
-                        Some((bytes, content_type))
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .map(|value| value.clamp(32, 2048));
+                let cover_id = parts.next().and_then(playback::decode_hex);
+                match (size, cover_id) {
+                    (Some(size), Some(cover_id)) => Some(Target::Cover { size, cover_id }),
+                    _ => None,
+                }
+            } else if let Some(rest) = path.strip_prefix("external/") {
+                playback::decode_hex(rest).and_then(|url| match url::Url::parse(&url) {
+                    Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {
+                        Some(Target::External { url })
                     }
-                    .await;
+                    _ => None,
+                })
+            } else {
+                None
+            };
 
-                    match response {
-                        Some((bytes, content_type)) => responder.respond(
-                            tauri::http::Response::builder()
-                                .header(tauri::http::header::CONTENT_TYPE, content_type)
-                                .header(tauri::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                                .header(
-                                    tauri::http::header::CACHE_CONTROL,
-                                    "private, max-age=86400",
-                                )
-                                .body(bytes)
-                                .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
-                        ),
-                        None => responder.respond(
-                            tauri::http::Response::builder()
-                                .status(tauri::http::StatusCode::NOT_FOUND)
-                                .body(Vec::new())
-                                .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
-                        ),
-                    }
-                });
+            let Some(target) = target else {
+                responder.respond(http_response(StatusCode::BAD_REQUEST, &[]));
                 return;
-            }
+            };
 
-            let artist_images = state.artist_images.clone();
+            let settings = state.config.get();
+            let cache_key = match &target {
+                // Scope the key to the configured server: two servers can hand
+                // out the same cover id for different artwork.
+                Target::Cover { size, cover_id } => {
+                    format!("cover:{}:{size}:{cover_id}", settings.server_url.trim())
+                }
+                Target::External { url } => format!("url:{url}"),
+            };
+            let cache = state.cover_cache.clone();
+            let http = state.http.clone();
+
             tauri::async_runtime::spawn(async move {
-                let cached =
-                    tauri::async_runtime::spawn_blocking(move || artist_images.read_cached(&path))
+                let cached = {
+                    let cache = cache.clone();
+                    let key = cache_key.clone();
+                    tauri::async_runtime::spawn_blocking(move || cache.get(&key))
                         .await
                         .ok()
-                        .flatten();
-
-                match cached {
-                    Some((bytes, content_type)) => responder.respond(
-                        tauri::http::Response::builder()
-                            .header(tauri::http::header::CONTENT_TYPE, content_type)
-                            .header(
-                                tauri::http::header::CACHE_CONTROL,
-                                "public, max-age=604800, immutable",
-                            )
-                            .body(bytes)
-                            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
-                    ),
-                    None => responder.respond(
-                        tauri::http::Response::builder()
-                            .status(tauri::http::StatusCode::NOT_FOUND)
-                            .body(Vec::new())
-                            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
-                    ),
+                        .flatten()
+                };
+                if let Some((bytes, mime)) = cached {
+                    responder.respond(image_response(bytes, mime));
+                    return;
                 }
+
+                let source_url = match &target {
+                    Target::Cover { size, cover_id } => server::build(&settings, http.clone())
+                        .ok()
+                        .map(|client| client.cover_url(cover_id, *size)),
+                    Target::External { url } => Some(url.clone()),
+                };
+                let Some(source_url) = source_url else {
+                    responder.respond(http_response(StatusCode::NOT_FOUND, &[]));
+                    return;
+                };
+                let Some((bytes, mime)) = fetch_image(&http, &source_url).await else {
+                    responder.respond(http_response(StatusCode::NOT_FOUND, &[]));
+                    return;
+                };
+                {
+                    let cache = cache.clone();
+                    let key = cache_key.clone();
+                    let bytes = bytes.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || cache.store(&key, &bytes))
+                        .await;
+                }
+                responder.respond(image_response(bytes, mime));
             });
         })
         .setup(|app| {
+            let log_dir = logging::default_dir(app.handle());
+            logging::init(&log_dir);
+            log::info!(
+                "hush {} starting (log: {})",
+                env!("CARGO_PKG_VERSION"),
+                log_dir.join("hush.log").display()
+            );
             let handle = app.handle().clone();
 
             let http = reqwest::Client::builder()
@@ -194,39 +259,52 @@ pub fn run() {
             restore_window_state(app.handle(), &settings);
 
             let app_data_dir = app.path().app_data_dir()?;
-            let artist_cache_dir = app.path().app_cache_dir()?.join("artist-images");
+            let cache_dir = app.path().app_cache_dir()?;
+            let artist_cache_dir = cache_dir.join("artist-images");
+            let cover_cache_dir = cache_dir.join("covers");
 
-            let (session_store, lyrics, offline, rewind, catalog, embeddings, artist_images) =
-                std::thread::scope(|s| {
-                    let t_session = s.spawn(|| Arc::new(SessionStore::load(config_dir.clone())));
-                    let t_lyrics =
-                        s.spawn(|| Arc::new(lyrics::LyricsStore::load(app_data_dir.clone())));
-                    let t_offline =
-                        s.spawn(|| offline::OfflineStore::new(app_data_dir.join("offline")));
-                    let t_rewind =
-                        s.spawn(|| Arc::new(rewind::RewindStore::load(app_data_dir.clone())));
-                    let t_catalog =
-                        s.spawn(|| Arc::new(recommend::CatalogStore::load(app_data_dir.clone())));
-                    let t_embeddings = s.spawn(|| {
-                        Arc::new(embeddings::EmbeddingEngine::load(
-                            app_data_dir.clone(),
-                            http.clone(),
-                        ))
-                    });
-                    let t_artist_images =
-                        s.spawn(|| ArtistImageStore::new(artist_cache_dir, http.clone()));
-                    (
-                        t_session.join().expect("session store load panicked"),
-                        t_lyrics.join().expect("lyrics store load panicked"),
-                        t_offline.join().expect("offline store load panicked"),
-                        t_rewind.join().expect("rewind store load panicked"),
-                        t_catalog.join().expect("catalog store load panicked"),
-                        t_embeddings.join().expect("embeddings store load panicked"),
-                        t_artist_images
-                            .join()
-                            .expect("artist image store load panicked"),
-                    )
+            let (
+                session_store,
+                lyrics,
+                offline,
+                rewind,
+                catalog,
+                embeddings,
+                artist_images,
+                cover_cache,
+            ) = std::thread::scope(|s| {
+                let t_session = s.spawn(|| Arc::new(SessionStore::load(config_dir.clone())));
+                let t_lyrics =
+                    s.spawn(|| Arc::new(lyrics::LyricsStore::load(app_data_dir.clone())));
+                let t_offline =
+                    s.spawn(|| offline::OfflineStore::new(app_data_dir.join("offline")));
+                let t_rewind =
+                    s.spawn(|| Arc::new(rewind::RewindStore::load(app_data_dir.clone())));
+                let t_catalog =
+                    s.spawn(|| Arc::new(recommend::CatalogStore::load(app_data_dir.clone())));
+                let t_embeddings = s.spawn(|| {
+                    Arc::new(embeddings::EmbeddingEngine::load(
+                        app_data_dir.clone(),
+                        http.clone(),
+                    ))
                 });
+                let t_artist_images =
+                    s.spawn(|| ArtistImageStore::new(artist_cache_dir, http.clone()));
+                let t_cover_cache =
+                    s.spawn(|| Arc::new(cover_cache::CoverCache::new(cover_cache_dir)));
+                (
+                    t_session.join().expect("session store load panicked"),
+                    t_lyrics.join().expect("lyrics store load panicked"),
+                    t_offline.join().expect("offline store load panicked"),
+                    t_rewind.join().expect("rewind store load panicked"),
+                    t_catalog.join().expect("catalog store load panicked"),
+                    t_embeddings.join().expect("embeddings store load panicked"),
+                    t_artist_images
+                        .join()
+                        .expect("artist image store load panicked"),
+                    t_cover_cache.join().expect("cover cache load panicked"),
+                )
+            });
             let lrclib = lrclib::Lrclib::new(http.clone());
             let lrcred = lrcred::LrcRed::new(http.clone());
             let lyricsplus = lyricsplus::LyricsPlus::new(http.clone());
@@ -259,7 +337,7 @@ pub fn run() {
                 SessionHandle::spawn(handle.clone(), player.clone(), config.clone(), http.clone());
 
             if let Err(err) = tray::create(app.handle()) {
-                eprintln!("[hush] could not create system tray: {err}");
+                log::error!("could not create system tray: {err}");
             }
 
             app.manage(AppState {
@@ -280,6 +358,7 @@ pub fn run() {
                 lyricsplus,
                 align,
                 artist_images,
+                cover_cache,
                 http,
             });
 
@@ -349,6 +428,7 @@ pub fn run() {
             commands::update_playlist,
             commands::delete_playlist,
             commands::get_cover_art_url,
+            commands::get_image_proxy_url,
             commands::get_waveform,
             commands::ensure_waveform,
             commands::get_editor_waveform,

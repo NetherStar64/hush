@@ -3,24 +3,46 @@ use crate::error::{HushError, Result};
 use crate::player::{Command, PlayerHandle, TrackInfo};
 use crate::server;
 
+fn hex_encode(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len() * 2);
+    for byte in value.as_bytes() {
+        encoded.push_str(&format!("{byte:02x}"));
+    }
+    encoded
+}
+
+/// Prefix for `hushimg://` URLs. Windows cannot register custom schemes for the
+/// WebView, so it uses the reserved `hushimg.localhost` host instead.
+fn image_proxy_base() -> &'static str {
+    if cfg!(windows) {
+        "http://hushimg.localhost"
+    } else {
+        "hushimg://localhost"
+    }
+}
+
 /// Build a credential-free `hushimg://` URL for a Subsonic cover art id.
 /// The custom URI scheme handler in `lib.rs` fetches the image in Rust using
 /// the configured credentials so secrets never reach the WebView.
 pub fn cover_proxy_url(cover_id: &str, size: u32) -> String {
-    let mut encoded = String::with_capacity(cover_id.len() * 2);
-    for byte in cover_id.as_bytes() {
-        encoded.push_str(&format!("{byte:02x}"));
-    }
-    if cfg!(windows) {
-        format!("http://hushimg.localhost/cover/{size}/{encoded}")
-    } else {
-        format!("hushimg://localhost/cover/{size}/{encoded}")
-    }
+    format!(
+        "{}/cover/{size}/{}",
+        image_proxy_base(),
+        hex_encode(cover_id)
+    )
 }
 
-/// Decode a hex-encoded cover art id produced by `cover_proxy_url`.
-pub fn decode_cover_id(hex: &str) -> Option<String> {
-    if hex.is_empty() || !hex.len().is_multiple_of(2) || hex.len() > 1024 {
+/// Build a `hushimg://` URL that proxies a server-provided remote image (for
+/// example a Navidrome `artistImageUrl`) through Rust, keeping remote origins
+/// out of the WebView and the Content-Security-Policy.
+pub fn external_proxy_url(url: &str) -> String {
+    format!("{}/external/{}", image_proxy_base(), hex_encode(url))
+}
+
+/// Decode a hex-encoded value produced by [`cover_proxy_url`] or
+/// [`external_proxy_url`].
+pub fn decode_hex(hex: &str) -> Option<String> {
+    if hex.is_empty() || !hex.len().is_multiple_of(2) || hex.len() > 16 * 1024 {
         return None;
     }
     let mut bytes = Vec::with_capacity(hex.len() / 2);

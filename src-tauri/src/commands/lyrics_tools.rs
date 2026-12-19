@@ -117,6 +117,21 @@ pub fn get_cover_art_url(
     Ok(crate::playback::cover_proxy_url(&id, size.unwrap_or(600)))
 }
 
+/// Build a `hushimg://` URL that proxies a remote image (such as a server's
+/// `artistImageUrl`) through Rust. Keeps remote origins out of the WebView and
+/// therefore out of the Content-Security-Policy.
+#[tauri::command]
+pub fn get_image_proxy_url(url: String) -> Result<String> {
+    let parsed =
+        url::Url::parse(url.trim()).map_err(|_| HushError::Other("Invalid image URL.".into()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(HushError::Other(
+            "Only http and https image URLs are supported.".into(),
+        ));
+    }
+    Ok(crate::playback::external_proxy_url(parsed.as_str()))
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditorWaveform {

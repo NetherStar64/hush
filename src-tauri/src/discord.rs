@@ -304,7 +304,7 @@ fn resolve_cover(state: &mut ClientState, mut data: PresenceData) -> PresenceDat
                 let resolved = match publish_cover(&http, &source, &proxy).await {
                     Ok(url) => Some(url),
                     Err(err) => {
-                        eprintln!("[hush] discord cover proxy: {err}");
+                        log::warn!("discord cover proxy failed: {err}");
                         None
                     }
                 };

@@ -516,7 +516,7 @@ impl WaveformHandle {
                     }
                 }
                 if let Err(err) = this.save() {
-                    eprintln!("[hush] could not save waveforms: {err}");
+                    log::warn!("could not save waveforms: {err}");
                     this.mark_save_dirty();
                 }
             });
@@ -610,7 +610,7 @@ impl WaveformHandle {
                     Ok(()) => this.finish_analysis(&request.track_id, true),
                     Err(err) => {
                         if err != "cancelled" {
-                            eprintln!("[hush] waveform analysis failed: {err}");
+                            log::warn!("waveform analysis failed: {err}");
                         }
                         this.finish_analysis(&request.track_id, false);
                     }

@@ -72,7 +72,7 @@ fn run(app: AppHandle, rx: Receiver<SmtcCommand>) {
     let hwnd = match window.hwnd() {
         Ok(hwnd) => hwnd.0,
         Err(err) => {
-            eprintln!("[hush] could not resolve the window handle for SMTC: {err}");
+            log::warn!("could not resolve the window handle for SMTC: {err}");
             return;
         }
     };
@@ -86,14 +86,14 @@ fn run(app: AppHandle, rx: Receiver<SmtcCommand>) {
     let mut controls = match MediaControls::new(config) {
         Ok(controls) => controls,
         Err(err) => {
-            eprintln!("[hush] Windows media controls unavailable: {err}");
+            log::warn!("Windows media controls unavailable: {err}");
             return;
         }
     };
 
     let handle = app.clone();
     if let Err(err) = controls.attach(move |event| handle_event(&handle, event)) {
-        eprintln!("[hush] could not attach Windows media controls: {err}");
+        log::warn!("could not attach Windows media controls: {err}");
         return;
     }
 

@@ -451,6 +451,10 @@
   bottom: 10px;
   z-index: 30;
   pointer-events: none;
+  /* The player bar responds to its own width, not the window's: in the main
+   * shell it is narrower than the viewport because of the sidebar. */
+  container-type: inline-size;
+  container-name: playerbar;
 }
 
 .splash {

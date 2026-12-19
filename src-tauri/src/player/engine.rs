@@ -91,30 +91,13 @@ struct SpectrumEvent {
 }
 
 fn log_line(message: &str) {
-    eprintln!("[hush] {message}");
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::io::Write;
-
-        let dir = std::env::var_os("LOCALAPPDATA")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("app.hush.desktop");
-        if std::fs::create_dir_all(&dir).is_ok() {
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(dir.join("hush.log"))
-            {
-                let _ = writeln!(file, "{message}");
-            }
-        }
-    }
+    // Routed through the shared file logger (see `logging.rs`), which also
+    // mirrors to stderr in debug builds.
+    log::info!("{message}");
 }
 
 fn emit_error(app: &AppHandle, message: &str) {
-    log_line(&format!("playback error: {message}"));
+    log::error!("playback error: {message}");
     let _ = app.emit(
         "player://error",
         ErrorEvent {
@@ -636,9 +619,9 @@ impl Engine {
                     playbin.set_property("audio-sink", &sink);
                 }
                 None => {
-                    eprintln!(
-                        "[hush] audio output device '{device_id}' not found; falling back to system default"
-                    );
+                    log_line(&format!(
+                        "audio output device '{device_id}' not found; falling back to system default"
+                    ));
                 }
             }
         }
@@ -727,7 +710,7 @@ impl Engine {
                 Some(level)
             }
             Err(err) => {
-                eprintln!("[hush] level element unavailable: {err}");
+                log::warn!("level element unavailable: {err}");
                 None
             }
         };
@@ -898,7 +881,7 @@ impl Engine {
             spec_src.link(&spec_queue_sink).map_err(|e| e.to_string())?;
             Some(spectrum)
         } else {
-            eprintln!("[hush] spectrum element unavailable; visualizer will fall back");
+            log::warn!("spectrum element unavailable; visualizer will fall back");
             None
         };
 
@@ -1610,7 +1593,7 @@ impl Engine {
                     break;
                 }
                 gst::MessageView::Warning(warning) => {
-                    eprintln!("[hush] gstreamer warning: {}", warning.error());
+                    log::warn!("gstreamer warning: {}", warning.error());
                 }
                 gst::MessageView::Buffering(buffering) => {
                     let percent = buffering.percent();

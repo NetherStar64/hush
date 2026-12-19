@@ -4,8 +4,8 @@
  *
  * Library metadata is also written to localStorage so a relaunch can show the
  * last known library immediately while the server refreshes in the background.
- * Cover URLs are memory-only: they contain server credentials and should not be
- * persisted in the WebView.
+ * Cover URLs are memory-only: they are resolved per session through the
+ * `hushimg://` proxy and need not be persisted in the WebView.
  */
 
 interface Entry<T = unknown> {

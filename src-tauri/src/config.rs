@@ -247,6 +247,7 @@ pub struct Settings {
     pub session_name: String,
     pub session_relay_url: String,
     /// Hide from the server's joinable listener list when not in a session.
+    /// Private by default: appearing in a public relay's directory is opt-in.
     pub session_private: bool,
 
     // --- window state (persisted on exit) ---
@@ -300,7 +301,7 @@ impl Default for Settings {
 
             session_name: String::new(),
             session_relay_url: "ws://127.0.0.1:8787".into(),
-            session_private: false,
+            session_private: true,
 
             window_width: None,
             window_height: None,
@@ -557,33 +558,33 @@ impl ConfigStore {
 
         if legacy_password {
             if let Err(err) = secrets.set(PASSWORD_KEY, &settings.password) {
-                eprintln!("[hush] could not migrate password to keyring: {err}");
+                log::warn!("could not migrate password to keyring: {err}");
                 migrated_ok = false;
             }
         } else {
             match secrets.get(PASSWORD_KEY) {
                 Ok(Some(secret)) => settings.password = secret,
                 Ok(None) => {}
-                Err(err) => eprintln!("[hush] could not load password from keyring: {err}"),
+                Err(err) => log::warn!("could not load password from keyring: {err}"),
             }
         }
 
         if legacy_token {
             if let Err(err) = secrets.set(TOKEN_KEY, &settings.token) {
-                eprintln!("[hush] could not migrate token to keyring: {err}");
+                log::warn!("could not migrate token to keyring: {err}");
                 migrated_ok = false;
             }
         } else {
             match secrets.get(TOKEN_KEY) {
                 Ok(Some(secret)) => settings.token = secret,
                 Ok(None) => {}
-                Err(err) => eprintln!("[hush] could not load token from keyring: {err}"),
+                Err(err) => log::warn!("could not load token from keyring: {err}"),
             }
         }
 
         if (legacy_password || legacy_token) && migrated_ok {
             if let Err(err) = write_settings_file(&path, &settings) {
-                eprintln!("[hush] could not strip migrated credentials from settings.json: {err}");
+                log::warn!("could not strip migrated credentials from settings.json: {err}");
             }
         }
 
@@ -642,7 +643,7 @@ fn read_settings_file(path: &Path) -> Settings {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Settings::default(),
         Err(err) => {
-            eprintln!("[hush] could not read settings.json: {err}");
+            log::warn!("could not read settings.json: {err}");
             return Settings::default();
         }
     };
@@ -656,12 +657,10 @@ fn read_settings_file(path: &Path) -> Settings {
                 .unwrap_or(0);
             let backup = path.with_file_name(format!("settings.json.corrupt-{stamp}"));
             if let Err(copy_err) = std::fs::copy(path, &backup) {
-                eprintln!(
-                    "[hush] settings.json is invalid ({err}); could not back it up: {copy_err}"
-                );
+                log::warn!("settings.json is invalid ({err}); could not back it up: {copy_err}");
             } else {
-                eprintln!(
-                    "[hush] settings.json is invalid ({err}); backed up to {}",
+                log::warn!(
+                    "settings.json is invalid ({err}); backed up to {}",
                     backup.display()
                 );
             }
@@ -681,8 +680,36 @@ fn write_settings_file(path: &Path, settings: &Settings) -> Result<()> {
     }
     let json = serde_json::to_string_pretty(&value)?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, &json)?;
+    write_private_file(&tmp, &json)?;
     std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Write a config file with owner-only permissions on Unix. Credentials are
+/// kept in the keyring, but a failed migration can leave legacy values in
+/// `settings.json`, so the file is never group/world readable.
+fn write_private_file(path: &Path, contents: &str) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows/macOS application config directories live under the user's
+        // profile and inherit its per-user DACL; there is no portable mode bit.
+        std::fs::write(path, contents)?;
+    }
     Ok(())
 }
 
@@ -732,6 +759,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("private");
+        let store =
+            ConfigStore::load_with_secrets(dir.clone(), Arc::new(MemorySecretStore::default()));
+        store
+            .set(Settings {
+                username: "alice".into(),
+                ..Settings::default()
+            })
+            .unwrap();
+
+        let mode = std::fs::metadata(store.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "settings.json must not be group/world readable"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

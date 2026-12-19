@@ -88,6 +88,11 @@ impl SecretStore for KeyringSecretStore {
 /// minimal Linux session without Secret Service). The file lives next to the
 /// settings file and is kept private with `0600` permissions on Unix. It never
 /// puts credentials in `settings.json`.
+///
+/// On Windows the file lives in the per-user roaming profile, which inherits an
+/// owner-only DACL (only the user, SYSTEM and Administrators can read it), so
+/// there is no extra ACL to apply here. Windows normally has Credential
+/// Manager, so this path is only a last resort.
 pub struct FileSecretStore {
     path: PathBuf,
 }
@@ -181,9 +186,7 @@ impl FallbackSecretStore {
 
     fn warn_once(&self, err: &HushError) {
         if !self.warned.swap(true, Ordering::Relaxed) {
-            eprintln!(
-                "[hush] system keyring unavailable, using the local credential fallback: {err}"
-            );
+            log::warn!("system keyring unavailable, using the local credential fallback: {err}");
         }
     }
 }

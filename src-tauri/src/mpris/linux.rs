@@ -33,7 +33,7 @@ impl MprisHandle {
                 {
                     Ok(runtime) => runtime,
                     Err(err) => {
-                        eprintln!("[hush] could not start MPRIS runtime: {err}");
+                        log::warn!("could not start MPRIS runtime: {err}");
                         return;
                     }
                 };
@@ -92,7 +92,7 @@ async fn run(app: AppHandle, mut rx: tokio::sync::mpsc::UnboundedReceiver<MprisC
     {
         Ok(player) => player,
         Err(err) => {
-            eprintln!("[hush] MPRIS media controls unavailable: {err}");
+            log::warn!("MPRIS media controls unavailable: {err}");
             return;
         }
     };

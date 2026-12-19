@@ -314,6 +314,7 @@ export function WaveformSeek({
       aria-valuemin={0}
       aria-valuemax={Math.round(safeMax)}
       aria-valuenow={Math.round(shown)}
+      aria-valuetext={formatTime(shown)}
       aria-disabled={disabled}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}

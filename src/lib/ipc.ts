@@ -232,6 +232,8 @@ export const api = {
   deletePlaylist: (id: string) => invoke<void>("delete_playlist", { id }),
   getCoverArtUrl: (id: string, size = 600) =>
     invoke<string>("get_cover_art_url", { id, size }),
+  getImageProxyUrl: (url: string) =>
+    invoke<string>("get_image_proxy_url", { url }),
   getWaveform: (id: string) =>
     invoke<WaveformData | null>("get_waveform", { id }),
   ensureWaveform: (id: string, duration: number) =>

@@ -834,6 +834,8 @@
 }
 .visualizerDockBar {
   width: 100%;
+  container-type: inline-size;
+  container-name: playerbar;
   opacity: 0;
   transform: translateY(calc(100% + 16px));
   pointer-events: none;

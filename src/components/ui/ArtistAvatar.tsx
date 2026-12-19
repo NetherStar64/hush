@@ -6,6 +6,34 @@ import styles from "../../styles/library.module.css";
 
 const resolvedCache = new Map<string, string | null>();
 const inFlightAvatars = new Map<string, Promise<string | null>>();
+const proxiedCache = new Map<string, string | null>();
+const inFlightProxied = new Map<string, Promise<string | null>>();
+
+/**
+ * Server-provided artist image URLs are proxied through Rust (`hushimg://`) so
+ * the WebView never contacts a remote origin and the CSP can stay strict.
+ */
+function fetchProxiedImage(url: string): Promise<string | null> {
+  const cached = proxiedCache.get(url);
+  if (cached !== undefined) return Promise.resolve(cached);
+  const existing = inFlightProxied.get(url);
+  if (existing) return existing;
+  const req = api
+    .getImageProxyUrl(url)
+    .then((proxied) => {
+      proxiedCache.set(url, proxied);
+      return proxied;
+    })
+    .catch(() => {
+      proxiedCache.set(url, null);
+      return null;
+    })
+    .finally(() => {
+      inFlightProxied.delete(url);
+    });
+  inFlightProxied.set(url, req);
+  return req;
+}
 
 function fetchArtistAvatar(
   artistId: string,
@@ -29,6 +57,7 @@ function fetchArtistAvatar(
 
 export function clearArtistAvatarCache(): void {
   resolvedCache.clear();
+  proxiedCache.clear();
 }
 
 interface ArtistAvatarProps {
@@ -52,7 +81,7 @@ export function ArtistAvatar({
   const mode = useSettings((state) => state.settings?.artistImages ?? "auto");
   const [src, setSrc] = useState<string | null>(() => {
     if (mode === "off") return null;
-    if (serverUrl) return serverUrl;
+    if (serverUrl) return proxiedCache.get(serverUrl) ?? null;
     if (mode !== "auto") return null;
     return resolvedCache.has(artistId)
       ? (resolvedCache.get(artistId) ?? null)
@@ -70,8 +99,12 @@ export function ArtistAvatar({
       return;
     }
     if (serverUrl) {
-      setSrc(serverUrl);
-      return;
+      fetchProxiedImage(serverUrl).then((url) => {
+        if (!cancelled) setSrc(url);
+      });
+      return () => {
+        cancelled = true;
+      };
     }
     if (mode !== "auto") {
       setSrc(null);
