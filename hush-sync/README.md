@@ -15,6 +15,7 @@ Environment variables:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `HUSH_SYNC_BIND` | `0.0.0.0:8787` | Bind address/port |
+| `HUSH_SYNC_PUBLIC_DIRECTORY` | `true` | Set to `0` / `false` to disable the public `/rooms` and `/listeners` endpoints |
 | `HUSH_SYNC_AUTO_UPDATE` | `false` | Set to `1` / `true` to periodically self-update from GitHub Releases when idle |
 | `HUSH_SYNC_UPDATE_INTERVAL_SECS` | `21600` | Check interval in seconds (minimum `300`) |
 | `HUSH_SYNC_UPDATE_REPO` | `highimnoah/hush` | GitHub repository (`owner/repo`) to check for releases |
@@ -28,7 +29,8 @@ ws://your-host:8787
 ```
 
 Each hush GitHub release also publishes a prebuilt Linux x86_64 binary named
-`hush-sync-vX.Y.Z-linux-x86_64`, so a server does not need a Rust toolchain.
+`hush-sync-vX.Y.Z-linux-x86_64` together with its `.sha256` checksum and its
+Minisign `.sig` signature, so a server does not need a Rust toolchain.
 
 ### systemd (Debian / Ubuntu)
 
@@ -92,6 +94,9 @@ Then set the hush relay URL to `wss://sync.example.com`.
 - The relay sees display names and track metadata/positions, but never Navidrome credentials or audio.
 - Use `wss://` and a firewall for anything beyond a trusted LAN.
 - Rooms are capped at 16 members. The relay admits up to 128 concurrent TCP connections, limits WebSocket frames/messages to 64 KiB, and disconnects clients whose bounded outbound queue fills. Incomplete HTTP request headers time out after 10 seconds.
+- Joins, cover uploads, and the public `/rooms` + `/listeners` endpoints are rate limited per source IP. When the relay sits behind a reverse proxy, every client shares the proxy's address (forwarded headers are not trusted), so the budgets are sized for a handful of clients and only stop abuse. Set `HUSH_SYNC_PUBLIC_DIRECTORY=0` to remove the directory endpoints entirely.
+- `/rooms` and `/listeners` only publish clients that have opted in (`is_private=false`, the "Appear in Listen Together" setting in hush).
+- Auto-updates are **Minisign-signed with the same release key as the desktop app** and the signature is required: a release without a matching `hush-sync-vX.Y.Z-<os>-<arch>.sig` asset (or with a tampered binary/version) is never installed, and `hush-sync --update` fails instead. The downloaded binary is also size-capped and must have the right executable magic bytes.
 
 ### Discord cover proxy
 

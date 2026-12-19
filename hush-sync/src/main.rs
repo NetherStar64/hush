@@ -2,9 +2,11 @@ mod updater;
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
+use std::net::{IpAddr, Ipv4Addr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::task::{Context, Poll};
+use std::time::Instant;
 
 use futures_util::{SinkExt, StreamExt};
 use hush_session_protocol::{
@@ -27,6 +29,96 @@ const CONNECTION_HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from
 const COVER_BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const MAX_COVERS: usize = 128;
 const MAX_COVER_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Token budget for room joins per IP: a burst of 20, refilling at 20/minute.
+const JOIN_BURST: f64 = 20.0;
+const JOIN_REFILL_PER_SEC: f64 = 20.0 / 60.0;
+/// Token budget for cover uploads per IP: a burst of 120, refilling at
+/// 30/minute. Uploads happen once per track change and are only used when
+/// Discord Rich Presence is enabled.
+const COVER_BURST: f64 = 120.0;
+const COVER_REFILL_PER_SEC: f64 = 0.5;
+/// Token budget for the public directory endpoints per IP: a burst of 240,
+/// refilling at 240/minute. hush polls `/listeners` every few seconds while the
+/// Listen Together view is open, and several clients behind one reverse proxy
+/// share the proxy's address, so this only needs to stop scrapers.
+const DIRECTORY_BURST: f64 = 240.0;
+const DIRECTORY_REFILL_PER_SEC: f64 = 4.0;
+/// Cap the per-IP bucket map so a spoofed/rotating source cannot grow it forever.
+const MAX_RATE_LIMIT_BUCKETS: usize = 4096;
+const RATE_LIMIT_BUCKET_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Simple per-IP token bucket used to throttle unauthenticated endpoints.
+#[derive(Default)]
+struct RateLimiter {
+    buckets: StdMutex<HashMap<IpAddr, TokenBucket>>,
+}
+
+struct TokenBucket {
+    tokens: f64,
+    last: Instant,
+}
+
+impl RateLimiter {
+    fn allow(&self, ip: IpAddr, burst: f64, refill_per_sec: f64) -> bool {
+        let now = Instant::now();
+        let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        if buckets.len() >= MAX_RATE_LIMIT_BUCKETS {
+            buckets.retain(|_, bucket| now.duration_since(bucket.last) < RATE_LIMIT_BUCKET_TTL);
+        }
+        let bucket = buckets.entry(ip).or_insert(TokenBucket {
+            tokens: burst,
+            last: now,
+        });
+        let elapsed = now.duration_since(bucket.last).as_secs_f64();
+        bucket.tokens = (bucket.tokens + elapsed * refill_per_sec).min(burst);
+        bucket.last = now;
+        if bucket.tokens >= 1.0 {
+            bucket.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Per-process relay options shared by every connection.
+struct RelayCtx {
+    limiter: RateLimiter,
+    /// Whether `/rooms` and `/listeners` may publish who is listening to what.
+    directory_enabled: bool,
+}
+
+impl RelayCtx {
+    fn from_env() -> Self {
+        Self {
+            limiter: RateLimiter::default(),
+            directory_enabled: env_flag("HUSH_SYNC_PUBLIC_DIRECTORY", true),
+        }
+    }
+}
+
+fn env_flag(name: &str, default: bool) -> bool {
+    match std::env::var(name) {
+        Ok(value) => parse_flag(&value),
+        Err(_) => default,
+    }
+}
+
+fn parse_flag(value: &str) -> bool {
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "no" | "off" | ""
+    )
+}
+
+/// Reads the peer address before the accepted stream is moved into a task.
+fn peer_ip(stream: &TcpStream) -> IpAddr {
+    stream
+        .peer_addr()
+        .map(|addr| addr.ip())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+}
 
 fn websocket_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
     tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
@@ -405,6 +497,11 @@ async fn main() {
     let covers: CoverStore = Arc::new(StdMutex::new(CoverCache::default()));
     let connections = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     let (restart_tx, mut restart_rx) = watch::channel(false);
+    let ctx = Arc::new(RelayCtx::from_env());
+
+    if !ctx.directory_enabled {
+        eprintln!("[hush-sync] public directory disabled (HUSH_SYNC_PUBLIC_DIRECTORY)");
+    }
 
     if update_cfg.enabled {
         eprintln!(
@@ -460,9 +557,10 @@ async fn main() {
                         };
                         let state = state.clone();
                         let covers = covers.clone();
+                        let ctx = ctx.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
-                            handle_connection(stream, state, covers).await;
+                            handle_connection(stream, state, covers, ctx).await;
                         });
                     }
                     Err(err) => {
@@ -787,8 +885,14 @@ async fn handle_cover_http(
     }
 }
 
-async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverStore) {
-    let (head, head_len, buffered, stream) =
+async fn handle_connection(
+    stream: TcpStream,
+    state: RelayState,
+    covers: CoverStore,
+    ctx: Arc<RelayCtx>,
+) {
+    let peer = peer_ip(&stream);
+    let (head, head_len, buffered, mut stream) =
         match tokio::time::timeout(CONNECTION_HEADER_TIMEOUT, read_request_head(stream)).await {
             Err(_) => {
                 eprintln!("[hush-sync] request header timed out");
@@ -810,17 +914,78 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
         || path.starts_with("/cover/")
         || path.contains("/cover/");
     if is_cover_path {
+        if method == "POST" && !ctx.limiter.allow(peer, COVER_BURST, COVER_REFILL_PER_SEC) {
+            write_http_response(
+                &mut stream,
+                "429 Too Many Requests",
+                "text/plain",
+                b"too many cover uploads",
+                true,
+            )
+            .await;
+            return;
+        }
         handle_cover_http(stream, covers, method, path, &head, head_len, &buffered).await;
         return;
     }
 
     let clean_path = path.split('?').next().unwrap_or(path);
     if clean_path == "/rooms" || clean_path.ends_with("/rooms") {
+        if !ctx.directory_enabled {
+            write_http_response(
+                &mut stream,
+                "404 Not Found",
+                "text/plain",
+                b"not found",
+                true,
+            )
+            .await;
+            return;
+        }
+        if !ctx
+            .limiter
+            .allow(peer, DIRECTORY_BURST, DIRECTORY_REFILL_PER_SEC)
+        {
+            write_http_response(
+                &mut stream,
+                "429 Too Many Requests",
+                "text/plain",
+                b"too many requests",
+                true,
+            )
+            .await;
+            return;
+        }
         handle_rooms_http(stream, state, method, path).await;
         return;
     }
 
     if clean_path == "/listeners" || clean_path.ends_with("/listeners") {
+        if !ctx.directory_enabled {
+            write_http_response(
+                &mut stream,
+                "404 Not Found",
+                "text/plain",
+                b"not found",
+                true,
+            )
+            .await;
+            return;
+        }
+        if !ctx
+            .limiter
+            .allow(peer, DIRECTORY_BURST, DIRECTORY_REFILL_PER_SEC)
+        {
+            write_http_response(
+                &mut stream,
+                "429 Too Many Requests",
+                "text/plain",
+                b"too many requests",
+                true,
+            )
+            .await;
+            return;
+        }
         handle_listeners_http(stream, state, method, path).await;
         return;
     }
@@ -1033,6 +1198,12 @@ async fn handle_connection(stream: TcpStream, state: RelayState, covers: CoverSt
                 eprintln!("[hush-sync] room {code} created by {name} (private={is_private})");
             }
             ClientMessage::Join { code } => {
+                if !ctx.limiter.allow(peer, JOIN_BURST, JOIN_REFILL_PER_SEC) {
+                    let _ = client_tx.send(ServerMessage::Error {
+                        message: "too many join attempts; try again shortly".into(),
+                    });
+                    continue;
+                }
                 let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
                 if guard
                     .clients
@@ -1555,9 +1726,13 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let state = Arc::new(RwLock::new(RelayInner::default()));
         let covers = Arc::new(StdMutex::new(CoverCache::default()));
+        let ctx = Arc::new(RelayCtx {
+            limiter: RateLimiter::default(),
+            directory_enabled: true,
+        });
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            handle_connection(stream, state, covers).await;
+            handle_connection(stream, state, covers, ctx).await;
         });
 
         let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
@@ -1675,5 +1850,65 @@ mod tests {
             Some("abc123")
         );
         assert_eq!(query_param("/listeners", "server_id"), None);
+    }
+
+    #[test]
+    fn rate_limiter_allows_a_burst_then_throttles_per_ip() {
+        let limiter = RateLimiter::default();
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        for _ in 0..JOIN_BURST as usize {
+            assert!(limiter.allow(ip, JOIN_BURST, JOIN_REFILL_PER_SEC));
+        }
+        assert!(!limiter.allow(ip, JOIN_BURST, JOIN_REFILL_PER_SEC));
+        assert!(!limiter.allow(ip, JOIN_BURST, JOIN_REFILL_PER_SEC));
+
+        // A different address keeps its own budget.
+        let other: IpAddr = "203.0.113.8".parse().unwrap();
+        assert!(limiter.allow(other, JOIN_BURST, JOIN_REFILL_PER_SEC));
+    }
+
+    #[test]
+    fn parse_flag_accepts_common_spellings() {
+        for on in ["1", "true", "TRUE", "yes", "on", " enabled "] {
+            assert!(parse_flag(on), "{on} should be truthy");
+        }
+        for off in ["0", "false", "no", "off", "", "  "] {
+            assert!(!parse_flag(off), "{off:?} should be falsy");
+        }
+    }
+
+    #[tokio::test]
+    async fn public_directory_can_be_disabled() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let ctx = Arc::new(RelayCtx {
+            limiter: RateLimiter::default(),
+            directory_enabled: false,
+        });
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_connection(
+                stream,
+                Arc::new(RwLock::new(RelayInner::default())),
+                Arc::new(StdMutex::new(CoverCache::default())),
+                ctx,
+            )
+            .await;
+        });
+
+        let mut client = TcpStream::connect(address).await.unwrap();
+        client
+            .write_all(b"GET /rooms HTTP/1.1\r\nHost: relay\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.read_to_end(&mut response),
+        )
+        .await;
+        let text = String::from_utf8_lossy(&response);
+        assert!(text.starts_with("HTTP/1.1 404"), "{text}");
+        server.await.unwrap();
     }
 }

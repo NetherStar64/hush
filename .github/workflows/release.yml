@@ -37,7 +37,7 @@ jobs:
     needs: [prepare]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Validate updater signing key
         shell: bash
@@ -59,14 +59,14 @@ jobs:
               ;;
           esac
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           workspaces: "src-tauri -> target"
           cache-on-failure: true
@@ -100,7 +100,7 @@ jobs:
         run: cargo check --release --manifest-path src-tauri/Cargo.toml
 
       - name: Build and publish
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@fce9c6108b31ea247710505d3aaaa893ee6768d4 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -141,7 +141,7 @@ jobs:
     env:
       WINDOWS_GSTREAMER_VERSION: "1.28.9"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Validate updater signing key
         shell: pwsh
@@ -163,21 +163,21 @@ jobs:
           }
           Write-Host "Updater signing key looks valid."
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           workspaces: "src-tauri -> target"
           cache-on-failure: true
 
       - name: Cache GStreamer installation
         id: gstreamer-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: C:\gstreamer
           key: windows-gstreamer-${{ env.WINDOWS_GSTREAMER_VERSION }}
@@ -256,7 +256,7 @@ jobs:
         run: node scripts/set-version.mjs
 
       - name: Build and publish
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@fce9c6108b31ea247710505d3aaaa893ee6768d4 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -341,10 +341,10 @@ jobs:
           useradd -m builder
           echo 'builder ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/builder
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Cache Cargo and npm for Arch build
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             /home/builder/.cargo/registry
@@ -388,17 +388,41 @@ jobs:
     runs-on: ubuntu-22.04
     needs: [prepare]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Install Tauri CLI
+        run: npm ci
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           workspaces: "hush-sync -> target"
           cache-on-failure: true
 
       - name: Build hush-sync
         run: cargo build --release --manifest-path hush-sync/Cargo.toml
+
+      - name: Package and sign hush-sync
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          BIN="hush-sync-${RELEASE_TAG}-linux-x86_64"
+          cp hush-sync/target/release/hush-sync "$BIN"
+          sha256sum "$BIN" > "${BIN}.sha256"
+          # The relay refuses to install an unsigned update, so the signature is
+          # part of the release contract. Sign with the app version baked into
+          # the trusted comment.
+          ./node_modules/.bin/tauri signer sign --app-version "$RELEASE_TAG" "$BIN"
+          test -s "${BIN}.sig"
 
       - name: Upload to release
         shell: bash
@@ -407,6 +431,4 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           BIN="hush-sync-${RELEASE_TAG}-linux-x86_64"
-          cp hush-sync/target/release/hush-sync "$BIN"
-          sha256sum "$BIN" > "${BIN}.sha256"
-          gh release upload "$RELEASE_TAG" "$BIN" "${BIN}.sha256" --clobber
+          gh release upload "$RELEASE_TAG" "$BIN" "${BIN}.sha256" "${BIN}.sig" --clobber

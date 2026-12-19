@@ -1,13 +1,17 @@
 //! Self-updater for `hush-sync`.
 //!
 //! Polls GitHub Releases for a newer `hush-sync-vX.Y.Z-<os>-<arch>` asset,
-//! verifies its optional `.sha256` checksum and executable magic bytes,
-//! atomically swaps the running binary, and signals the server to restart
-//! once all rooms are idle.
+//! verifies its **required Minisign signature** (the same key `tauri signer`
+//! uses for the desktop app) plus the optional `.sha256` checksum and the
+//! executable magic bytes, atomically swaps the running binary, and signals
+//! the server to restart once all rooms are idle.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
+use base64::Engine as _;
+use futures_util::StreamExt;
+use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -15,6 +19,16 @@ const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_REPO: &str = "highimnoah/hush";
 const DEFAULT_INTERVAL_SECS: u64 = 6 * 60 * 60;
 const MIN_INTERVAL_SECS: u64 = 300;
+
+/// Minisign public key for release artifacts (base64 of the `minisign.pub`
+/// file, identical to the `plugins.updater.pubkey` in `tauri.conf.json`).
+/// Releases are signed with `tauri signer sign --app-version <tag>` by the
+/// release workflow; an unsigned or tampered binary is never installed.
+const UPDATE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ0QUU3OUEyODJBNDA0RUMKUldUc0JLU0Nvbm11MUZnL0JjQS9TNW01enFWeXdPVU5PQXRDQ0ZNYWhpanZxU2JKVWhWeklBZVAK";
+const MAX_BINARY_BYTES: usize = 200 * 1024 * 1024;
+const MAX_SIGNATURE_BYTES: usize = 16 * 1024;
+const MAX_CHECKSUM_BYTES: usize = 4 * 1024;
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Deserialize)]
 struct Release {
@@ -91,6 +105,105 @@ fn platform_suffix() -> Option<&'static str> {
         ("linux", "aarch64") => Some("linux-aarch64"),
         ("windows", "x86_64") => Some("windows-x86_64.exe"),
         _ => None,
+    }
+}
+
+fn base64_decode_text(value: &str) -> Result<String, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value.trim())
+        .map_err(|err| format!("invalid base64 data: {err}"))?;
+    String::from_utf8(bytes).map_err(|_| "base64 data is not valid UTF-8".to_string())
+}
+
+fn normalize_version(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed.strip_prefix(['v', 'V']).unwrap_or(trimmed);
+    match parse_semver(stripped) {
+        Some((major, minor, patch)) => format!("{major}.{minor}.{patch}"),
+        None => stripped.to_ascii_lowercase(),
+    }
+}
+
+/// Verify a Minisign signature over `binary` with `public_key_b64`, and require
+/// the signature to be bound to `announced_version`.
+///
+/// The release manifest (GitHub API response) is not signed, so the version in
+/// the signed trusted comment is what proves which release the downloaded
+/// bytes belong to. `tauri signer sign --app-version` records it.
+fn verify_signature_with_key(
+    binary: &[u8],
+    signature_b64: &str,
+    public_key_b64: &str,
+    announced_version: &str,
+) -> Result<(), String> {
+    let public_key = PublicKey::decode(&base64_decode_text(public_key_b64)?)
+        .map_err(|err| format!("invalid update public key: {err}"))?;
+    let signature = Signature::decode(&base64_decode_text(signature_b64)?)
+        .map_err(|err| format!("invalid update signature: {err}"))?;
+    public_key
+        .verify(binary, &signature, true)
+        .map_err(|err| format!("update signature verification failed: {err}"))?;
+
+    // Only read the trusted comment after `verify` succeeded: it is
+    // attacker-controlled data until the global signature is validated.
+    let signed_version = signature
+        .trusted_comment()
+        .split('\t')
+        .find_map(|field| field.strip_prefix("version:"))
+        .ok_or_else(|| "update signature does not record a version".to_string())?;
+    if normalize_version(signed_version) != normalize_version(announced_version) {
+        return Err(format!(
+            "update signature is for version {signed_version}, not {announced_version}"
+        ));
+    }
+    Ok(())
+}
+
+fn verify_signature(
+    binary: &[u8],
+    signature_b64: &str,
+    announced_version: &str,
+) -> Result<(), String> {
+    verify_signature_with_key(binary, signature_b64, UPDATE_PUBKEY, announced_version)
+}
+
+/// Download a URL into memory, refusing bodies larger than `max_bytes` and
+/// giving up after [`DOWNLOAD_TIMEOUT`].
+async fn download_limited(
+    client: &reqwest::Client,
+    url: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|err| format!("download failed: {err}"))?
+        .error_for_status()
+        .map_err(|err| format!("download status error: {err}"))?;
+    if response
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return Err(format!("download exceeds the {max_bytes} byte limit"));
+    }
+
+    let mut body = Vec::new();
+    let download = async {
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|err| format!("download body error: {err}"))?;
+            if body.len() + chunk.len() > max_bytes {
+                return Err(format!("download exceeds the {max_bytes} byte limit"));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok::<(), String>(())
+    };
+    match tokio::time::timeout(DOWNLOAD_TIMEOUT, download).await {
+        Ok(Ok(())) => Ok(body),
+        Ok(Err(err)) => Err(err),
+        Err(_) => Err("download timed out".to_string()),
     }
 }
 
@@ -171,34 +284,39 @@ pub async fn check_and_install(repo: &str) -> Result<Option<String>, String> {
         return Ok(None);
     };
 
-    let binary = client
-        .get(&asset.browser_download_url)
-        .send()
-        .await
-        .map_err(|err| format!("download failed: {err}"))?
-        .error_for_status()
-        .map_err(|err| format!("download status error: {err}"))?
-        .bytes()
-        .await
-        .map_err(|err| format!("download body error: {err}"))?;
+    let binary = download_limited(&client, &asset.browser_download_url, MAX_BINARY_BYTES).await?;
 
     if !looks_like_executable(&binary) {
         return Err("downloaded asset is not a valid executable".into());
     }
 
-    // Verify optional .sha256 checksum asset when published.
+    // The signature is the security boundary: it proves the bytes came from the
+    // release key, even if the GitHub release or its metadata were tampered
+    // with. Refuse to update when it is missing or does not verify.
+    let sig_name = format!("{expected_name}.sig");
+    let Some(sig_asset) = release.assets.iter().find(|a| a.name == sig_name) else {
+        return Err(format!(
+            "release {} is missing the required signature asset {sig_name}; refusing to install an unsigned update",
+            release.tag_name
+        ));
+    };
+    let signature_bytes = download_limited(
+        &client,
+        &sig_asset.browser_download_url,
+        MAX_SIGNATURE_BYTES,
+    )
+    .await?;
+    let signature = String::from_utf8(signature_bytes)
+        .map_err(|_| "update signature is not valid UTF-8".to_string())?;
+    verify_signature(&binary, &signature, &release.tag_name)?;
+
+    // Verify the optional .sha256 checksum asset when published.
     let sha_name = format!("{expected_name}.sha256");
     if let Some(sha_asset) = release.assets.iter().find(|a| a.name == sha_name) {
-        let sha_text = client
-            .get(&sha_asset.browser_download_url)
-            .send()
-            .await
-            .map_err(|err| format!("checksum download failed: {err}"))?
-            .error_for_status()
-            .map_err(|err| format!("checksum status error: {err}"))?
-            .text()
-            .await
-            .map_err(|err| format!("checksum body error: {err}"))?;
+        let sha_bytes =
+            download_limited(&client, &sha_asset.browser_download_url, MAX_CHECKSUM_BYTES).await?;
+        let sha_text =
+            String::from_utf8(sha_bytes).map_err(|_| "checksum is not valid UTF-8".to_string())?;
 
         let expected_hash = sha_text
             .split_whitespace()
@@ -267,11 +385,111 @@ pub fn restart_self() -> ! {
 mod tests {
     use super::*;
 
+    // Throwaway key pair generated with `tauri signer generate`, and the
+    // signature of the payload `test` made with
+    // `tauri signer sign --app-version 2.0.0`.
+    const SAMPLE_PUBKEY: &str = "untrusted comment: minisign public key: A49EF4746FA6E6D7\nRWTX5qZvdPSepDGWg2bz8n6ArQnBMwgQK1geVosorcbLzcunD+KJ+cYe";
+    const SAMPLE_SIGNATURE: &str = "untrusted comment: signature from tauri secret key\nRUTX5qZvdPSepPF2zsjvP/L/TQtBLRnWRvaq+4omK1UEugtQp/USrGiI1v762sDy3id3aor7bRC9ETyeot6lMHHrWoZ5hjUM1Qc=\ntrusted comment: timestamp:1791649051\tfile:payload\tversion:2.0.0\nDDq2CLOEl5cQmC2eJRHlnZPVViOZsu1CjpPKQoei4A/XBfkDqGO0B+QMrcrHgEQ5qV3mne75tdFWhJpqUXh9AA==";
+    // Same payload, signed before the CLI recorded versions.
+    const UNVERSIONED_PUBKEY: &str = "untrusted comment: minisign public key E7620F1842B4E81F\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+    const UNVERSIONED_SIGNATURE: &str = "untrusted comment: signature from minisign secret key\nRUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\ntrusted comment: timestamp:1633700835\tfile:test\tprehashed\nwLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJAgAooBQ==";
+
+    fn encode(value: &str) -> String {
+        base64::engine::general_purpose::STANDARD.encode(value)
+    }
+
     #[test]
     fn compares_semver_tags() {
         assert!(is_newer("v0.5.0", "0.4.0"));
         assert!(is_newer("v0.4.1", "0.4.0"));
         assert!(!is_newer("v0.4.0", "0.4.0"));
         assert!(!is_newer("v0.3.9", "0.4.0"));
+    }
+
+    #[test]
+    fn embedded_public_key_decodes() {
+        let decoded = base64_decode_text(UPDATE_PUBKEY).expect("embedded key is base64");
+        PublicKey::decode(&decoded).expect("embedded key is a valid minisign public key");
+    }
+
+    #[test]
+    fn accepts_a_valid_signed_release() {
+        verify_signature_with_key(
+            b"test",
+            &encode(SAMPLE_SIGNATURE),
+            &encode(SAMPLE_PUBKEY),
+            "v2.0.0",
+        )
+        .expect("valid signature");
+        // Version comparison is semver based, so the `v` prefix may be omitted.
+        verify_signature_with_key(
+            b"test",
+            &encode(SAMPLE_SIGNATURE),
+            &encode(SAMPLE_PUBKEY),
+            "2.0.0",
+        )
+        .expect("valid signature");
+    }
+
+    #[test]
+    fn rejects_tampered_binary() {
+        let err = verify_signature_with_key(
+            b"tampered",
+            &encode(SAMPLE_SIGNATURE),
+            &encode(SAMPLE_PUBKEY),
+            "v2.0.0",
+        )
+        .expect_err("tampered payload must be rejected");
+        assert!(err.contains("verification failed"), "{err}");
+    }
+
+    #[test]
+    fn rejects_signature_for_another_version() {
+        let err = verify_signature_with_key(
+            b"test",
+            &encode(SAMPLE_SIGNATURE),
+            &encode(SAMPLE_PUBKEY),
+            "v2.0.1",
+        )
+        .expect_err("version mismatch must be rejected");
+        assert!(err.contains("is for version 2.0.0"), "{err}");
+    }
+
+    #[test]
+    fn rejects_signatures_without_a_version() {
+        let err = verify_signature_with_key(
+            b"test",
+            &encode(UNVERSIONED_SIGNATURE),
+            &encode(UNVERSIONED_PUBKEY),
+            "v2.0.0",
+        )
+        .expect_err("versionless signature must be rejected");
+        assert!(err.contains("does not record a version"), "{err}");
+    }
+
+    #[test]
+    fn rejects_garbage_signatures() {
+        assert!(verify_signature_with_key(
+            b"test",
+            &encode("not a signature"),
+            &encode(SAMPLE_PUBKEY),
+            "v2.0.0"
+        )
+        .is_err());
+        assert!(verify_signature_with_key(
+            b"test",
+            "!!!not base64!!!",
+            &encode(SAMPLE_PUBKEY),
+            "v2.0.0"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn normalizes_versions() {
+        assert_eq!(normalize_version("v1.2.3"), "1.2.3");
+        assert_eq!(normalize_version("1.2.3"), "1.2.3");
+        assert_eq!(normalize_version("V1.2.3"), "1.2.3");
+        assert_eq!(normalize_version("nightly"), "nightly");
     }
 }
