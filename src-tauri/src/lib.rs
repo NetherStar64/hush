@@ -166,23 +166,38 @@ pub fn run() {
                     .and_then(|value| value.parse::<u32>().ok())
                     .map(|value| value.clamp(32, 2048));
                 let cover_id = parts.next().and_then(playback::decode_hex);
-                match (size, cover_id) {
-                    (Some(size), Some(cover_id)) => Some(Target::Cover { size, cover_id }),
-                    _ => None,
-                }
+                let (Some(size), Some(cover_id)) = (size, cover_id) else {
+                    responder.respond(http_response(StatusCode::BAD_REQUEST, &[]));
+                    return;
+                };
+                Target::Cover { size, cover_id }
             } else if let Some(rest) = path.strip_prefix("external/") {
-                playback::decode_hex(rest).and_then(|url| match url::Url::parse(&url) {
-                    Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {
-                        Some(Target::External { url })
-                    }
-                    _ => None,
-                })
+                let Some(url) =
+                    playback::decode_hex(rest).and_then(|url| match url::Url::parse(&url) {
+                        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => Some(url),
+                        _ => None,
+                    })
+                else {
+                    responder.respond(http_response(StatusCode::BAD_REQUEST, &[]));
+                    return;
+                };
+                Target::External { url }
             } else {
-                None
-            };
-
-            let Some(target) = target else {
-                responder.respond(http_response(StatusCode::BAD_REQUEST, &[]));
+                let artist_images = state.artist_images.clone();
+                tauri::async_runtime::spawn(async move {
+                    let cached = tauri::async_runtime::spawn_blocking(move || {
+                        artist_images.read_cached(&path)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    match cached.and_then(|(bytes, _)| {
+                        cover_cache::sniff_image_mime(&bytes).map(|mime| (bytes, mime))
+                    }) {
+                        Some((bytes, mime)) => responder.respond(image_response(bytes, mime)),
+                        None => responder.respond(http_response(StatusCode::NOT_FOUND, &[])),
+                    }
+                });
                 return;
             };
 
