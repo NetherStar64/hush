@@ -10,8 +10,9 @@ use std::time::Instant;
 
 use futures_util::{SinkExt, StreamExt};
 use hush_session_protocol::{
-    ClientMessage, Member, PublicListener, PublicRoom, ServerMessage, SessionState, SessionTrack,
-    CODE_LEN, MAX_MEMBERS, PROTOCOL_VERSION,
+    sign_request, unix_timestamp_secs, ClientMessage, Member, PublicListener, PublicRoom,
+    ServerMessage, SessionState, SessionTrack, AUTH_MAX_SKEW_SECS, AUTH_SIGNATURE_HEADER,
+    AUTH_TIMESTAMP_HEADER, CODE_LEN, MAX_MEMBERS, PROTOCOL_VERSION,
 };
 use rand::Rng;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -138,10 +139,35 @@ impl RelayCtx {
         }
     }
 
-    fn is_authorized(&self, head: &str) -> bool {
+    fn is_authorized(&self, head: &str, method: &str, path: &str) -> bool {
         let Some(expected) = self.auth_token.as_deref() else {
             return true;
         };
+        let sig_count = header_count(head, AUTH_SIGNATURE_HEADER);
+        let ts_count = header_count(head, AUTH_TIMESTAMP_HEADER);
+        if sig_count > 0 || ts_count > 0 {
+            if sig_count != 1 || ts_count != 1 {
+                return false;
+            }
+            let Some(ts_raw) = header_value(head, AUTH_TIMESTAMP_HEADER) else {
+                return false;
+            };
+            let Some(sig) = header_value(head, AUTH_SIGNATURE_HEADER) else {
+                return false;
+            };
+            let Ok(ts) = ts_raw.trim().parse::<u64>() else {
+                return false;
+            };
+            let now = unix_timestamp_secs();
+            if now.abs_diff(ts) > AUTH_MAX_SKEW_SECS {
+                return false;
+            }
+            let expected_sig = sign_request(expected, ts, method, path);
+            return ct_eq(
+                sig.trim().to_ascii_lowercase().as_bytes(),
+                expected_sig.as_bytes(),
+            );
+        }
         if header_count(head, "authorization") != 1 {
             return false;
         }
@@ -1111,7 +1137,7 @@ async fn handle_connection(
         || path.contains("/cover/");
     if is_cover_path {
         if method == "POST" {
-            if !ctx.is_authorized(&head) {
+            if !ctx.is_authorized(&head, method, path) {
                 write_unauthorized(&mut stream).await;
                 return;
             }
@@ -1146,7 +1172,7 @@ async fn handle_connection(
             .await;
             return;
         }
-        if !ctx.is_authorized(&head) {
+        if !ctx.is_authorized(&head, method, path) {
             write_unauthorized(&mut stream).await;
             return;
         }
@@ -1182,7 +1208,7 @@ async fn handle_connection(
             .await;
             return;
         }
-        if !ctx.is_authorized(&head) {
+        if !ctx.is_authorized(&head, method, path) {
             write_unauthorized(&mut stream).await;
             return;
         }
@@ -1206,7 +1232,7 @@ async fn handle_connection(
     }
 
     if clean_path == "/health" || clean_path.ends_with("/health") {
-        let body = if ctx.auth_token.is_some() && !ctx.is_authorized(&head) {
+        let body = if ctx.auth_token.is_some() && !ctx.is_authorized(&head, method, path) {
             "{\"ok\":true}".to_string()
         } else {
             let (rooms, listeners) = {
@@ -1231,7 +1257,7 @@ async fn handle_connection(
         return;
     }
 
-    if !ctx.is_authorized(&head) {
+    if !ctx.is_authorized(&head, method, path) {
         write_unauthorized(&mut stream).await;
         return;
     }
@@ -2310,5 +2336,33 @@ mod tests {
         assert!(r4.starts_with("HTTP/1.1 415"), "{r4}");
 
         server.await.unwrap();
+    }
+
+    #[test]
+    fn hmac_auth_accepts_valid_and_rejects_expired_or_wrong_target() {
+        let ctx = test_ctx_with_token(Some("s3cr3t"));
+        let now = unix_timestamp_secs();
+        let sig = sign_request("s3cr3t", now, "GET", "/rooms?server_id=abc");
+        let valid_head = format!(
+            "GET /rooms?server_id=abc HTTP/1.1\r\nHost: relay\r\nX-Hush-Timestamp: {now}\r\nX-Hush-Signature: {sig}\r\n\r\n"
+        );
+        assert!(ctx.is_authorized(&valid_head, "GET", "/rooms?server_id=abc"));
+        // Wrong path or method must fail.
+        assert!(!ctx.is_authorized(&valid_head, "GET", "/listeners"));
+        assert!(!ctx.is_authorized(&valid_head, "POST", "/rooms"));
+
+        // Expired timestamp must fail.
+        let old_ts = now.saturating_sub(AUTH_MAX_SKEW_SECS + 5);
+        let old_sig = sign_request("s3cr3t", old_ts, "GET", "/rooms");
+        let expired_head = format!(
+            "GET /rooms HTTP/1.1\r\nHost: relay\r\nX-Hush-Timestamp: {old_ts}\r\nX-Hush-Signature: {old_sig}\r\n\r\n"
+        );
+        assert!(!ctx.is_authorized(&expired_head, "GET", "/rooms"));
+
+        // Duplicate signature headers must fail.
+        let dup_head = format!(
+            "GET /rooms HTTP/1.1\r\nHost: relay\r\nX-Hush-Timestamp: {now}\r\nX-Hush-Signature: {sig}\r\nX-Hush-Signature: {sig}\r\n\r\n"
+        );
+        assert!(!ctx.is_authorized(&dup_head, "GET", "/rooms"));
     }
 }

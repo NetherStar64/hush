@@ -101,7 +101,14 @@ pub async fn session_list_rooms(
     let mut request = state.http.get(&url);
     let relay_token = settings.session_relay_token.trim();
     if !relay_token.is_empty() {
-        request = request.bearer_auth(relay_token);
+        let path = reqwest::Url::parse(&url)
+            .map(|parsed| parsed.path().to_string())
+            .unwrap_or_else(|_| "/".to_string());
+        let ts = hush_session_protocol::unix_timestamp_secs();
+        let sig = hush_session_protocol::sign_request(relay_token, ts, "GET", &path);
+        request = request
+            .header(hush_session_protocol::AUTH_TIMESTAMP_HEADER, ts.to_string())
+            .header(hush_session_protocol::AUTH_SIGNATURE_HEADER, sig);
     }
     let response = request.send().await?;
     if !response.status().is_success() {
@@ -127,7 +134,14 @@ pub async fn session_list_listeners(
     let mut request = state.http.get(&url);
     let relay_token = settings.session_relay_token.trim();
     if !relay_token.is_empty() {
-        request = request.bearer_auth(relay_token);
+        let path = reqwest::Url::parse(&url)
+            .map(|parsed| parsed.path().to_string())
+            .unwrap_or_else(|_| "/".to_string());
+        let ts = hush_session_protocol::unix_timestamp_secs();
+        let sig = hush_session_protocol::sign_request(relay_token, ts, "GET", &path);
+        request = request
+            .header(hush_session_protocol::AUTH_TIMESTAMP_HEADER, ts.to_string())
+            .header(hush_session_protocol::AUTH_SIGNATURE_HEADER, sig);
     }
     let response = request.send().await?;
     if !response.status().is_success() {

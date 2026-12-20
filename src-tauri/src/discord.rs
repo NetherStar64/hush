@@ -359,7 +359,14 @@ async fn publish_cover(
         .header(reqwest::header::CONTENT_TYPE, content_type)
         .body(bytes);
     if let Some(token) = relay_token.map(str::trim).filter(|t| !t.is_empty()) {
-        upload_req = upload_req.bearer_auth(token);
+        let path = reqwest::Url::parse(proxy)
+            .map(|parsed| parsed.path().to_string())
+            .unwrap_or_else(|_| "/cover".to_string());
+        let ts = hush_session_protocol::unix_timestamp_secs();
+        let sig = hush_session_protocol::sign_request(token, ts, "POST", &path);
+        upload_req = upload_req
+            .header(hush_session_protocol::AUTH_TIMESTAMP_HEADER, ts.to_string())
+            .header(hush_session_protocol::AUTH_SIGNATURE_HEADER, sig);
     }
     let upload = upload_req.send().await.map_err(|err| err.to_string())?;
     if !upload.status().is_success() {

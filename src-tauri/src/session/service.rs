@@ -1291,17 +1291,35 @@ async fn connection_task(
         }
     };
     if let Some(token) = relay_token {
-        let value = match HeaderValue::from_str(&format!("Bearer {token}")) {
+        let ts = hush_session_protocol::unix_timestamp_secs();
+        let path = request.uri().path();
+        let sig = hush_session_protocol::sign_request(&token, ts, "GET", path);
+        let ts_val = match HeaderValue::from_str(&ts.to_string()) {
             Ok(v) => v,
             Err(_) => {
                 let _ = events.send(ConnectionEvent::Closed(
                     generation,
-                    "Relay token contains invalid header characters.".to_string(),
+                    "Could not encode auth timestamp.".to_string(),
                 ));
                 return;
             }
         };
-        request.headers_mut().insert("Authorization", value);
+        let sig_val = match HeaderValue::from_str(&sig) {
+            Ok(v) => v,
+            Err(_) => {
+                let _ = events.send(ConnectionEvent::Closed(
+                    generation,
+                    "Could not encode auth signature.".to_string(),
+                ));
+                return;
+            }
+        };
+        request
+            .headers_mut()
+            .insert(hush_session_protocol::AUTH_TIMESTAMP_HEADER, ts_val);
+        request
+            .headers_mut()
+            .insert(hush_session_protocol::AUTH_SIGNATURE_HEADER, sig_val);
     }
 
     let ws = match tokio_tungstenite::connect_async(request).await {

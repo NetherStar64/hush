@@ -326,6 +326,7 @@ name = "hush-session-protocol"
 version = "0.5.2"
 dependencies = [
  "serde",
+ "sha2",
 ]
 
 [[package]]
