@@ -23,6 +23,7 @@ use ort::session::Session;
 use ort::value::Tensor;
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
@@ -30,6 +31,8 @@ use crate::error::{HushError, Result};
 
 pub const EFFNET_MODEL_URL: &str =
     "https://essentia.upf.edu/models/feature-extractors/discogs-effnet/discogs-effnet-bsdynamic-1.onnx";
+const EFFNET_MODEL_SHA256: &str =
+    "a280825b334797cf677939db8cd5762c0392aedd0ca6415dbc1cd083f045e43c";
 const EFFNET_MODEL_FILENAME: &str = "discogs-effnet-bsdynamic-1.onnx";
 const EMBEDDINGS_FILE: &str = "audio-embeddings.json";
 
@@ -358,6 +361,30 @@ impl EmbeddingEngine {
         }
         file.flush().await?;
         drop(file);
+
+        let part_for_hash = part_path.clone();
+        let digest = tauri::async_runtime::spawn_blocking(move || -> Result<String> {
+            use std::io::Read;
+            let mut f = std::fs::File::open(&part_for_hash)?;
+            let mut hasher = Sha256::new();
+            let mut buf = [0u8; 128 * 1024];
+            loop {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            Ok(format!("{:x}", hasher.finalize()))
+        })
+        .await
+        .map_err(|e| HushError::Other(e.to_string()))??;
+        if digest != EFFNET_MODEL_SHA256 {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return Err(HushError::Other(format!(
+                "Checksum mismatch for {EFFNET_MODEL_FILENAME} (expected {EFFNET_MODEL_SHA256}, got {digest})."
+            )));
+        }
 
         tokio::fs::rename(&part_path, &self.model_path).await?;
         let _ = app.emit(

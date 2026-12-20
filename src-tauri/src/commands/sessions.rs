@@ -98,7 +98,12 @@ pub async fn session_list_rooms(
         Some(server_id) => format!("{base}/rooms?server_id={server_id}"),
         None => format!("{base}/rooms"),
     };
-    let response = state.http.get(&url).send().await?;
+    let mut request = state.http.get(&url);
+    let relay_token = settings.session_relay_token.trim();
+    if !relay_token.is_empty() {
+        request = request.bearer_auth(relay_token);
+    }
+    let response = request.send().await?;
     if !response.status().is_success() {
         return Ok(Vec::new());
     }

@@ -142,6 +142,9 @@ impl RelayCtx {
         let Some(expected) = self.auth_token.as_deref() else {
             return true;
         };
+        if header_count(head, "authorization") != 1 {
+            return false;
+        }
         let Some(provided) = extract_bearer(head) else {
             return false;
         };
@@ -1271,6 +1274,7 @@ async fn handle_connection(
     let _ = client_tx.send(ServerMessage::Welcome { id: id.clone() });
 
     let mut name = "Listener".to_string();
+    let mut greeted = false;
     {
         let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
         guard.clients.insert(
@@ -1356,11 +1360,20 @@ async fn handle_connection(
                     .map(|s| s.trim().chars().take(64).collect::<String>())
                     .filter(|s| !s.is_empty());
                 let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
-                if let Some(client) = guard.clients.get_mut(&id) {
+                let active_room = guard.clients.get_mut(&id).and_then(|client| {
                     client.name = name.clone();
                     client.server_id = clean_server;
                     client.is_private = is_private;
+                    client.room_code.clone()
+                });
+                if let Some(code) = active_room {
+                    if let Some(room) = guard.rooms.get_mut(&code) {
+                        if let Some(member) = room.members.get_mut(&id) {
+                            member.name = name.clone();
+                        }
+                    }
                 }
+                greeted = true;
             }
             ClientMessage::Presence {
                 is_private,
@@ -1375,6 +1388,12 @@ async fn handle_connection(
                 }
             }
             ClientMessage::Create { is_private } => {
+                if !greeted {
+                    let _ = client_tx.send(ServerMessage::Error {
+                        message: "send hello before creating a session".into(),
+                    });
+                    continue;
+                }
                 if !ctx.limiter.allow(peer, JOIN_BURST, JOIN_REFILL_PER_SEC) {
                     let _ = client_tx.send(ServerMessage::Error {
                         message: "too many room requests; try again shortly".into(),
@@ -1434,6 +1453,12 @@ async fn handle_connection(
                 eprintln!("[hush-sync] room {code} created by {name} (private={is_private})");
             }
             ClientMessage::Join { code } => {
+                if !greeted {
+                    let _ = client_tx.send(ServerMessage::Error {
+                        message: "send hello before joining a session".into(),
+                    });
+                    continue;
+                }
                 if !ctx.limiter.allow(peer, JOIN_BURST, JOIN_REFILL_PER_SEC) {
                     let _ = client_tx.send(ServerMessage::Error {
                         message: "too many join attempts; try again shortly".into(),
@@ -1509,6 +1534,12 @@ async fn handle_connection(
                 eprintln!("[hush-sync] {name} joined room {code}");
             }
             ClientMessage::JoinUser { target_id } => {
+                if !greeted {
+                    let _ = client_tx.send(ServerMessage::Error {
+                        message: "send hello before joining a session".into(),
+                    });
+                    continue;
+                }
                 if !ctx.limiter.allow(peer, JOIN_BURST, JOIN_REFILL_PER_SEC) {
                     let _ = client_tx.send(ServerMessage::Error {
                         message: "too many join attempts; try again shortly".into(),
@@ -1552,7 +1583,7 @@ async fn handle_connection(
                     continue;
                 };
 
-                if my_server.is_some() && target_server.is_some() && my_server != target_server {
+                if my_server != target_server {
                     let _ = client_tx.send(ServerMessage::Error {
                         message: "listener is on a different server".into(),
                     });

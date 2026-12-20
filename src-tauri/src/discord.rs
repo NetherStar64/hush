@@ -369,7 +369,12 @@ async fn publish_cover(
     let token = payload
         .get("token")
         .and_then(|value| value.as_str())
-        .ok_or_else(|| "relay did not return a cover token".to_string())?;
+        .filter(|t| {
+            t.len() == 32
+                && t.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .ok_or_else(|| "relay did not return a valid cover token".to_string())?;
     Ok(format!("{}/{}", proxy.trim_end_matches('/'), token))
 }
 

@@ -9,6 +9,12 @@ import type {
 
 /** Open an external attribution link via Tauri opener with browser fallback. */
 export function openExternalUrl(url: string): void {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:") return;
+  } catch {
+    return;
+  }
   void openUrl(url).catch(() => {
     window.open(url, "_blank", "noopener,noreferrer");
   });
