@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{HushError, Result};
-use crate::secrets::{KeyringSecretStore, SecretStore, PASSWORD_KEY, TOKEN_KEY};
+use crate::secrets::{KeyringSecretStore, SecretStore, PASSWORD_KEY, RELAY_TOKEN_KEY, TOKEN_KEY};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -246,6 +246,9 @@ pub struct Settings {
     // --- listen together ---
     pub session_name: String,
     pub session_relay_url: String,
+    /// Optional shared bearer token for `hush-sync`. Stored in the OS keyring
+    /// and never written to `settings.json` or returned to the WebView.
+    pub session_relay_token: String,
     /// Hide from the server's joinable listener list when not in a session.
     /// Private by default: appearing in a public relay's directory is opt-in.
     pub session_private: bool,
@@ -301,6 +304,7 @@ impl Default for Settings {
 
             session_name: String::new(),
             session_relay_url: "ws://127.0.0.1:8787".into(),
+            session_relay_token: String::new(),
             session_private: true,
 
             window_width: None,
@@ -362,6 +366,7 @@ pub struct PublicSettings {
 
     pub has_password: bool,
     pub has_token: bool,
+    pub has_session_relay_token: bool,
 }
 
 impl Default for PublicSettings {
@@ -414,6 +419,7 @@ impl PublicSettings {
             window_maximized: settings.window_maximized,
             has_password: settings.has_password(),
             has_token: settings.has_token(),
+            has_session_relay_token: settings.has_session_relay_token(),
         }
     }
 
@@ -462,9 +468,10 @@ impl PublicSettings {
     }
 }
 
-/// Settings update from the frontend. `password` and `token` are optional so
-/// an untouched field keeps the credential already stored in the keyring.
-/// Sending an empty string clears that credential.
+/// Settings update from the frontend. `password`, `token`, and
+/// `session_relay_token` are optional so an untouched field keeps the
+/// credential already stored in the keyring. Sending an empty string clears
+/// that credential.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SettingsUpdate {
@@ -472,23 +479,33 @@ pub struct SettingsUpdate {
     pub settings: PublicSettings,
     pub password: Option<String>,
     pub token: Option<String>,
+    pub session_relay_token: Option<String>,
 }
 
 impl SettingsUpdate {
     pub fn into_settings(self, mut current: Settings) -> Settings {
         let server_changed = !current.server_url.trim().is_empty()
             && self.settings.server_url.trim() != current.server_url.trim();
+        let relay_changed = !current.session_relay_url.trim().is_empty()
+            && self.settings.session_relay_url.trim() != current.session_relay_url.trim();
         self.settings.apply_to(&mut current);
         if server_changed {
             // Never carry stored credentials over to a different server URL.
             current.password.clear();
             current.token.clear();
         }
+        if relay_changed {
+            // Never carry the relay token over to a different relay URL.
+            current.session_relay_token.clear();
+        }
         if let Some(password) = self.password {
             current.password = password;
         }
         if let Some(token) = self.token {
             current.token = token;
+        }
+        if let Some(relay_token) = self.session_relay_token {
+            current.session_relay_token = relay_token;
         }
         current
     }
@@ -501,6 +518,10 @@ impl Settings {
 
     pub fn has_password(&self) -> bool {
         !self.password.is_empty()
+    }
+
+    pub fn has_session_relay_token(&self) -> bool {
+        !self.session_relay_token.trim().is_empty()
     }
 
     pub fn is_configured(&self) -> bool {
@@ -554,6 +575,7 @@ impl ConfigStore {
 
         let legacy_password = !settings.password.is_empty();
         let legacy_token = !settings.token.is_empty();
+        let legacy_relay_token = !settings.session_relay_token.is_empty();
         let mut migrated_ok = true;
 
         if legacy_password {
@@ -582,7 +604,20 @@ impl ConfigStore {
             }
         }
 
-        if (legacy_password || legacy_token) && migrated_ok {
+        if legacy_relay_token {
+            if let Err(err) = secrets.set(RELAY_TOKEN_KEY, &settings.session_relay_token) {
+                log::warn!("could not migrate relay token to keyring: {err}");
+                migrated_ok = false;
+            }
+        } else {
+            match secrets.get(RELAY_TOKEN_KEY) {
+                Ok(Some(secret)) => settings.session_relay_token = secret,
+                Ok(None) => {}
+                Err(err) => log::warn!("could not load relay token from keyring: {err}"),
+            }
+        }
+
+        if (legacy_password || legacy_token || legacy_relay_token) && migrated_ok {
             if let Err(err) = write_settings_file(&path, &settings) {
                 log::warn!("could not strip migrated credentials from settings.json: {err}");
             }
@@ -610,6 +645,7 @@ impl ConfigStore {
 
         let password_changed = settings.password != guard.password;
         let token_changed = settings.token != guard.token;
+        let relay_token_changed = settings.session_relay_token != guard.session_relay_token;
 
         // Persist new credentials first so a keyring failure never deletes the
         // previous credential.
@@ -619,11 +655,18 @@ impl ConfigStore {
         if token_changed && !settings.token.is_empty() {
             self.secrets.set(TOKEN_KEY, &settings.token)?;
         }
+        if relay_token_changed && !settings.session_relay_token.is_empty() {
+            self.secrets
+                .set(RELAY_TOKEN_KEY, &settings.session_relay_token)?;
+        }
         if password_changed && settings.password.is_empty() {
             self.secrets.delete(PASSWORD_KEY)?;
         }
         if token_changed && settings.token.is_empty() {
             self.secrets.delete(TOKEN_KEY)?;
+        }
+        if relay_token_changed && settings.session_relay_token.is_empty() {
+            self.secrets.delete(RELAY_TOKEN_KEY)?;
         }
 
         write_settings_file(&self.path, &settings)?;
@@ -677,6 +720,7 @@ fn write_settings_file(path: &Path, settings: &Settings) -> Result<()> {
     if let Some(map) = value.as_object_mut() {
         map.remove("password");
         map.remove("token");
+        map.remove("session_relay_token");
     }
     let json = serde_json::to_string_pretty(&value)?;
     let tmp = path.with_extension("json.tmp");

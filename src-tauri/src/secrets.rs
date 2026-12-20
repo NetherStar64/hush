@@ -13,6 +13,8 @@ pub const SERVICE_NAME: &str = "app.hush.desktop";
 pub const PASSWORD_KEY: &str = "server-password";
 /// Account key for the Subsonic/Navidrome API token.
 pub const TOKEN_KEY: &str = "server-token";
+/// Account key for the optional Listen Together (`hush-sync`) bearer token.
+pub const RELAY_TOKEN_KEY: &str = "session-relay-token";
 
 /// Abstraction over secure credential storage so `ConfigStore` can be tested
 /// without touching the host OS keyring.

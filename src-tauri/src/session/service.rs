@@ -575,9 +575,11 @@ impl Controller {
         let (outbound_tx, outbound_rx) = tokio::sync::mpsc::unbounded_channel();
         self.connection = Some(outbound_tx);
         let events = self.events_tx.clone();
+        let relay_token = Some(self.config.get().session_relay_token.trim().to_string())
+            .filter(|t| !t.is_empty());
 
         tokio::spawn(async move {
-            connection_task(url, initial, outbound_rx, events, generation).await;
+            connection_task(url, relay_token, initial, outbound_rx, events, generation).await;
         });
     }
 
@@ -1269,12 +1271,40 @@ fn install_listeners(
 
 async fn connection_task(
     url: String,
+    relay_token: Option<String>,
     initial: Vec<ClientMessage>,
     mut outbound: UnboundedReceiver<ClientMessage>,
     events: UnboundedSender<ConnectionEvent>,
     generation: u64,
 ) {
-    let ws = match tokio_tungstenite::connect_async(&url).await {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+    let mut request = match url.into_client_request() {
+        Ok(req) => req,
+        Err(err) => {
+            let _ = events.send(ConnectionEvent::Closed(
+                generation,
+                format!("Invalid relay URL: {err}"),
+            ));
+            return;
+        }
+    };
+    if let Some(token) = relay_token {
+        let value = match HeaderValue::from_str(&format!("Bearer {token}")) {
+            Ok(v) => v,
+            Err(_) => {
+                let _ = events.send(ConnectionEvent::Closed(
+                    generation,
+                    "Relay token contains invalid header characters.".to_string(),
+                ));
+                return;
+            }
+        };
+        request.headers_mut().insert("Authorization", value);
+    }
+
+    let ws = match tokio_tungstenite::connect_async(request).await {
         Ok((ws, _)) => ws,
         Err(err) => {
             let _ = events.send(ConnectionEvent::Closed(

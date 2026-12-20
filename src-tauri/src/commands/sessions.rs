@@ -119,7 +119,12 @@ pub async fn session_list_listeners(
     };
     let base = relay_http_base(&settings);
     let url = format!("{base}/listeners?server_id={server_id}");
-    let response = state.http.get(&url).send().await?;
+    let mut request = state.http.get(&url);
+    let relay_token = settings.session_relay_token.trim();
+    if !relay_token.is_empty() {
+        request = request.bearer_auth(relay_token);
+    }
+    let response = request.send().await?;
     if !response.status().is_success() {
         return Ok(Vec::new());
     }

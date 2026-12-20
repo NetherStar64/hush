@@ -23,14 +23,17 @@ type RelayState = Arc<RwLock<RelayInner>>;
 type CoverStore = Arc<StdMutex<CoverCache>>;
 
 const MAX_CONNECTIONS: usize = 128;
+const MAX_CONNECTIONS_PER_IP: usize = 16;
 const OUTGOING_QUEUE_CAPACITY: usize = 32;
 const MAX_WS_MESSAGE_SIZE: usize = 64 * 1024;
-const CONNECTION_HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const CONNECTION_HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const WS_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 const COVER_BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const MAX_COVERS: usize = 128;
 const MAX_COVER_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Token budget for room joins per IP: a burst of 20, refilling at 20/minute.
+/// Token budget for room creation and joins per IP: a burst of 20, refilling at 20/minute.
 const JOIN_BURST: f64 = 20.0;
 const JOIN_REFILL_PER_SEC: f64 = 20.0 / 60.0;
 /// Token budget for cover uploads per IP: a burst of 120, refilling at
@@ -65,6 +68,15 @@ impl RateLimiter {
         let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         if buckets.len() >= MAX_RATE_LIMIT_BUCKETS {
             buckets.retain(|_, bucket| now.duration_since(bucket.last) < RATE_LIMIT_BUCKET_TTL);
+            if buckets.len() >= MAX_RATE_LIMIT_BUCKETS && !buckets.contains_key(&ip) {
+                if let Some(oldest_ip) = buckets
+                    .iter()
+                    .min_by_key(|(_, bucket)| bucket.last)
+                    .map(|(k, _)| *k)
+                {
+                    buckets.remove(&oldest_ip);
+                }
+            }
         }
         let bucket = buckets.entry(ip).or_insert(TokenBucket {
             tokens: burst,
@@ -87,15 +99,120 @@ struct RelayCtx {
     limiter: RateLimiter,
     /// Whether `/rooms` and `/listeners` may publish who is listening to what.
     directory_enabled: bool,
+    /// Optional shared bearer token (`HUSH_SYNC_TOKEN`). When set, all control
+    /// and upload endpoints require `Authorization: Bearer <token>`.
+    auth_token: Option<String>,
+    /// Active concurrent TCP connections per source IP.
+    per_ip: StdMutex<HashMap<IpAddr, usize>>,
+}
+
+struct IpPermit<'a> {
+    ctx: &'a RelayCtx,
+    ip: IpAddr,
+}
+
+impl Drop for IpPermit<'_> {
+    fn drop(&mut self) {
+        let mut counts = self.ctx.per_ip.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = counts.get_mut(&self.ip) {
+            if *count <= 1 {
+                counts.remove(&self.ip);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
 }
 
 impl RelayCtx {
     fn from_env() -> Self {
+        let auth_token = std::env::var("HUSH_SYNC_TOKEN")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
         Self {
             limiter: RateLimiter::default(),
             directory_enabled: env_flag("HUSH_SYNC_PUBLIC_DIRECTORY", true),
+            auth_token,
+            per_ip: StdMutex::new(HashMap::new()),
         }
     }
+
+    fn is_authorized(&self, head: &str) -> bool {
+        let Some(expected) = self.auth_token.as_deref() else {
+            return true;
+        };
+        let Some(provided) = extract_bearer(head) else {
+            return false;
+        };
+        ct_eq(provided.as_bytes(), expected.as_bytes())
+    }
+
+    fn try_acquire_ip(&self, ip: IpAddr) -> Option<IpPermit<'_>> {
+        let mut counts = self.per_ip.lock().unwrap_or_else(|e| e.into_inner());
+        let count = counts.entry(ip).or_insert(0);
+        if *count >= MAX_CONNECTIONS_PER_IP {
+            return None;
+        }
+        *count += 1;
+        Some(IpPermit { ctx: self, ip })
+    }
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..max_len {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(x ^ y);
+    }
+    diff == 0
+}
+
+fn extract_bearer(head: &str) -> Option<&str> {
+    let value = header_value(head, "authorization")?;
+    let (scheme, token) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = token.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
+}
+
+fn is_valid_cover_token(token: &str) -> bool {
+    token.len() == 32
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn sniff_image_content_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    None
+}
+
+fn header_count(head: &str, name: &str) -> usize {
+    head.lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(key, _)| key.trim().eq_ignore_ascii_case(name))
+        .count()
 }
 
 fn env_flag(name: &str, default: bool) -> bool {
@@ -460,6 +577,15 @@ async fn main() {
         println!("hush-sync {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    if args.iter().any(|a| a == "--generate-token") {
+        let mut bytes = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut bytes);
+        for b in bytes {
+            print!("{b:02x}");
+        }
+        println!();
+        return;
+    }
     if args.iter().any(|a| a == "--update") {
         match updater::check_and_install(&update_cfg.repo).await {
             Ok(Some(tag)) => {
@@ -501,6 +627,13 @@ async fn main() {
 
     if !ctx.directory_enabled {
         eprintln!("[hush-sync] public directory disabled (HUSH_SYNC_PUBLIC_DIRECTORY)");
+    }
+    if ctx.auth_token.is_some() {
+        eprintln!("[hush-sync] bearer token auth enabled (HUSH_SYNC_TOKEN)");
+    } else {
+        eprintln!(
+            "[hush-sync] WARNING: running without HUSH_SYNC_TOKEN; all endpoints are unauthenticated"
+        );
     }
 
     if update_cfg.enabled {
@@ -607,7 +740,7 @@ async fn read_request_head(
             ));
         }
         buf.extend_from_slice(&chunk[..read]);
-        if buf.len() > 128 * 1024 {
+        if buf.len() > MAX_HEADER_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "request headers too large",
@@ -627,17 +760,32 @@ fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-fn safe_content_type(value: Option<&str>) -> &'static str {
-    let mime = value
-        .and_then(|v| v.split(';').next())
-        .map(|v| v.trim().to_ascii_lowercase());
-    match mime.as_deref() {
-        Some("image/jpeg" | "image/jpg") => "image/jpeg",
-        Some("image/png") => "image/png",
-        Some("image/webp") => "image/webp",
-        Some("image/gif") => "image/gif",
-        _ => "image/jpeg",
+async fn write_unauthorized(stream: &mut TcpStream) {
+    let body = b"unauthorized";
+    let head = format!(
+        "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nWWW-Authenticate: Bearer realm=\"hush-sync\"\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes()).await;
+    let _ = stream.write_all(body).await;
+    let _ = stream.shutdown().await;
+}
+
+async fn write_cover_response(
+    stream: &mut TcpStream,
+    content_type: &str,
+    body: &[u8],
+    include_body: bool,
+) {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\nContent-Length: {}\r\nCache-Control: public, max-age=86400\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes()).await;
+    if include_body {
+        let _ = stream.write_all(body).await;
     }
+    let _ = stream.shutdown().await;
 }
 
 async fn write_http_response_with_cache(
@@ -787,14 +935,29 @@ async fn handle_cover_http(
     let path = path.split('?').next().unwrap_or(path);
     match method {
         "POST" => {
+            if header_value(head, "transfer-encoding").is_some()
+                || header_count(head, "content-length") != 1
+            {
+                write_http_response_with_cache(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    "no-store",
+                    b"bad framing",
+                    true,
+                )
+                .await;
+                return;
+            }
             let length = header_value(head, "content-length")
                 .and_then(|value| value.parse::<usize>().ok())
                 .unwrap_or(0);
             if length == 0 || length > 8 * 1024 * 1024 {
-                write_http_response(
+                write_http_response_with_cache(
                     &mut stream,
                     "400 Bad Request",
                     "text/plain",
+                    "no-store",
                     b"bad size",
                     true,
                 )
@@ -826,10 +989,11 @@ async fn handle_cover_http(
                 true
             };
             if !read_ok || body.len() != length {
-                write_http_response(
+                write_http_response_with_cache(
                     &mut stream,
                     "400 Bad Request",
                     "text/plain",
+                    "no-store",
                     b"incomplete body",
                     true,
                 )
@@ -837,17 +1001,29 @@ async fn handle_cover_http(
                 return;
             }
 
+            let Some(content_type) = sniff_image_content_type(&body) else {
+                write_http_response_with_cache(
+                    &mut stream,
+                    "415 Unsupported Media Type",
+                    "text/plain",
+                    "no-store",
+                    b"unsupported image type",
+                    true,
+                )
+                .await;
+                return;
+            };
             let token = format!("{:032x}", rand::random::<u128>());
-            let content_type = safe_content_type(header_value(head, "content-type"));
             {
                 let mut store = covers.lock().unwrap_or_else(|e| e.into_inner());
                 store.insert(token.clone(), content_type, body);
             }
             let payload = format!("{{\"token\":\"{token}\"}}");
-            write_http_response(
+            write_http_response_with_cache(
                 &mut stream,
                 "201 Created",
                 "application/json",
+                "no-store",
                 payload.as_bytes(),
                 true,
             )
@@ -855,22 +1031,35 @@ async fn handle_cover_http(
         }
         "GET" | "HEAD" => {
             let token = path.rsplit('/').next().unwrap_or_default();
+            if !is_valid_cover_token(token) {
+                write_http_response_with_cache(
+                    &mut stream,
+                    "404 Not Found",
+                    "text/plain",
+                    "no-store",
+                    b"not found",
+                    method == "GET",
+                )
+                .await;
+                return;
+            }
             let cover = {
                 let store = covers.lock().unwrap_or_else(|e| e.into_inner());
                 store.get(token)
             };
             let Some((content_type, bytes)) = cover else {
-                write_http_response(
+                write_http_response_with_cache(
                     &mut stream,
                     "404 Not Found",
                     "text/plain",
+                    "no-store",
                     b"not found",
                     method == "GET",
                 )
                 .await;
                 return;
             };
-            write_http_response(&mut stream, "200 OK", content_type, &bytes, method == "GET").await;
+            write_cover_response(&mut stream, content_type, &bytes, method == "GET").await;
         }
         _ => {
             write_http_response(
@@ -892,6 +1081,10 @@ async fn handle_connection(
     ctx: Arc<RelayCtx>,
 ) {
     let peer = peer_ip(&stream);
+    let Some(_ip_permit) = ctx.try_acquire_ip(peer) else {
+        drop(stream);
+        return;
+    };
     let (head, head_len, buffered, mut stream) =
         match tokio::time::timeout(CONNECTION_HEADER_TIMEOUT, read_request_head(stream)).await {
             Err(_) => {
@@ -914,16 +1107,23 @@ async fn handle_connection(
         || path.starts_with("/cover/")
         || path.contains("/cover/");
     if is_cover_path {
-        if method == "POST" && !ctx.limiter.allow(peer, COVER_BURST, COVER_REFILL_PER_SEC) {
-            write_http_response(
-                &mut stream,
-                "429 Too Many Requests",
-                "text/plain",
-                b"too many cover uploads",
-                true,
-            )
-            .await;
-            return;
+        if method == "POST" {
+            if !ctx.is_authorized(&head) {
+                write_unauthorized(&mut stream).await;
+                return;
+            }
+            if !ctx.limiter.allow(peer, COVER_BURST, COVER_REFILL_PER_SEC) {
+                write_http_response_with_cache(
+                    &mut stream,
+                    "429 Too Many Requests",
+                    "text/plain",
+                    "no-store",
+                    b"too many cover uploads",
+                    true,
+                )
+                .await;
+                return;
+            }
         }
         handle_cover_http(stream, covers, method, path, &head, head_len, &buffered).await;
         return;
@@ -932,24 +1132,30 @@ async fn handle_connection(
     let clean_path = path.split('?').next().unwrap_or(path);
     if clean_path == "/rooms" || clean_path.ends_with("/rooms") {
         if !ctx.directory_enabled {
-            write_http_response(
+            write_http_response_with_cache(
                 &mut stream,
                 "404 Not Found",
                 "text/plain",
+                "no-store",
                 b"not found",
                 true,
             )
             .await;
             return;
         }
+        if !ctx.is_authorized(&head) {
+            write_unauthorized(&mut stream).await;
+            return;
+        }
         if !ctx
             .limiter
             .allow(peer, DIRECTORY_BURST, DIRECTORY_REFILL_PER_SEC)
         {
-            write_http_response(
+            write_http_response_with_cache(
                 &mut stream,
                 "429 Too Many Requests",
                 "text/plain",
+                "no-store",
                 b"too many requests",
                 true,
             )
@@ -962,24 +1168,30 @@ async fn handle_connection(
 
     if clean_path == "/listeners" || clean_path.ends_with("/listeners") {
         if !ctx.directory_enabled {
-            write_http_response(
+            write_http_response_with_cache(
                 &mut stream,
                 "404 Not Found",
                 "text/plain",
+                "no-store",
                 b"not found",
                 true,
             )
             .await;
             return;
         }
+        if !ctx.is_authorized(&head) {
+            write_unauthorized(&mut stream).await;
+            return;
+        }
         if !ctx
             .limiter
             .allow(peer, DIRECTORY_BURST, DIRECTORY_REFILL_PER_SEC)
         {
-            write_http_response(
+            write_http_response_with_cache(
                 &mut stream,
                 "429 Too Many Requests",
                 "text/plain",
+                "no-store",
                 b"too many requests",
                 true,
             )
@@ -991,23 +1203,33 @@ async fn handle_connection(
     }
 
     if clean_path == "/health" || clean_path.ends_with("/health") {
-        let (rooms, listeners) = {
-            let guard = state.read().unwrap_or_else(|e| e.into_inner());
-            (guard.rooms.len(), guard.clients.len())
+        let body = if ctx.auth_token.is_some() && !ctx.is_authorized(&head) {
+            "{\"ok\":true}".to_string()
+        } else {
+            let (rooms, listeners) = {
+                let guard = state.read().unwrap_or_else(|e| e.into_inner());
+                (guard.rooms.len(), guard.clients.len())
+            };
+            format!(
+                "{{\"version\":\"{}\",\"rooms\":{rooms},\"listeners\":{listeners}}}",
+                env!("CARGO_PKG_VERSION")
+            )
         };
-        let body = format!(
-            "{{\"version\":\"{}\",\"rooms\":{rooms},\"listeners\":{listeners}}}",
-            env!("CARGO_PKG_VERSION")
-        );
         let mut stream = stream;
-        write_http_response(
+        write_http_response_with_cache(
             &mut stream,
             "200 OK",
             "application/json",
+            "no-store",
             body.as_bytes(),
             method == "GET",
         )
         .await;
+        return;
+    }
+
+    if !ctx.is_authorized(&head) {
+        write_unauthorized(&mut stream).await;
         return;
     }
 
@@ -1074,7 +1296,15 @@ async fn handle_connection(
                 }
                 continue;
             }
-            frame = source.next() => frame,
+            frame = tokio::time::timeout(WS_IDLE_TIMEOUT, source.next()) => {
+                match frame {
+                    Ok(frame) => frame,
+                    Err(_) => {
+                        eprintln!("[hush-sync] disconnecting idle client {id}");
+                        break;
+                    }
+                }
+            }
         };
         let Some(frame) = next_frame else {
             break;
@@ -1145,6 +1375,12 @@ async fn handle_connection(
                 }
             }
             ClientMessage::Create { is_private } => {
+                if !ctx.limiter.allow(peer, JOIN_BURST, JOIN_REFILL_PER_SEC) {
+                    let _ = client_tx.send(ServerMessage::Error {
+                        message: "too many room requests; try again shortly".into(),
+                    });
+                    continue;
+                }
                 let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
                 if guard
                     .clients
@@ -1273,6 +1509,12 @@ async fn handle_connection(
                 eprintln!("[hush-sync] {name} joined room {code}");
             }
             ClientMessage::JoinUser { target_id } => {
+                if !ctx.limiter.allow(peer, JOIN_BURST, JOIN_REFILL_PER_SEC) {
+                    let _ = client_tx.send(ServerMessage::Error {
+                        message: "too many join attempts; try again shortly".into(),
+                    });
+                    continue;
+                }
                 let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
                 if target_id == id {
                     let _ = client_tx.send(ServerMessage::Error {
@@ -1729,6 +1971,8 @@ mod tests {
         let ctx = Arc::new(RelayCtx {
             limiter: RateLimiter::default(),
             directory_enabled: true,
+            auth_token: None,
+            per_ip: StdMutex::new(HashMap::new()),
         });
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
@@ -1765,19 +2009,6 @@ mod tests {
             assert!(code.chars().all(|ch| ch.is_ascii_alphanumeric()));
             assert!(seen.insert(code));
         }
-    }
-
-    #[test]
-    fn content_types_are_sanitized() {
-        assert_eq!(safe_content_type(Some("image/png")), "image/png");
-        assert_eq!(
-            safe_content_type(Some("image/webp; charset=utf-8")),
-            "image/webp"
-        );
-        assert_eq!(safe_content_type(Some("text/html")), "image/jpeg");
-        assert_eq!(safe_content_type(Some("image/svg+xml")), "image/jpeg");
-        assert_eq!(safe_content_type(Some("text/html\r\nX: y")), "image/jpeg");
-        assert_eq!(safe_content_type(None), "image/jpeg");
     }
 
     #[test]
@@ -1884,6 +2115,8 @@ mod tests {
         let ctx = Arc::new(RelayCtx {
             limiter: RateLimiter::default(),
             directory_enabled: false,
+            auth_token: None,
+            per_ip: StdMutex::new(HashMap::new()),
         });
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
@@ -1909,6 +2142,142 @@ mod tests {
         .await;
         let text = String::from_utf8_lossy(&response);
         assert!(text.starts_with("HTTP/1.1 404"), "{text}");
+        server.await.unwrap();
+    }
+
+    fn test_ctx_with_token(token: Option<&str>) -> Arc<RelayCtx> {
+        Arc::new(RelayCtx {
+            limiter: RateLimiter::default(),
+            directory_enabled: true,
+            auth_token: token.map(str::to_string),
+            per_ip: StdMutex::new(HashMap::new()),
+        })
+    }
+
+    #[test]
+    fn constant_time_eq_checks_content_and_length() {
+        assert!(ct_eq(b"secret", b"secret"));
+        assert!(!ct_eq(b"secret", b"secreu"));
+        assert!(!ct_eq(b"secret", b"secret!"));
+        assert!(!ct_eq(b"", b"a"));
+        assert!(ct_eq(b"", b""));
+    }
+
+    #[test]
+    fn bearer_extraction_is_case_insensitive() {
+        let head = "GET / HTTP/1.1\r\nAuthorization: bearer my-token\r\n\r\n";
+        assert_eq!(extract_bearer(head), Some("my-token"));
+        assert_eq!(
+            extract_bearer("GET / HTTP/1.1\r\nAuthorization: Basic abc\r\n\r\n"),
+            None
+        );
+        assert_eq!(
+            extract_bearer("GET / HTTP/1.1\r\nAuthorization: Bearer   \r\n\r\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn cover_token_and_magic_byte_validation() {
+        assert!(is_valid_cover_token("0123456789abcdef0123456789abcdef"));
+        assert!(!is_valid_cover_token("0123456789ABCDEF0123456789abcdef"));
+        assert!(!is_valid_cover_token("short"));
+        assert_eq!(
+            sniff_image_content_type(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            sniff_image_content_type(b"\x89PNG\r\n\x1a\nrest"),
+            Some("image/png")
+        );
+        assert_eq!(
+            sniff_image_content_type(b"RIFF\x10\0\0\0WEBPVP8 "),
+            Some("image/webp")
+        );
+        assert_eq!(sniff_image_content_type(b"GIF89a..."), Some("image/gif"));
+        assert_eq!(sniff_image_content_type(b"<html>"), None);
+        assert_eq!(sniff_image_content_type(b"<svg>"), None);
+    }
+
+    #[test]
+    fn per_ip_limit_is_enforced_and_released() {
+        let ctx = test_ctx_with_token(None);
+        let ip: IpAddr = "198.51.100.1".parse().unwrap();
+        let other: IpAddr = "198.51.100.2".parse().unwrap();
+        let mut permits = Vec::new();
+        for _ in 0..MAX_CONNECTIONS_PER_IP {
+            permits.push(ctx.try_acquire_ip(ip).expect("within per-IP limit"));
+        }
+        assert!(ctx.try_acquire_ip(ip).is_none());
+        assert!(ctx.try_acquire_ip(other).is_some());
+        drop(permits);
+        assert!(ctx.try_acquire_ip(ip).is_some());
+    }
+
+    #[test]
+    fn rate_limiter_stays_bounded_under_unique_ips() {
+        let limiter = RateLimiter::default();
+        for i in 0..(MAX_RATE_LIMIT_BUCKETS as u32 + 50) {
+            let ip = IpAddr::V4(Ipv4Addr::from(0x0A00_0000 + i));
+            let _ = limiter.allow(ip, 1.0, 0.0);
+        }
+        let len = limiter.buckets.lock().unwrap().len();
+        assert!(len <= MAX_RATE_LIMIT_BUCKETS, "buckets grew to {len}");
+    }
+
+    #[tokio::test]
+    async fn auth_token_protects_endpoints_and_hides_health_details() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let ctx = test_ctx_with_token(Some("s3cr3t"));
+        let state = Arc::new(RwLock::new(RelayInner::default()));
+        let covers = Arc::new(StdMutex::new(CoverCache::default()));
+
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let (stream, _) = listener.accept().await.unwrap();
+                handle_connection(stream, state.clone(), covers.clone(), ctx.clone()).await;
+            }
+        });
+
+        async fn send_raw(addr: std::net::SocketAddr, req: &[u8]) -> String {
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            client.write_all(req).await.unwrap();
+            let mut response = Vec::new();
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                client.read_to_end(&mut response),
+            )
+            .await;
+            String::from_utf8_lossy(&response).to_string()
+        }
+
+        // Unauthenticated /rooms -> 401
+        let r1 = send_raw(address, b"GET /rooms HTTP/1.1\r\nHost: relay\r\n\r\n").await;
+        assert!(r1.starts_with("HTTP/1.1 401"), "{r1}");
+
+        // Wrong token POST /cover -> 401
+        let r2 = send_raw(
+            address,
+            b"POST /cover HTTP/1.1\r\nHost: relay\r\nAuthorization: Bearer nope\r\nContent-Length: 4\r\n\r\ntest",
+        )
+        .await;
+        assert!(r2.starts_with("HTTP/1.1 401"), "{r2}");
+
+        // Unauthenticated /health -> minimal {"ok":true}
+        let r3 = send_raw(address, b"GET /health HTTP/1.1\r\nHost: relay\r\n\r\n").await;
+        assert!(r3.starts_with("HTTP/1.1 200"), "{r3}");
+        assert!(r3.contains("{\"ok\":true}"), "{r3}");
+        assert!(!r3.contains("rooms"), "{r3}");
+
+        // Authorized POST /cover with non-image -> 415
+        let r4 = send_raw(
+            address,
+            b"POST /cover HTTP/1.1\r\nHost: relay\r\nAuthorization: Bearer s3cr3t\r\nContent-Length: 4\r\n\r\ntest",
+        )
+        .await;
+        assert!(r4.starts_with("HTTP/1.1 415"), "{r4}");
+
         server.await.unwrap();
     }
 }
