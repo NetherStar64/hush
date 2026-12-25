@@ -94,8 +94,9 @@ Then set the hush relay URL to `wss://sync.example.com`.
 - Anyone with the 6-character code can join a room. Treat codes like a shared secret.
 - The relay sees display names and track metadata/positions, but never Navidrome credentials or audio.
 - Use `wss://` and a firewall for anything beyond a trusted LAN.
-- Rooms are capped at 16 members. The relay admits up to 128 concurrent TCP connections, limits WebSocket frames/messages to 64 KiB, and disconnects clients whose bounded outbound queue fills. Incomplete HTTP request headers time out after 10 seconds.
-- Joins, cover uploads, and the public `/rooms` + `/listeners` endpoints are rate limited per source IP. When the relay sits behind a reverse proxy, every client shares the proxy's address (forwarded headers are not trusted), so the budgets are sized for a handful of clients and only stop abuse. Set `HUSH_SYNC_PUBLIC_DIRECTORY=0` to remove the directory endpoints entirely.
+- Rooms are capped at 16 members. The relay admits up to 128 concurrent TCP connections (up to 16 per source IP), limits HTTP headers to 16 KiB, limits WebSocket frames/messages to 64 KiB, disconnects idle WebSocket clients after 120 seconds, and disconnects clients whose bounded outbound queue fills. Incomplete HTTP request headers time out after 5 seconds.
+- When `HUSH_SYNC_TOKEN` is set, WebSocket upgrades, `POST /cover`, `/rooms`, and `/listeners` require valid timestamped HMAC-SHA256 signatures (via `x-hush-timestamp` / `x-hush-signature`, or constant-time bearer verification) so the shared secret does not need to cross the wire; unauthenticated `/health` returns only `{ok:true}`.
+- Joins (`Join` and `JoinUser`), room creation, cover uploads, and the public `/rooms` + `/listeners` endpoints are rate limited per source IP. When the relay sits behind a reverse proxy, every client shares the proxy's address (forwarded headers are not trusted), so the budgets are sized for a handful of clients and only stop abuse. Set `HUSH_SYNC_PUBLIC_DIRECTORY=0` to remove the directory endpoints entirely.
 - `/rooms` and `/listeners` only publish clients that have opted in (`is_private=false`, the "Appear in Listen Together" setting in hush).
 - Auto-updates are **Minisign-signed with the same release key as the desktop app** and the signature is required: a release without a matching `hush-sync-vX.Y.Z-<os>-<arch>.sig` asset (or with a tampered binary/version) is never installed, and `hush-sync --update` fails instead. The downloaded binary is also size-capped and must have the right executable magic bytes.
 
@@ -103,8 +104,8 @@ Then set the hush relay URL to `wss://sync.example.com`.
 
 The relay also exposes a tiny in-memory cover cache on the same port:
 
-- `POST /cover` — hush uploads the current cover bytes; the relay returns a random `token`.
-- `GET /cover/<token>` — Discord fetches the image from a credential-free URL.
+- `POST /cover` — hush uploads the current cover bytes (strictly checking `Content-Length`, rejecting `Transfer-Encoding`, and sniffing JPEG/PNG/WebP/GIF magic bytes); the relay returns a random 32-char lowercase hex `token`.
+- `GET` / `HEAD /cover/<token>` — Discord fetches the image from a credential-free URL (validated as exact 32-char lowercase hex, served with `Referrer-Policy: no-referrer` and `Content-Security-Policy: default-src 'none'`).
 
 Images live only in memory, are capped at 8 MB each, and the cache keeps at most 128 entries. hush only uses this proxy when the relay URL is a public `wss://` URL, so Discord can reach it over HTTPS.
 
@@ -114,5 +115,5 @@ Types live in [`protocol/src/lib.rs`](./protocol/src/lib.rs) and are shared by h
 
 Messages are JSON over WebSocket:
 
-- client: `hello`, `create`, `join`, `leave`, `state`, `syncReq`, `syncResp`, `heartbeat`
-- server: `welcome`, `created`, `joined`, `memberJoined`, `memberLeft`, `hostChanged`, `state`, `syncReq`, `syncResp`, `error`
+- client: `hello`, `presence`, `create`, `join`, `joinUser`, `leave`, `state`, `syncReq`, `syncResp`, `queueAdd`, `setGuestQueue`, `setReactionsEnabled`, `setPrivate`, `kick`, `transferHost`, `react`, `heartbeat`
+- server: `welcome`, `created`, `joined`, `memberJoined`, `memberLeft`, `hostChanged`, `state`, `syncReq`, `syncResp`, `queueAdded`, `guestQueueChanged`, `reactionsEnabledChanged`, `privateChanged`, `kicked`, `reaction`, `error`

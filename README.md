@@ -6,14 +6,14 @@ A calm desktop music player for Navidrome and other Subsonic-compatible servers.
 
 ## Features
 
-- Browse artists, albums, songs, playlists, favorites, genres, and listening history, with paged library views and server-backed search.
-- Navidrome/OpenSubsonic 5-star ratings on track lists, the player bar, the fullscreen player, and album pages, with optimistic updates and click-again-to-clear.
+- Browse artists, albums, songs, playlists, favorites, and listening history (plus genre pages linked from albums), with paged library views and server-backed search.
+- Navidrome/OpenSubsonic 5-star ratings on track lists, the player bar, album pages, and the song context menu, with optimistic updates and click-again-to-clear.
 - Queue, shuffle, repeat, gapless playback, ReplayGain (including Smart Auto), parametric EQ with AutoEQ import and per-device profiles, and similar-track radio.
 - Personalized **For You** radio built from local listening history and library metadata. Optional local audio embeddings are experimental and remain opt-in.
 - Offline downloads with progress, cancellation, and retry after failure from the Offline downloads view or Settings, plus a dedicated library for playing and managing saved tracks.
 - Synced and word-timed lyrics from the server and supported online providers, a local lyrics editor with LRC/TTML import and export, and optional local ML auto-alignment.
 - **hush Rewind**, a local year-in-music recap.
-- Mini player, fullscreen player, system media controls, tray controls, Discord Rich Presence, and optional Listen Together sessions through the self-hosted `hush-sync` relay.
+- Mini player, fullscreen player with an audio-reactive WebGL2 visualizer (Liquid, Ribbons, Halo, and Horizon presets with live tuning), Battery Eco Mode (Auto/On/Off), system media controls, tray controls, Discord Rich Presence, and optional Listen Together sessions through the self-hosted `hush-sync` relay.
 - **Settings → Diagnostics** checks server connectivity, GStreamer playback components and common decoders, and available audio output devices. Diagnostics are local; a server check contacts only the configured music server.
 - A rotating `hush.log` in the app log directory records warnings and playback errors (useful on Windows, where release builds have no console). Set `HUSH_LOG=off|error|warn|info|debug|trace` to change verbosity.
 
@@ -107,7 +107,7 @@ cargo test --manifest-path hush-sync/Cargo.toml
 
 ## Listen Together
 
-Listen Together is optional and requires a running relay. See [`hush-sync/README.md`](./hush-sync/README.md) to run it, then set its URL in **Settings → Listen together**. For remote use, configure TLS and use `wss://`.
+Listen Together is optional and requires a running relay. See [`hush-sync/README.md`](./hush-sync/README.md) to run it, then set its URL in **Settings → Listen together**. If the relay sets `HUSH_SYNC_TOKEN`, enter the same token there (stored in the OS keyring and used for timestamped HMAC-SHA256 request signing so the secret never crosses the wire). For remote use, configure TLS and use `wss://`.
 
 ## Privacy
 
