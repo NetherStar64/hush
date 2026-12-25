@@ -730,6 +730,7 @@
 /* ---------- Segmented control ---------- */
 .segmented {
   display: inline-flex;
+  flex-shrink: 0;
   padding: 3px;
   gap: 2px;
   border-radius: var(--radius-pill);
@@ -747,6 +748,7 @@
   color: var(--text-muted);
   font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
   transition: background var(--t), color var(--t), border-color var(--t),
     box-shadow var(--t);
 }
