@@ -2,7 +2,7 @@
 
 All notable changes to hush are documented here.
 
-## [0.5.2]
+## [Unreleased]
 
 ### Security
 
