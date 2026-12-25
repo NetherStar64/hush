@@ -375,7 +375,8 @@ impl EmbeddingEngine {
                 }
                 hasher.update(&buf[..n]);
             }
-            Ok(format!("{:x}", hasher.finalize()))
+            let digest = hasher.finalize();
+            Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
         })
         .await
         .map_err(|e| HushError::Other(e.to_string()))??;
