@@ -607,8 +607,7 @@ async fn main() {
         return;
     }
     if args.iter().any(|a| a == "--generate-token") {
-        let mut bytes = [0u8; 32];
-        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut bytes);
+        let bytes: [u8; 32] = rand::random();
         for b in bytes {
             print!("{b:02x}");
         }
