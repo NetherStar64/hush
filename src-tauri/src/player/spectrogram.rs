@@ -457,28 +457,68 @@ impl AnalyzerState {
         let duration = self.total_samples as f64 / self.sample_rate as f64;
         let max_freq = self.sample_rate as f64 / 2.0;
 
-        let log = pack_columns(
+        let log = self.pack_columns(
             FreqScale::Log,
-            self.fft_size,
             &self.log_columns,
-            self.sample_rate,
-            self.channels,
             duration,
             MIN_FREQ_HZ,
             max_freq,
         );
-        let linear = pack_columns(
+        let linear = self.pack_columns(
             FreqScale::Linear,
-            self.fft_size,
             &self.linear_columns,
-            self.sample_rate,
-            self.channels,
             duration,
             0.0,
             max_freq,
         );
 
         Ok(SpectrogramPair { log, linear })
+    }
+
+    fn pack_columns(
+        &self,
+        scale: FreqScale,
+        columns: &[Vec<u8>],
+        duration: f64,
+        min_freq: f64,
+        max_freq: f64,
+    ) -> SpectrogramData {
+        let out_width = columns.len().min(MAX_COLS);
+        let out_height = FREQ_BINS;
+        let mut pixels = vec![0u8; out_width * out_height];
+
+        let src_len = columns.len();
+        for x in 0..out_width {
+            let start = x * src_len / out_width;
+            let end = ((x + 1) * src_len / out_width).max(start + 1).min(src_len);
+            for y in 0..out_height {
+                // Flip vertically so row 0 is max_freq and row height-1 is min_freq.
+                let src_y = out_height - 1 - y;
+                let mut peak = 0u8;
+                for col in &columns[start..end] {
+                    let v = col[src_y];
+                    if v > peak {
+                        peak = v;
+                    }
+                }
+                pixels[y * out_width + x] = peak;
+            }
+        }
+
+        SpectrogramData {
+            scale,
+            fft_size: self.fft_size,
+            width: out_width,
+            height: out_height,
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+            duration,
+            min_freq,
+            max_freq,
+            min_db: MIN_DB,
+            max_db: MAX_DB,
+            data_base64: encode_base64(&pixels),
+        }
     }
 }
 
@@ -526,54 +566,6 @@ fn compact_halve(columns: &[Vec<u8>]) -> Vec<Vec<u8>> {
         i += 2;
     }
     next
-}
-
-fn pack_columns(
-    scale: FreqScale,
-    fft_size: usize,
-    columns: &[Vec<u8>],
-    sample_rate: u32,
-    channels: u32,
-    duration: f64,
-    min_freq: f64,
-    max_freq: f64,
-) -> SpectrogramData {
-    let out_width = columns.len().min(MAX_COLS);
-    let out_height = FREQ_BINS;
-    let mut pixels = vec![0u8; out_width * out_height];
-
-    let src_len = columns.len();
-    for x in 0..out_width {
-        let start = x * src_len / out_width;
-        let end = ((x + 1) * src_len / out_width).max(start + 1).min(src_len);
-        for y in 0..out_height {
-            // Flip vertically so row 0 is max_freq and row height-1 is min_freq.
-            let src_y = out_height - 1 - y;
-            let mut peak = 0u8;
-            for col in &columns[start..end] {
-                let v = col[src_y];
-                if v > peak {
-                    peak = v;
-                }
-            }
-            pixels[y * out_width + x] = peak;
-        }
-    }
-
-    SpectrogramData {
-        scale,
-        fft_size,
-        width: out_width,
-        height: out_height,
-        sample_rate,
-        channels,
-        duration,
-        min_freq,
-        max_freq,
-        min_db: MIN_DB,
-        max_db: MAX_DB,
-        data_base64: encode_base64(&pixels),
-    }
 }
 
 fn build_log_map(sample_rate: u32, fft_size: usize, num_rows: usize) -> Vec<BinRow> {
@@ -724,8 +716,7 @@ mod tests {
 
             let mut best_log_row = 0usize;
             let mut best_log_val = 0u8;
-            for src_y in 0..FREQ_BINS {
-                let val = state.log_columns[0][src_y];
+            for (src_y, &val) in state.log_columns[0].iter().enumerate().take(FREQ_BINS) {
                 if val > best_log_val {
                     best_log_val = val;
                     best_log_row = FREQ_BINS - 1 - src_y;
@@ -746,8 +737,7 @@ mod tests {
 
             let mut best_lin_row = 0usize;
             let mut best_lin_val = 0u8;
-            for src_y in 0..FREQ_BINS {
-                let val = state.linear_columns[0][src_y];
+            for (src_y, &val) in state.linear_columns[0].iter().enumerate().take(FREQ_BINS) {
                 if val > best_lin_val {
                     best_lin_val = val;
                     best_lin_row = FREQ_BINS - 1 - src_y;
