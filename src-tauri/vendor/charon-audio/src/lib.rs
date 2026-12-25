@@ -54,6 +54,8 @@ pub use audio::{AudioBuffer, AudioFile, AudioFormat, BitDepth};
 pub use control::{CancelToken, Control, Progress};
 pub use error::{CharonError, Result};
 pub use model_zoo::{ModelMetadata, ModelZoo};
+#[cfg(feature = "ort-backend")]
+pub use models::shared_ort_env;
 pub use models::{
     ExecutionProvider, ModelBackend, ModelConfig, ModelContract, OnnxOptions, OptimizationLevel,
 };

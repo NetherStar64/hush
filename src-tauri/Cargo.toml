@@ -26,7 +26,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 tokio = { version = "1", features = ["sync", "time", "rt", "net", "io-util", "macros", "fs"] }
 async-trait = "0.1"
 gstreamer = "0.25"
-ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-rustls"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-rustls"] }
 charon-audio = { path = "vendor/charon-audio", default-features = false, features = ["ort-backend"] }
 ndarray = "0.17"
 sha2 = "0.11"
@@ -42,18 +42,15 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "async-
 # D-Bus into Windows and macOS builds.
 [target.'cfg(target_os = "linux")'.dependencies]
 mpris-server = { version = "0.11", features = ["tokio"] }
-ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-rustls", "cuda"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-rustls", "cuda"] }
 charon-audio = { path = "vendor/charon-audio", default-features = false, features = ["ort-backend", "cuda"] }
 libloading = "0.9"
 
 # System Media Transport Controls (media overlay + hardware keys) on Windows.
 [target.'cfg(target_os = "windows")'.dependencies]
 souvlaki = "0.9"
-ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-rustls", "directml"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-rustls", "directml"] }
 charon-audio = { path = "vendor/charon-audio", default-features = false, features = ["ort-backend", "directml"] }
-
-[patch.crates-io]
-ort-sys = { path = "vendor/ort-sys" }
 
 [profile.release]
 opt-level = "s"
