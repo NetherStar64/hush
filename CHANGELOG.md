@@ -230,10 +230,53 @@ All notable changes to hush are documented here.
 
 ## Earlier releases (0.1.0 – 0.3.9)
 
-- **0.3.9:** Added the mini player, fullscreen lyrics provider switching, closing animations for overlays and panels, and improved settings modal layering.
-- **0.3.0 – 0.3.8:** Liquid Glass theme and Apple Music-inspired shell, selectable normal/waveform timeline, Ambient Lyrics polish & visualizer tweaks, Discord album art via the relay cover proxy, Arch Linux pacman packaging, rounded window chrome, and Linux NVIDIA / AppImage system-GStreamer fixes.
-- **0.2.5 – 0.2.8:** OS keyring credential storage, audio output device selector, `Ctrl+K` command palette, Instant Mix / Similar Songs radio, Listen Together Jam (collaborative queue, DJ handoff, floating on-screen reactions & searchable emoji picker), Ambient Lyrics mode, Linux AppImage GStreamer bundling, and multiple bug-fix passes.
-- **0.2.0 – 0.2.4:** Per-view search bars, Songs view, LRC editor, artist pictures, LRCLIB provider, waveform hover seek, scroll-wheel volume, album "More like this", reworked settings menu, player-bar click actions, and visualizer.
-- **0.1.0 – 0.1.7:** Initial release with Windows/Linux builds, fullscreen rework, lyrics, playlists, gapless playback, custom window controls, auto-update checking, and fullscreen volume bar.
+### [0.3.9]
+
+- **Added:** Re-added the mini player, fullscreen lyrics provider switching, and closing animations for overlays and panels.
+- **Changed:** Improved settings modal layering and playback options, unified window control hover states, and hardened app infrastructure.
+
+### [0.3.8]
+
+- **Added:** Fullscreen volume control, lyrics toggle with centered lyrics-off layout, and clickable song, artist, and album links across fullscreen and track lists.
+- **Changed:** Brightened fullscreen track metadata, matched the file-info badge outline to the ReplayGain badge, and increased the window corner radius to match chrome panels.
+- **Removed:** Removed the Genres view and the ambient audio visualizer.
+
+### [0.3.7]
+
+- **Added:** Transparent, rounded app window with clipped ambient backdrop and crossfading transitions between views.
+- **Changed:** Renamed "Listen Now" to "Home" and "Ambient Lyrics" to "Fullscreen", replaced the sleep-timer button with a favourite toggle (outlining active shuffle/repeat buttons), linked fullscreen title/artist to their pages, and dropped per-page back buttons in favor of titlebar history.
+- **Removed:** Temporarily removed the mini player and the sleep timer.
+
+### [0.3.5 – 0.3.6]
+
+- **Added:** Liquid Glass theme and Apple Music-inspired shell (floating sidebar, history/search titlebar, ambient album backdrop), selectable normal or waveform timeline, Discord album art via the relay cover proxy, Arch Linux pacman packaging, and playing-track highlighting with compact back buttons.
+- **Changed:** Made the Ambient Lyrics view more performant, removed the separate Now Playing view, and streamlined ambient lyrics controls.
+- **Fixed:** Updated the UI immediately on gapless track advance.
+
+### [0.3.0 – 0.3.4]
+
+- **Added:** Ambient Lyrics polish with karaoke sweep, 32-band visualizer with dynamic contrast curve, 1-click open, and Like button (PR #18–#20).
+- **Changed:** Centered Ambient Lyrics controls, removed visualizer peak caps, softened contrast, and enlarged the left column.
+- **Fixed:** Fixed Linux NVIDIA issues and switched the Linux AppImage to use system/host GStreamer instead of bundled libraries (clearing linuxdeploy GStreamer env vars at startup).
+
+### [0.2.7 – 0.2.8]
+
+- **Added:** Listen Together Jam (collaborative queue, DJ handoff, live reactions with floating on-screen reactions, quick-react popovers, and searchable custom emoji picker), Full-Screen Ambient Lyrics mode with cozy cinema-style redesign, Instant Mix / Similar Songs radio, `Ctrl+K` command palette and quick search, and an audio output device selector via GStreamer `DeviceMonitor`.
+
+### [0.2.5 – 0.2.6]
+
+- **Security:** Stored server credentials in the OS keyring instead of plaintext `settings.json` (PR #3).
+- **Fixed:** Resolved Windows miniplayer deadlock by making `toggle_mini_player` async (PR #4); fixed spectrum queue backpressure, 16 kHz band cap, and album scroll-to-track (PR #5); bundled Linux audio sinks and GIO TLS modules in AppImage (PR #9); and completed four bug-fix passes across high/medium/low-severity security, concurrency, playback, Listen Together, Subsonic, and UI issues (PR #6–#8, #10).
+
+### [0.2.0 – 0.2.4]
+
+- **Added:** Per-view search bars replacing global search, paged Songs view, LRC lyrics editor, artist picture fetching, LRCLIB provider, waveform hover seek and target time, scroll-wheel volume control with percentage readout, album "More like this" recommendations, detail-page back buttons, player-bar click actions, and small visualizer with scroll-to-clicked-song.
+- **Changed:** Reworked the settings menu, improved waveform timeline loading, adjusted Linux volume management, and shipped performance, animation, and design refinements.
+- **Fixed:** Fixed lyrics timing drift.
+
+### [0.1.0 – 0.1.7]
+
+- **Added:** Initial release with Windows and Linux builds, release workflow, fullscreen rework, lyrics, playlists, gapless playback, custom window controls, updater signing validation and auto-update checking, and fullscreen volume bar.
+- **Fixed:** AppImage GStreamer plugin handling, `libunwind-dev` build dependency, platform-scoped GStreamer env vars, and Windows runtime hardening.
 
 See [GitHub Releases](https://github.com/highimnoah/hush/releases) for earlier release artifacts and notes.
