@@ -466,6 +466,7 @@ export interface Settings {
   serverName: string;
   hasPassword: boolean;
   hasToken: boolean;
+  hasSessionRelayToken: boolean;
   replaygain: ReplayGainMode;
   replaygainPreamp: number;
   volume: number;
@@ -507,12 +508,14 @@ export interface Settings {
 export interface CredentialsUpdate {
   password?: string;
   token?: string;
+  sessionRelayToken?: string;
 }
 
 /** Form-local settings with editable credential fields (never populated from the backend). */
 export interface SettingsForm extends Settings {
   password: string;
   token: string;
+  sessionRelayToken: string;
 }
 export interface TrackInfo {
   id: string;

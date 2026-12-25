@@ -18,10 +18,14 @@ pub struct DiscordConfig {
     /// Optional public HTTPS relay endpoint (`…/cover`) used to publish a
     /// credential-free copy of the current cover art for Discord.
     pub cover_proxy: Option<String>,
+    /// Optional shared bearer token sent when uploading covers to `hush-sync`.
+    pub relay_token: Option<String>,
 }
 
 impl From<&Settings> for DiscordConfig {
     fn from(settings: &Settings) -> Self {
+        let relay_token =
+            Some(settings.session_relay_token.trim().to_string()).filter(|v| !v.is_empty());
         Self {
             enabled: settings.discord_enabled,
             client_id: settings.discord_client_id.trim().to_string(),
@@ -31,6 +35,7 @@ impl From<&Settings> for DiscordConfig {
             timestamps: settings.discord_timestamps,
             use_cover: settings.discord_use_cover,
             cover_proxy: cover_proxy_endpoint(&settings.session_relay_url),
+            relay_token,
         }
     }
 }
@@ -160,7 +165,9 @@ fn run(rx: Receiver<DiscordCommand>, tx: Sender<DiscordCommand>) {
                     }
                     state.last_attempt = None;
                 }
-                if state.config.cover_proxy != config.cover_proxy {
+                if state.config.cover_proxy != config.cover_proxy
+                    || state.config.relay_token != config.relay_token
+                {
                     state.cover_cache.clear();
                     state.cover_in_flight.clear();
                 }
@@ -300,14 +307,16 @@ fn resolve_cover(state: &mut ClientState, mut data: PresenceData) -> PresenceDat
     if let Some(http) = state.http.clone() {
         if state.cover_in_flight.insert(source.clone()) {
             let tx = state.tx.clone();
+            let relay_token = state.config.relay_token.clone();
             tauri::async_runtime::spawn(async move {
-                let resolved = match publish_cover(&http, &source, &proxy).await {
-                    Ok(url) => Some(url),
-                    Err(err) => {
-                        log::warn!("discord cover proxy failed: {err}");
-                        None
-                    }
-                };
+                let resolved =
+                    match publish_cover(&http, &source, &proxy, relay_token.as_deref()).await {
+                        Ok(url) => Some(url),
+                        Err(err) => {
+                            log::warn!("discord cover proxy failed: {err}");
+                            None
+                        }
+                    };
                 let _ = tx.send(DiscordCommand::CoverResolved {
                     source,
                     proxy,
@@ -324,6 +333,7 @@ async fn publish_cover(
     client: &reqwest::Client,
     source: &str,
     proxy: &str,
+    relay_token: Option<&str>,
 ) -> Result<String, String> {
     let response = client
         .get(source)
@@ -344,13 +354,21 @@ async fn publish_cover(
         return Err("cover has an unsupported size".to_string());
     }
 
-    let upload = client
+    let mut upload_req = client
         .post(proxy)
         .header(reqwest::header::CONTENT_TYPE, content_type)
-        .body(bytes)
-        .send()
-        .await
-        .map_err(|err| err.to_string())?;
+        .body(bytes);
+    if let Some(token) = relay_token.map(str::trim).filter(|t| !t.is_empty()) {
+        let path = reqwest::Url::parse(proxy)
+            .map(|parsed| parsed.path().to_string())
+            .unwrap_or_else(|_| "/cover".to_string());
+        let ts = hush_session_protocol::unix_timestamp_secs();
+        let sig = hush_session_protocol::sign_request(token, ts, "POST", &path);
+        upload_req = upload_req
+            .header(hush_session_protocol::AUTH_TIMESTAMP_HEADER, ts.to_string())
+            .header(hush_session_protocol::AUTH_SIGNATURE_HEADER, sig);
+    }
+    let upload = upload_req.send().await.map_err(|err| err.to_string())?;
     if !upload.status().is_success() {
         return Err(format!("cover upload failed: {}", upload.status()));
     }
@@ -358,7 +376,12 @@ async fn publish_cover(
     let token = payload
         .get("token")
         .and_then(|value| value.as_str())
-        .ok_or_else(|| "relay did not return a cover token".to_string())?;
+        .filter(|t| {
+            t.len() == 32
+                && t.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .ok_or_else(|| "relay did not return a valid cover token".to_string())?;
     Ok(format!("{}/{}", proxy.trim_end_matches('/'), token))
 }
 

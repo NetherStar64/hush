@@ -117,7 +117,12 @@ const SECTIONS: SectionMeta[] = [
 ];
 
 function publicSettings(form: SettingsForm): Settings {
-  const { password: _password, token: _token, ...settings } = form;
+  const {
+    password: _password,
+    token: _token,
+    sessionRelayToken: _sessionRelayToken,
+    ...settings
+  } = form;
   return settings;
 }
 
@@ -222,7 +227,7 @@ export function SettingsView() {
 
   useEffect(() => {
     if (settings && form === null) {
-      setForm({ ...settings, password: "", token: "" });
+      setForm({ ...settings, password: "", token: "", sessionRelayToken: "" });
       setAuthMode(
         settings.hasToken
           ? "token"
@@ -271,11 +276,20 @@ export function SettingsView() {
       if (key === "server") {
         const normalized = normalizedServer(draftForm, draftAuthMode);
         saved = await saveSettings(normalized.settings, normalized.credentials);
+      } else if (key === "together") {
+        const credentials: CredentialsUpdate = {};
+        if (draftForm.sessionRelayToken.trim() !== "") {
+          credentials.sessionRelayToken = draftForm.sessionRelayToken.trim();
+        }
+        saved = await saveSettings(
+          { ...settings, ...sectionPatch(key, publicSettings(draftForm)) },
+          credentials,
+        );
       } else {
         saved = await patchSettings(sectionPatch(key, publicSettings(draftForm)));
       }
 
-      setForm({ ...saved, password: "", token: "" });
+      setForm({ ...saved, password: "", token: "", sessionRelayToken: "" });
       if (key === "server") {
         setAuthMode(draftAuthMode);
         const serverChanged =

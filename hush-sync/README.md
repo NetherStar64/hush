@@ -15,6 +15,7 @@ Environment variables:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `HUSH_SYNC_BIND` | `0.0.0.0:8787` | Bind address/port |
+| `HUSH_SYNC_TOKEN` | _(unset)_ | Optional shared bearer token required for WebSocket, `POST /cover`, `/rooms`, and `/listeners` (generate with `hush-sync --generate-token`) |
 | `HUSH_SYNC_PUBLIC_DIRECTORY` | `true` | Set to `0` / `false` to disable the public `/rooms` and `/listeners` endpoints |
 | `HUSH_SYNC_AUTO_UPDATE` | `false` | Set to `1` / `true` to periodically self-update from GitHub Releases when idle |
 | `HUSH_SYNC_UPDATE_INTERVAL_SECS` | `21600` | Check interval in seconds (minimum `300`) |

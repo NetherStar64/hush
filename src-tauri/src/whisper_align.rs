@@ -33,6 +33,10 @@ pub const WHISPER_VOCAB_URL: &str =
     "https://huggingface.co/onnx-community/whisper-base_timestamped/resolve/main/vocab.json";
 pub const WHISPER_MERGES_URL: &str =
     "https://huggingface.co/onnx-community/whisper-base_timestamped/resolve/main/merges.txt";
+pub const WHISPER_VOCAB_SHA256: &str =
+    "50d6a919f0a0601d56a04eb583c780d18553aa388254ba3158eb6a00f13e2c1a";
+pub const WHISPER_MERGES_SHA256: &str =
+    "2df2990a395e35e8dfbc7511e08c12d56018d8d04691e0133e5d63b21e154dc6";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WhisperVariant {
@@ -87,6 +91,20 @@ impl WhisperVariant {
         match self {
             Self::Base => 35_000_000,
             Self::Small => 120_000_000,
+        }
+    }
+
+    pub fn encoder_sha256(self) -> &'static str {
+        match self {
+            Self::Base => "152da96dd8ff3f28f3fadabc2e8960405a277846453ff94ed411fe935a72917f",
+            Self::Small => "496dac83b9392d70cc6f5d54a0abf0d6965e3fbf429910377e8c30dfecb2e1a7",
+        }
+    }
+
+    pub fn decoder_sha256(self) -> &'static str {
+        match self {
+            Self::Base => "19afc4dcada1c72c980dda2091cea031172d42156be50e802c95ca128a5344a5",
+            Self::Small => "a70dbe29053c190cf026eb8b642c3cd809d2ef4f41e3ab7706fbaeeabf722820",
         }
     }
 

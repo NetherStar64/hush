@@ -426,6 +426,7 @@ impl AlignEngine {
         filename: &str,
         url: &str,
         min_bytes: u64,
+        expected_sha256: &str,
     ) -> Result<PathBuf> {
         let path = self.model_dir.join(filename);
         let ready = std::fs::metadata(&path)
@@ -497,6 +498,16 @@ impl AlignEngine {
         }
         file.flush().await?;
         drop(file);
+        let tmp_for_hash = tmp_path.clone();
+        let digest = tauri::async_runtime::spawn_blocking(move || sha256_file(&tmp_for_hash))
+            .await
+            .map_err(|e| HushError::Other(e.to_string()))??;
+        if digest != expected_sha256 {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(HushError::Other(format!(
+                "Checksum mismatch for {filename} (expected {expected_sha256}, got {digest})."
+            )));
+        }
         tokio::fs::rename(&tmp_path, &path).await?;
         Ok(path)
     }
@@ -515,6 +526,7 @@ impl AlignEngine {
                 crate::whisper_align::WHISPER_VOCAB_FILENAME,
                 crate::whisper_align::WHISPER_VOCAB_URL,
                 100_000,
+                crate::whisper_align::WHISPER_VOCAB_SHA256,
             )
             .await?;
         let merges = self
@@ -524,6 +536,7 @@ impl AlignEngine {
                 crate::whisper_align::WHISPER_MERGES_FILENAME,
                 crate::whisper_align::WHISPER_MERGES_URL,
                 100_000,
+                crate::whisper_align::WHISPER_MERGES_SHA256,
             )
             .await?;
         let encoder = self
@@ -533,6 +546,7 @@ impl AlignEngine {
                 variant.encoder_filename(),
                 variant.encoder_url(),
                 variant.encoder_min_bytes(),
+                variant.encoder_sha256(),
             )
             .await?;
         let decoder = self
@@ -542,6 +556,7 @@ impl AlignEngine {
                 variant.decoder_filename(),
                 variant.decoder_url(),
                 variant.decoder_min_bytes(),
+                variant.decoder_sha256(),
             )
             .await?;
 
@@ -574,7 +589,7 @@ impl AlignEngine {
         expected_sha256: &str,
     ) -> Result<PathBuf> {
         let path = self
-            .download_asset_if_missing(app, model_id, filename, url, min_bytes)
+            .download_asset_if_missing(app, model_id, filename, url, min_bytes, expected_sha256)
             .await?;
         let already_verified = VERIFIED_VOCAL_MODELS
             .get_or_init(|| Mutex::new(HashSet::new()))

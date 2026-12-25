@@ -336,23 +336,32 @@ pub async fn check_and_install(repo: &str) -> Result<Option<String>, String> {
     let parent = exe_path
         .parent()
         .ok_or_else(|| "cannot resolve executable parent directory".to_string())?;
-    let tmp_path = parent.join(format!(".hush-sync-update-{}.tmp", std::process::id()));
+    let tmp_path = parent.join(format!(
+        ".hush-sync-update-{}-{:016x}.tmp",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
 
-    std::fs::write(&tmp_path, &binary).map_err(|err| {
-        format!(
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o755);
+        }
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(&binary)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
             "cannot write update to {} (check directory permissions / systemd ReadWritePaths): {err}",
             tmp_path.display()
-        )
-    })?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let perms = std::fs::Permissions::from_mode(0o755);
-        if let Err(err) = std::fs::set_permissions(&tmp_path, perms) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(format!("cannot chmod update binary: {err}"));
-        }
+        ));
     }
 
     if let Err(err) = std::fs::rename(&tmp_path, &exe_path) {

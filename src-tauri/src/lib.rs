@@ -83,12 +83,100 @@ fn image_response(bytes: Vec<u8>, mime: &'static str) -> tauri::http::Response<V
         .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
 }
 
+fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !v4.is_private()
+                && !v4.is_loopback()
+                && !v4.is_link_local()
+                && !v4.is_broadcast()
+                && !v4.is_unspecified()
+                && !v4.is_multicast()
+                && !v4.is_documentation()
+                // Carrier-grade NAT (RFC 6598): 100.64.0.0/10
+                && !(a == 100 && (64..=127).contains(&b))
+                // "This network" (RFC 1122): 0.0.0.0/8
+                && a != 0
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_public_ip(std::net::IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            !v6.is_loopback()
+                && !v6.is_unspecified()
+                && !v6.is_multicast()
+                // Unique local (fc00::/7)
+                && (seg0 & 0xfe00) != 0xfc00
+                // Link-local unicast (fe80::/10)
+                && (seg0 & 0xffc0) != 0xfe80
+        }
+    }
+}
+
+async fn validate_public_external_url(raw: &str) -> Option<url::Url> {
+    let parsed = url::Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let bare_host = host.trim_matches(['[', ']']);
+    if bare_host.eq_ignore_ascii_case("localhost") || bare_host.ends_with(".localhost") {
+        return None;
+    }
+    if let Ok(ip) = bare_host.parse::<std::net::IpAddr>() {
+        return is_public_ip(ip).then_some(parsed);
+    }
+    let port = parsed.port_or_known_default()?;
+    let addrs = tokio::net::lookup_host((bare_host, port)).await.ok()?;
+    let mut saw_any = false;
+    for addr in addrs {
+        saw_any = true;
+        if !is_public_ip(addr.ip()) {
+            return None;
+        }
+    }
+    saw_any.then_some(parsed)
+}
+
+/// Fetch an external image URL, rejecting non-public targets (SSRF protection)
+/// and re-validating redirects.
+async fn fetch_external_image(url: &str) -> Option<(Vec<u8>, &'static str)> {
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("hush/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let mut current = validate_public_external_url(url).await?;
+    for _ in 0..=3 {
+        let response = client.get(current.clone()).send().await.ok()?;
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)?
+                .to_str()
+                .ok()?;
+            let next = current.join(location).ok()?;
+            current = validate_public_external_url(next.as_str()).await?;
+            continue;
+        }
+        return read_image_response(response).await;
+    }
+    None
+}
+
 /// Fetch an image with a hard size cap and timeout. The MIME type is sniffed
 /// from the bytes, so a server cannot get HTML/SVG served from this scheme.
 async fn fetch_image(http: &reqwest::Client, url: &str) -> Option<(Vec<u8>, &'static str)> {
+    let response = http.get(url).send().await.ok()?;
+    read_image_response(response).await
+}
+
+async fn read_image_response(response: reqwest::Response) -> Option<(Vec<u8>, &'static str)> {
     use futures_util::StreamExt;
 
-    let response = http.get(url).send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
@@ -166,23 +254,38 @@ pub fn run() {
                     .and_then(|value| value.parse::<u32>().ok())
                     .map(|value| value.clamp(32, 2048));
                 let cover_id = parts.next().and_then(playback::decode_hex);
-                match (size, cover_id) {
-                    (Some(size), Some(cover_id)) => Some(Target::Cover { size, cover_id }),
-                    _ => None,
-                }
+                let (Some(size), Some(cover_id)) = (size, cover_id) else {
+                    responder.respond(http_response(StatusCode::BAD_REQUEST, &[]));
+                    return;
+                };
+                Target::Cover { size, cover_id }
             } else if let Some(rest) = path.strip_prefix("external/") {
-                playback::decode_hex(rest).and_then(|url| match url::Url::parse(&url) {
-                    Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {
-                        Some(Target::External { url })
-                    }
-                    _ => None,
-                })
+                let Some(url) =
+                    playback::decode_hex(rest).and_then(|url| match url::Url::parse(&url) {
+                        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => Some(url),
+                        _ => None,
+                    })
+                else {
+                    responder.respond(http_response(StatusCode::BAD_REQUEST, &[]));
+                    return;
+                };
+                Target::External { url }
             } else {
-                None
-            };
-
-            let Some(target) = target else {
-                responder.respond(http_response(StatusCode::BAD_REQUEST, &[]));
+                let artist_images = state.artist_images.clone();
+                tauri::async_runtime::spawn(async move {
+                    let cached = tauri::async_runtime::spawn_blocking(move || {
+                        artist_images.read_cached(&path)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    match cached.and_then(|(bytes, _)| {
+                        cover_cache::sniff_image_mime(&bytes).map(|mime| (bytes, mime))
+                    }) {
+                        Some((bytes, mime)) => responder.respond(image_response(bytes, mime)),
+                        None => responder.respond(http_response(StatusCode::NOT_FOUND, &[])),
+                    }
+                });
                 return;
             };
 
@@ -212,17 +315,20 @@ pub fn run() {
                     return;
                 }
 
-                let source_url = match &target {
-                    Target::Cover { size, cover_id } => server::build(&settings, http.clone())
-                        .ok()
-                        .map(|client| client.cover_url(cover_id, *size)),
-                    Target::External { url } => Some(url.clone()),
+                let fetched = match &target {
+                    Target::Cover { size, cover_id } => {
+                        let Some(source_url) = server::build(&settings, http.clone())
+                            .ok()
+                            .map(|client| client.cover_url(cover_id, *size))
+                        else {
+                            responder.respond(http_response(StatusCode::NOT_FOUND, &[]));
+                            return;
+                        };
+                        fetch_image(&http, &source_url).await
+                    }
+                    Target::External { url } => fetch_external_image(url).await,
                 };
-                let Some(source_url) = source_url else {
-                    responder.respond(http_response(StatusCode::NOT_FOUND, &[]));
-                    return;
-                };
-                let Some((bytes, mime)) = fetch_image(&http, &source_url).await else {
+                let Some((bytes, mime)) = fetched else {
                     responder.respond(http_response(StatusCode::NOT_FOUND, &[]));
                     return;
                 };

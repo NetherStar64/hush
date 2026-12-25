@@ -575,9 +575,11 @@ impl Controller {
         let (outbound_tx, outbound_rx) = tokio::sync::mpsc::unbounded_channel();
         self.connection = Some(outbound_tx);
         let events = self.events_tx.clone();
+        let relay_token = Some(self.config.get().session_relay_token.trim().to_string())
+            .filter(|t| !t.is_empty());
 
         tokio::spawn(async move {
-            connection_task(url, initial, outbound_rx, events, generation).await;
+            connection_task(url, relay_token, initial, outbound_rx, events, generation).await;
         });
     }
 
@@ -1269,12 +1271,58 @@ fn install_listeners(
 
 async fn connection_task(
     url: String,
+    relay_token: Option<String>,
     initial: Vec<ClientMessage>,
     mut outbound: UnboundedReceiver<ClientMessage>,
     events: UnboundedSender<ConnectionEvent>,
     generation: u64,
 ) {
-    let ws = match tokio_tungstenite::connect_async(&url).await {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+    let mut request = match url.into_client_request() {
+        Ok(req) => req,
+        Err(err) => {
+            let _ = events.send(ConnectionEvent::Closed(
+                generation,
+                format!("Invalid relay URL: {err}"),
+            ));
+            return;
+        }
+    };
+    if let Some(token) = relay_token {
+        let ts = hush_session_protocol::unix_timestamp_secs();
+        let path = request.uri().path();
+        let sig = hush_session_protocol::sign_request(&token, ts, "GET", path);
+        let ts_val = match HeaderValue::from_str(&ts.to_string()) {
+            Ok(v) => v,
+            Err(_) => {
+                let _ = events.send(ConnectionEvent::Closed(
+                    generation,
+                    "Could not encode auth timestamp.".to_string(),
+                ));
+                return;
+            }
+        };
+        let sig_val = match HeaderValue::from_str(&sig) {
+            Ok(v) => v,
+            Err(_) => {
+                let _ = events.send(ConnectionEvent::Closed(
+                    generation,
+                    "Could not encode auth signature.".to_string(),
+                ));
+                return;
+            }
+        };
+        request
+            .headers_mut()
+            .insert(hush_session_protocol::AUTH_TIMESTAMP_HEADER, ts_val);
+        request
+            .headers_mut()
+            .insert(hush_session_protocol::AUTH_SIGNATURE_HEADER, sig_val);
+    }
+
+    let ws = match tokio_tungstenite::connect_async(request).await {
         Ok((ws, _)) => ws,
         Err(err) => {
             let _ = events.send(ConnectionEvent::Closed(
