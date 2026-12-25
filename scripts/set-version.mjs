@@ -31,10 +31,15 @@ const cargo = readFileSync(cargoPath, "utf8").replace(
 writeFileSync(cargoPath, cargo);
 
 const lockPath = "src-tauri/Cargo.lock";
-const lock = readFileSync(lockPath, "utf8").replace(
-  /(\[\[package\]\]\r?\nname = "hush"\r?\nversion = ")[^"]*(")/,
-  `$1${version}$2`,
-);
+let lock = readFileSync(lockPath, "utf8");
+for (const name of ["hush", "hush-session-protocol"]) {
+  lock = lock.replace(
+    new RegExp(
+      `(\\[\\[package\\]\\]\\r?\\nname = "${name}"\\r?\\nversion = ")[^"]*(")`,
+    ),
+    `$1${version}$2`,
+  );
+}
 writeFileSync(lockPath, lock);
 
 // Keep the self-hosted relay in sync with the app release.

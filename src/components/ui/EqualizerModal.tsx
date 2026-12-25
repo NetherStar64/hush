@@ -428,8 +428,12 @@ export function EqualizerModal() {
           livePushTimerRef.current = null;
         }
         lastLivePushRef.current = performance.now();
-        void api.playerSetEq(next).catch(() => {});
-        void patchSettings({ eq: next }).catch(() => {});
+        void api.playerSetEq(next).catch((err: unknown) => {
+          usePlayer.getState().reportError(String(err));
+        });
+        void patchSettings({ eq: next }).catch((err: unknown) => {
+          usePlayer.getState().reportError(String(err));
+        });
         return;
       }
 
