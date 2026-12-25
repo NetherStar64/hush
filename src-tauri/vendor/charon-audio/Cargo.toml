@@ -31,7 +31,7 @@ rubato = "0.15"
 hound = "3.5"
 flacenc = { version = "0.5", default-features = false, features = ["par"] }
 cpal = { version = "0.15", optional = true }
-ndarray = { version = "0.15", features = ["rayon"] }
+ndarray = { version = "0.17", features = ["rayon"] }
 realfft = "3.5"
 sha2 = { version = "0.10", optional = true }
 rayon = "1.10"
