@@ -2,12 +2,15 @@
 
 All notable changes to hush are documented here.
 
-## [Unreleased]
+## [0.5.2]
 
 ### Security
 
-- **hush-sync auto-updates are now Minisign-signed.** Release binaries are signed with the same key as the desktop app, the signature is required, and the signed version must match the announced release. Unsigned or tampered binaries are never installed. `hush-sync` release assets now include a `.sig` file.
-- The relay throttles room joins, cover uploads, and its public directory per source IP; `HUSH_SYNC_PUBLIC_DIRECTORY=0` removes `/rooms` and `/listeners` entirely, and hush is now private-by-default in the listener directory.
+- **hush-sync auto-updates are now Minisign-signed.** Release binaries are signed with the same key as the desktop app, the signature is required, and the signed version must match the announced release. Unsigned or tampered binaries are never installed. `hush-sync` release assets now include a `.sig` file, and the updater writes temporary files atomically (`create_new`, random suffix, mode `0755` on Unix).
+- **Optional relay authentication (`HUSH_SYNC_TOKEN`):** constant-time verification protects WebSocket upgrades, `POST /cover`, `/rooms`, and `/listeners`, while unauthenticated `/health` returns a minimal `{ok:true}`. Requests use timestamped HMAC-SHA256 signing so the token never crosses the wire. Run `hush-sync --generate-token` to generate a key. The desktop app stores the token in the OS keyring (`session-relay-token`, never in `settings.json`) and warns in Settings → Listen Together if used over non-loopback `ws://` or `http://`.
+- The relay throttles room creation, joins (`Join` and `JoinUser`), cover uploads, and its public directory per source IP; `HUSH_SYNC_PUBLIC_DIRECTORY=0` removes `/rooms` and `/listeners` entirely, and hush is now private-by-default in the listener directory.
+- **Public-edge hardening in `hush-sync`:** caps concurrent connections per IP (`16`), tightens header and WebSocket idle timeouts (`5s` / `16 KiB` / `120s`), strictly validates `POST /cover` (rejects `Transfer-Encoding` and missing/duplicate `Content-Length`, sniffs JPEG/PNG/WebP/GIF magic bytes), requires a 32-char lowercase hex token and sets `Referrer-Policy`/`CSP` headers on `GET`/`HEAD /cover/{token}`, and bounds the rate-limiter map size.
+- Additional hardening: fixed relay `JoinUser` isolation, room auth headers, and SSRF protection in the image proxy; restricted `openExternalUrl` to `https:`; and added SHA-256 checksum verification for downloaded Discogs-EffNet and Whisper ML models.
 - Images proxied via `hushimg://` (cover art and server-provided artist images) are streamed with an 8 MB cap, a timeout, and type sniffing, so a mislabeled response can never be served as HTML/SVG, and oversized bodies cannot exhaust memory.
 - The WebView Content-Security-Policy no longer allows remote `connect-src`, and remote images are proxied through Rust, so the WebView never contacts a remote origin.
 - Lyrics import/export commands re-validate user-selected paths (absolute, expected extension, regular file, size cap, no symlinks), so the WebView cannot use them to read or clobber arbitrary files.
@@ -23,6 +26,11 @@ All notable changes to hush are documented here.
 - The player bar now sizes itself with container queries, so its layout follows the bar's width rather than the window's.
 - The seek timeline is centred in the player bar (equal side columns).
 - Seek sliders expose `aria-valuetext`, so screen readers announce a time instead of raw seconds.
+- Updated major dependencies including Tauri `2.13.1`, TypeScript `~7.0.2`, `sha2` `0.11`, `base64` `0.23`, `rand` `0.10`, `libloading` `0.9`, and `ndarray` `0.17` (including vendored `charon-audio`), along with GitHub Actions updates.
+
+### Fixed
+
+- Restored the `hushimg://` fallback for locally cached artist images (with MIME sniffing).
 
 ## [0.5.1]
 
@@ -48,7 +56,7 @@ All notable changes to hush are documented here.
 - Linux CUDA packaging includes the CUDA providers on Arch and detects cuDNN 9.
 - Fixed stale drag state in the queue and track lists, unnecessary EQ and lyrics wakeups, and races in artist-image and embedding persistence.
 
-## \[0.5.0\]
+## [0.5.0]
 
 ### Added
 
@@ -73,7 +81,7 @@ All notable changes to hush are documented here.
 - A Rewind banner on the home page that appears once per day when listening stats are available.
 - A queue toggle in the fullscreen player, with the queue panel sized to fit the fullscreen view.
 
-## \[0.4.8\]
+## [0.4.8]
 
 ### Added
 
