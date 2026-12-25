@@ -20,6 +20,7 @@ All notable changes to hush are documented here.
 
 - On-disk cover-art cache (bounded, content-addressed) so artwork is not re-fetched and re-decoded every launch, plus a proxy for server-provided artist images.
 - A rotating, timestamped log file (`hush.log` in the app log directory) replaces `eprintln!` diagnostics that were invisible in release builds; set `HUSH_LOG=off|error|warn|info|debug|trace` to control verbosity.
+- Restored the top-level **Genres** view (sidebar and `Ctrl+K` command palette) and made the album header's genre label clickable.
 
 ### Changed
 
