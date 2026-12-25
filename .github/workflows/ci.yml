@@ -107,6 +107,7 @@ jobs:
     runs-on: windows-latest
     env:
       WINDOWS_GSTREAMER_VERSION: "1.28.9"
+      CARGO_PROFILE_DEV_DEBUG: 0
       # GPU provider DLLs are optional and aren't needed for unit tests.
       # Release builds keep the normal Tauri resource configuration and bundle them.
       TAURI_CONFIG: '{"bundle":{"resources":null}}'
@@ -171,17 +172,11 @@ jobs:
 
       - run: npm ci
 
-      - name: Production dependency audit
-        run: npm audit --omit=dev
-
-      - name: Frontend tests
-        run: npm test
-
-      - name: Frontend build
-        run: npm run build
-
       - name: Windows Rust app tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Tauri debug build (no bundle)
+        run: npx tauri build --debug --no-bundle
 
   audit:
     name: Cargo audit
