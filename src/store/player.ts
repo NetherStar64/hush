@@ -182,7 +182,9 @@ function maybeSubmitScrobble(): void {
       hour: startedAt.getHours(),
       weekday: startedAt.getDay(),
     };
-    void api.recordListen(event).catch(() => {});
+    void api.recordListen(event).catch((err: unknown) => {
+      console.warn("[hush] Failed to record listen:", err);
+    });
   }
 
   if (finished.elapsedMs >= SCROBBLE_THRESHOLD_MS) {
@@ -214,7 +216,9 @@ function persistSession(get: () => PlayerStore): void {
     repeat: state.repeat,
     savedAt: sessionLastSavedAt,
   };
-  void api.savePlayerSession(session).catch(() => {});
+  void api.savePlayerSession(session).catch((err: unknown) => {
+    console.warn("[hush] Failed to save player session:", err);
+  });
 }
 
 function scheduleSessionSave(get: () => PlayerStore): void {
