@@ -13,7 +13,7 @@ use hush_session_protocol::{
     ClientMessage, Member, PublicListener, PublicRoom, ServerMessage, SessionState, SessionTrack,
     CODE_LEN, MAX_MEMBERS, PROTOCOL_VERSION,
 };
-use rand::Rng;
+use rand::RngExt;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -440,10 +440,10 @@ fn query_param<'a>(path: &'a str, key: &str) -> Option<&'a str> {
 
 fn generate_code(rooms: &HashMap<String, Room>) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     loop {
         let code: String = (0..CODE_LEN)
-            .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
+            .map(|_| ALPHABET[rng.random_range(0..ALPHABET.len())] as char)
             .collect();
         if !rooms.contains_key(&code) {
             return code;
