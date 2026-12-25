@@ -46,6 +46,7 @@ interface HoverReadout {
 const FULL_VIEW: ViewRect = { x0: 0, x1: 1, y0: 0, y1: 1 };
 const MIN_SPAN = 1 / 24;
 const MARGIN = { left: 68, right: 60, top: 24, bottom: 38 };
+const FFT_SIZES = [1024, 2048, 4096, 8192, 16384] as const;
 
 const LOG_FREQ_TICKS = [
   20, 30, 40, 50, 60, 80, 100, 150, 200, 300, 400, 500, 700, 1000, 1500, 2000,
@@ -215,6 +216,7 @@ export function SpectrogramApp() {
     parseInitialTrack(),
   );
   const [scale, setScale] = useState<SpectrogramScale>("log");
+  const [fftSize, setFftSize] = useState<number>(4096);
   const [spec, setSpec] = useState<SpectrogramData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -304,13 +306,14 @@ export function SpectrogramApp() {
     };
   }, []);
 
-  // Fetch spectrogram for the current track & Y scale (scale switches hit the
-  // Rust in-memory cache immediately).
+  // Fetch spectrogram for the current track, FFT size, & Y scale (scale
+  // switches and previously computed FFT sizes hit the Rust in-memory cache).
   useEffect(() => {
     if (!track?.songId) return;
     let cancelled = false;
-    const isInitialForTrack = !spec || spec.scale === scale;
-    if (isInitialForTrack) {
+    const isScaleOnlySwitch =
+      spec !== null && spec.fftSize === fftSize && spec.scale !== scale;
+    if (!isScaleOnlySwitch) {
       setLoading(true);
       setSpec(null);
       offscreenRef.current = null;
@@ -320,15 +323,17 @@ export function SpectrogramApp() {
     setHover(null);
 
     void api
-      .getSpectrogram(track.songId, track.duration ?? null, scale)
+      .getSpectrogram(track.songId, track.duration ?? null, scale, fftSize)
       .then((data) => {
         if (cancelled) return;
         const raw = decodeBase64(data.dataBase64);
         rawRef.current = raw;
         offscreenRef.current = buildOffscreen(data, raw);
         setSpec(data);
-        // Reset vertical zoom when switching scales so frequencies stay intuitive.
-        setView((prev) => ({ x0: prev.x0, x1: prev.x1, y0: 0, y1: 1 }));
+        if (isScaleOnlySwitch) {
+          // Reset vertical zoom when switching scales so frequencies stay intuitive.
+          setView((prev) => ({ x0: prev.x0, x1: prev.x1, y0: 0, y1: 1 }));
+        }
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -348,7 +353,7 @@ export function SpectrogramApp() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [track?.songId, track?.duration, scale, reloadNonce]);
+  }, [track?.songId, track?.duration, scale, fftSize, reloadNonce]);
 
   const zoomBy = useCallback(
     (factor: number, anchorX = 0.5, anchorY = 0.5) => {
@@ -744,6 +749,20 @@ export function SpectrogramApp() {
         ) : null}
 
         <div className={styles.headerControls}>
+          <select
+            className={styles.fftSelect}
+            value={fftSize}
+            onChange={(e) => setFftSize(Number(e.target.value))}
+            aria-label="FFT size"
+            title="FFT window size (larger = sharper frequency resolution, smaller = sharper time resolution)"
+          >
+            {FFT_SIZES.map((size) => (
+              <option key={size} value={size}>
+                FFT {size}
+              </option>
+            ))}
+          </select>
+
           <div
             className={styles.segmented}
             role="group"
@@ -883,6 +902,7 @@ export function SpectrogramApp() {
 
         {spec ? (
           <div className={styles.pills}>
+            <span className={styles.pill}>{spec.fftSize} FFT</span>
             <span className={styles.pill}>
               {spec.scale === "log" ? "Logarithmic" : "Linear"}
             </span>

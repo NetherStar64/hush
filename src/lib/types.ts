@@ -787,6 +787,7 @@ export type SpectrogramScale = "log" | "linear";
 
 export interface SpectrogramData {
   scale: SpectrogramScale;
+  fftSize: number;
   width: number;
   height: number;
   sampleRate: number;

@@ -10,10 +10,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{HushError, Result};
 
-/// FFT window size. 4096 samples gives ~10.8 Hz bin spacing at 44.1 kHz,
+/// Default FFT window size. 4096 samples gives ~10.8 Hz bin spacing at 44.1 kHz,
 /// providing clean low-frequency resolution on a logarithmic Y axis and crisp
 /// high-frequency detail on a linear Y axis.
-const FFT_SIZE: usize = 4096;
+pub const DEFAULT_FFT_SIZE: usize = 4096;
+/// Supported power-of-two FFT sizes.
+const VALID_FFT_SIZES: [usize; 5] = [1024, 2048, 4096, 8192, 16384];
+
+/// Clamp an optional FFT size request to one of the supported powers of two.
+pub fn normalize_fft_size(requested: Option<usize>) -> usize {
+    let Some(size) = requested else {
+        return DEFAULT_FFT_SIZE;
+    };
+    *VALID_FFT_SIZES
+        .iter()
+        .min_by_key(|&&candidate| candidate.abs_diff(size))
+        .unwrap_or(&DEFAULT_FFT_SIZE)
+}
 /// Number of frequency rows in each output grid.
 const FREQ_BINS: usize = 512;
 /// Target maximum number of time columns in each output grid.
@@ -48,6 +61,7 @@ pub enum FreqScale {
 #[serde(rename_all = "camelCase")]
 pub struct SpectrogramData {
     pub scale: FreqScale,
+    pub fft_size: usize,
     pub width: usize,
     pub height: usize,
     pub sample_rate: u32,
@@ -77,28 +91,38 @@ impl SpectrogramPair {
     }
 }
 
-static CACHE: OnceLock<Mutex<HashMap<String, SpectrogramPair>>> = OnceLock::new();
+static CACHE: OnceLock<Mutex<HashMap<(String, usize), SpectrogramPair>>> = OnceLock::new();
 
-pub fn get_cached(track_id: &str, scale: FreqScale) -> Option<SpectrogramData> {
+pub fn get_cached(track_id: &str, fft_size: usize, scale: FreqScale) -> Option<SpectrogramData> {
     let cache = CACHE.get()?;
-    cache.lock().ok()?.get(track_id).map(|pair| pair.get(scale))
+    cache
+        .lock()
+        .ok()?
+        .get(&(track_id.to_string(), fft_size))
+        .map(|pair| pair.get(scale))
 }
 
-pub fn store_cached(track_id: String, pair: SpectrogramPair) {
+pub fn store_cached(track_id: String, fft_size: usize, pair: SpectrogramPair) {
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= MAX_CACHE_ENTRIES && !guard.contains_key(&track_id) {
+        let key = (track_id, fft_size);
+        if guard.len() >= MAX_CACHE_ENTRIES && !guard.contains_key(&key) {
             if let Some(first) = guard.keys().next().cloned() {
                 guard.remove(&first);
             }
         }
-        guard.insert(track_id, pair);
+        guard.insert(key, pair);
     }
 }
 
 /// Decode `uri` at its native sample rate via GStreamer and compute both
 /// logarithmic- and linear-frequency dBFS spectrograms in a single pass.
-pub fn compute_spectrogram(uri: &str, duration_hint: Option<f64>) -> Result<SpectrogramPair> {
+pub fn compute_spectrogram(
+    uri: &str,
+    duration_hint: Option<f64>,
+    fft_size: usize,
+) -> Result<SpectrogramPair> {
+    let fft_size = normalize_fft_size(Some(fft_size));
     gst::init().map_err(|err| HushError::Other(format!("GStreamer init failed: {err}")))?;
 
     let source = gst::ElementFactory::make("uridecodebin")
@@ -148,7 +172,7 @@ pub fn compute_spectrogram(uri: &str, duration_hint: Option<f64>) -> Result<Spec
         }
     });
 
-    let analyzer = Arc::new(Mutex::new(AnalyzerState::new(duration_hint)));
+    let analyzer = Arc::new(Mutex::new(AnalyzerState::new(duration_hint, fft_size)));
     let analyzer_probe = Arc::clone(&analyzer);
 
     let src_pad = filter
@@ -224,12 +248,13 @@ enum BinRow {
 
 struct AnalyzerState {
     initialized: bool,
+    fft_size: usize,
     sample_rate: u32,
     channels: u32,
     duration_hint: Option<f64>,
     hop_samples: usize,
     total_samples: u64,
-    /// Sliding mono sample buffer of up to `FFT_SIZE` samples.
+    /// Sliding mono sample buffer of up to `fft_size` samples.
     ring: Vec<f32>,
     samples_since_fft: usize,
     /// Stored quantized columns for logarithmic and linear scales (row 0 = min_freq).
@@ -254,10 +279,11 @@ struct AnalyzerState {
 }
 
 impl AnalyzerState {
-    fn new(duration_hint: Option<f64>) -> Self {
-        let window: Vec<f32> = (0..FFT_SIZE)
+    fn new(duration_hint: Option<f64>, fft_size: usize) -> Self {
+        let fft_size = normalize_fft_size(Some(fft_size));
+        let window: Vec<f32> = (0..fft_size)
             .map(|n| {
-                0.5 * (1.0 - (2.0 * std::f32::consts::PI * n as f32 / (FFT_SIZE - 1) as f32).cos())
+                0.5 * (1.0 - (2.0 * std::f32::consts::PI * n as f32 / (fft_size - 1) as f32).cos())
             })
             .collect();
         let window_sum: f32 = window.iter().sum();
@@ -266,16 +292,17 @@ impl AnalyzerState {
         let norm = 2.0 / window_sum.max(1.0);
 
         let mut planner = FftPlanner::<f32>::new();
-        let fft = planner.plan_fft_forward(FFT_SIZE);
+        let fft = planner.plan_fft_forward(fft_size);
 
         Self {
             initialized: false,
+            fft_size,
             sample_rate: 44_100,
             channels: 2,
             duration_hint,
-            hop_samples: FFT_SIZE / 2,
+            hop_samples: fft_size / 2,
             total_samples: 0,
-            ring: Vec::with_capacity(FFT_SIZE),
+            ring: Vec::with_capacity(fft_size),
             samples_since_fft: 0,
             log_columns: Vec::with_capacity(MAX_COLS + 64),
             linear_columns: Vec::with_capacity(MAX_COLS + 64),
@@ -286,8 +313,8 @@ impl AnalyzerState {
             window,
             norm,
             fft,
-            fft_buf: vec![Complex::new(0.0, 0.0); FFT_SIZE],
-            mag_buf: vec![0.0f32; FFT_SIZE / 2 + 1],
+            fft_buf: vec![Complex::new(0.0, 0.0); fft_size],
+            mag_buf: vec![0.0f32; fft_size / 2 + 1],
             log_map: Vec::new(),
             linear_map: Vec::new(),
         }
@@ -296,15 +323,15 @@ impl AnalyzerState {
     fn init(&mut self, sample_rate: u32, channels: u32) {
         self.sample_rate = sample_rate;
         self.channels = channels;
-        self.log_map = build_log_map(sample_rate, FFT_SIZE, FREQ_BINS);
-        self.linear_map = build_linear_map(sample_rate, FFT_SIZE, FREQ_BINS);
+        self.log_map = build_log_map(sample_rate, self.fft_size, FREQ_BINS);
+        self.linear_map = build_linear_map(sample_rate, self.fft_size, FREQ_BINS);
 
         if let Some(dur) = self.duration_hint.filter(|d| *d > 0.5 && d.is_finite()) {
             let est_samples = (dur * sample_rate as f64) as usize;
-            let desired_hop = (est_samples / MAX_COLS).max(FFT_SIZE / 4);
+            let desired_hop = (est_samples / MAX_COLS).max(self.fft_size / 4);
             self.hop_samples = desired_hop.clamp(512, est_samples.max(512));
         } else {
-            self.hop_samples = FFT_SIZE / 2;
+            self.hop_samples = self.fft_size / 2;
         }
         self.initialized = true;
     }
@@ -336,9 +363,9 @@ impl AnalyzerState {
 
     fn push_sample(&mut self, sample: f32) {
         self.total_samples += 1;
-        if self.ring.len() < FFT_SIZE {
+        if self.ring.len() < self.fft_size {
             self.ring.push(sample);
-            if self.ring.len() == FFT_SIZE {
+            if self.ring.len() == self.fft_size {
                 self.process_frame();
                 self.samples_since_fft = 0;
             }
@@ -348,7 +375,7 @@ impl AnalyzerState {
         self.ring.push(sample);
         self.samples_since_fft += 1;
         if self.samples_since_fft >= self.hop_samples {
-            let drain = self.ring.len() - FFT_SIZE;
+            let drain = self.ring.len() - self.fft_size;
             if drain > 0 {
                 self.ring.drain(0..drain);
             }
@@ -364,7 +391,7 @@ impl AnalyzerState {
         }
         self.fft.process(&mut self.fft_buf);
 
-        let nyquist_bin = FFT_SIZE / 2;
+        let nyquist_bin = self.fft_size / 2;
         for (k, mag) in self.mag_buf.iter_mut().enumerate() {
             let c = self.fft_buf[k];
             let scale = if k == 0 || k == nyquist_bin {
@@ -416,7 +443,7 @@ impl AnalyzerState {
             return Err(HushError::Other("No audio samples decoded.".into()));
         }
         if self.log_columns.is_empty() && !self.ring.is_empty() {
-            while self.ring.len() < FFT_SIZE {
+            while self.ring.len() < self.fft_size {
                 self.ring.push(0.0);
             }
             self.process_frame();
@@ -432,6 +459,7 @@ impl AnalyzerState {
 
         let log = pack_columns(
             FreqScale::Log,
+            self.fft_size,
             &self.log_columns,
             self.sample_rate,
             self.channels,
@@ -441,6 +469,7 @@ impl AnalyzerState {
         );
         let linear = pack_columns(
             FreqScale::Linear,
+            self.fft_size,
             &self.linear_columns,
             self.sample_rate,
             self.channels,
@@ -501,6 +530,7 @@ fn compact_halve(columns: &[Vec<u8>]) -> Vec<Vec<u8>> {
 
 fn pack_columns(
     scale: FreqScale,
+    fft_size: usize,
     columns: &[Vec<u8>],
     sample_rate: u32,
     channels: u32,
@@ -532,6 +562,7 @@ fn pack_columns(
 
     SpectrogramData {
         scale,
+        fft_size,
         width: out_width,
         height: out_height,
         sample_rate,
@@ -657,66 +688,79 @@ mod tests {
     }
 
     #[test]
+    fn normalize_fft_size_clamps_to_valid_powers_of_two() {
+        assert_eq!(normalize_fft_size(None), DEFAULT_FFT_SIZE);
+        assert_eq!(normalize_fft_size(Some(512)), 1024);
+        assert_eq!(normalize_fft_size(Some(2048)), 2048);
+        assert_eq!(normalize_fft_size(Some(4000)), 4096);
+        assert_eq!(normalize_fft_size(Some(32768)), 16384);
+    }
+
+    #[test]
     fn analyzer_detects_full_scale_sine_on_log_and_linear_scales() {
         let sample_rate = 44_100u32;
         let freq = 1_000.0f32;
-        let mut state = AnalyzerState::new(Some(1.0));
-        state.init(sample_rate, 1);
+        for fft_size in [2048usize, 4096usize] {
+            let mut state = AnalyzerState::new(Some(1.0), fft_size);
+            state.init(sample_rate, 1);
 
-        for n in 0..sample_rate as usize {
-            let t = n as f32 / sample_rate as f32;
-            state.push_sample((2.0 * std::f32::consts::PI * freq * t).sin());
-        }
-
-        let pair = state.finalize().expect("spectrogram pair");
-        assert_eq!(pair.log.scale, FreqScale::Log);
-        assert_eq!(pair.linear.scale, FreqScale::Linear);
-        assert_eq!(pair.log.height, FREQ_BINS);
-        assert_eq!(pair.linear.height, FREQ_BINS);
-
-        // Log row check.
-        let ratio = pair.log.max_freq / pair.log.min_freq;
-        let log_pos = (freq as f64 / pair.log.min_freq).ln() / ratio.ln();
-        let expected_log_row = ((1.0 - log_pos) * FREQ_BINS as f64).round() as usize;
-
-        let mut best_log_row = 0usize;
-        let mut best_log_val = 0u8;
-        for src_y in 0..FREQ_BINS {
-            let val = state.log_columns[0][src_y];
-            if val > best_log_val {
-                best_log_val = val;
-                best_log_row = FREQ_BINS - 1 - src_y;
+            for n in 0..sample_rate as usize {
+                let t = n as f32 / sample_rate as f32;
+                state.push_sample((2.0 * std::f32::consts::PI * freq * t).sin());
             }
-        }
-        assert!(
-            best_log_row.abs_diff(expected_log_row) <= 2,
-            "log: expected row {expected_log_row}, got {best_log_row}"
-        );
-        assert!(
-            best_log_val >= 250,
-            "log: expected ~0 dBFS, got {best_log_val}/255"
-        );
 
-        // Linear row check.
-        let lin_pos = freq as f64 / pair.linear.max_freq;
-        let expected_lin_row = ((1.0 - lin_pos) * FREQ_BINS as f64).round() as usize;
+            let pair = state.finalize().expect("spectrogram pair");
+            assert_eq!(pair.log.scale, FreqScale::Log);
+            assert_eq!(pair.linear.scale, FreqScale::Linear);
+            assert_eq!(pair.log.fft_size, fft_size);
+            assert_eq!(pair.linear.fft_size, fft_size);
+            assert_eq!(pair.log.height, FREQ_BINS);
+            assert_eq!(pair.linear.height, FREQ_BINS);
 
-        let mut best_lin_row = 0usize;
-        let mut best_lin_val = 0u8;
-        for src_y in 0..FREQ_BINS {
-            let val = state.linear_columns[0][src_y];
-            if val > best_lin_val {
-                best_lin_val = val;
-                best_lin_row = FREQ_BINS - 1 - src_y;
+            // Log row check.
+            let ratio = pair.log.max_freq / pair.log.min_freq;
+            let log_pos = (freq as f64 / pair.log.min_freq).ln() / ratio.ln();
+            let expected_log_row = ((1.0 - log_pos) * FREQ_BINS as f64).round() as usize;
+
+            let mut best_log_row = 0usize;
+            let mut best_log_val = 0u8;
+            for src_y in 0..FREQ_BINS {
+                let val = state.log_columns[0][src_y];
+                if val > best_log_val {
+                    best_log_val = val;
+                    best_log_row = FREQ_BINS - 1 - src_y;
+                }
             }
+            assert!(
+                best_log_row.abs_diff(expected_log_row) <= 2,
+                "log (fft={fft_size}): expected row {expected_log_row}, got {best_log_row}"
+            );
+            assert!(
+                best_log_val >= 250,
+                "log (fft={fft_size}): expected ~0 dBFS, got {best_log_val}/255"
+            );
+
+            // Linear row check.
+            let lin_pos = freq as f64 / pair.linear.max_freq;
+            let expected_lin_row = ((1.0 - lin_pos) * FREQ_BINS as f64).round() as usize;
+
+            let mut best_lin_row = 0usize;
+            let mut best_lin_val = 0u8;
+            for src_y in 0..FREQ_BINS {
+                let val = state.linear_columns[0][src_y];
+                if val > best_lin_val {
+                    best_lin_val = val;
+                    best_lin_row = FREQ_BINS - 1 - src_y;
+                }
+            }
+            assert!(
+                best_lin_row.abs_diff(expected_lin_row) <= 2,
+                "linear (fft={fft_size}): expected row {expected_lin_row}, got {best_lin_row}"
+            );
+            assert!(
+                best_lin_val >= 250,
+                "linear (fft={fft_size}): expected ~0 dBFS, got {best_lin_val}/255"
+            );
         }
-        assert!(
-            best_lin_row.abs_diff(expected_lin_row) <= 2,
-            "linear: expected row {expected_lin_row}, got {best_lin_row}"
-        );
-        assert!(
-            best_lin_val >= 250,
-            "linear: expected ~0 dBFS, got {best_lin_val}/255"
-        );
     }
 }

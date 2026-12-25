@@ -351,11 +351,13 @@ export const api = {
     id: string,
     duration?: number | null,
     scale: SpectrogramScale = "log",
+    fftSize = 4096,
   ) =>
     invoke<SpectrogramData>("get_spectrogram", {
       id,
       duration: duration ?? null,
       scale,
+      fftSize,
     }),
   emitUiCommand: (action: string, value: string | null = null) =>
     invoke<void>("emit_ui_command", { action, value }),
