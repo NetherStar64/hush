@@ -6,7 +6,7 @@ A calm desktop music player for Navidrome and other Subsonic-compatible servers.
 
 ## Features
 
-- Browse artists, albums, songs, playlists, favorites, and listening history (plus genre pages linked from albums), with paged library views and server-backed search.
+- Browse artists, albums, songs, playlists, favorites, genres, and listening history, with paged library views and server-backed search.
 - Navidrome/OpenSubsonic 5-star ratings on track lists, the player bar, album pages, and the song context menu, with optimistic updates and click-again-to-clear.
 - Queue, shuffle, repeat, gapless playback, ReplayGain (including Smart Auto), parametric EQ with AutoEQ import and per-device profiles, and similar-track radio.
 - Personalized **For You** radio built from local listening history and library metadata. Optional local audio embeddings are experimental and remain opt-in.
