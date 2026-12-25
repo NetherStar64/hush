@@ -174,18 +174,27 @@
   flex-direction: column;
   gap: 16px;
   padding: 16px 18px;
-  border-radius: 14px;
-  background: var(--glass-bg-subtle);
-  border: 1px solid var(--glass-border-subtle);
+  border-radius: 16px;
+  background:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.032) 0%,
+      rgba(255, 255, 255, 0.008) 100%
+    ),
+    rgba(0, 0, 0, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.065);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 6px 18px rgba(0, 0, 0, 0.16);
 }
 .betaGroupTitle {
   font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.1em;
+  font-weight: 660;
+  letter-spacing: 0.11em;
   text-transform: uppercase;
-  color: var(--text-faint);
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border);
+  color: rgba(255, 255, 255, 0.42);
+  padding-bottom: 9px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 .field {
   display: flex;
