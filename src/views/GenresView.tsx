@@ -28,28 +28,35 @@ const SORTS: { value: GenreSort; label: string }[] = [
 const TOP_GENRE_COUNT = 6;
 const MIN_FOR_TOP_SECTION = 8;
 
-const inFlightGenreCovers = new Map<string, Promise<string | null>>();
+const inFlightGenreCoverLists = new Map<string, Promise<string[]>>();
 
-function genreCoverCacheKey(genreName: string): string {
-  return `genre-cover:${genreName.toLowerCase()}`;
+function genreCoversCacheKey(genreName: string): string {
+  return `genre-covers:${genreName.toLowerCase()}`;
 }
 
-function fetchGenreCoverId(genreName: string): Promise<string | null> {
-  const key = genreCoverCacheKey(genreName);
-  const existing = inFlightGenreCovers.get(key);
+function fetchGenreCoverIds(genreName: string): Promise<string[]> {
+  const key = genreCoversCacheKey(genreName);
+  const cached = dataCache.get<string[]>(key);
+  if (cached !== undefined) return Promise.resolve(cached);
+  const existing = inFlightGenreCoverLists.get(key);
   if (existing) return existing;
   const req = api
-    .getAlbumsByGenre(genreName, 1)
+    .getAlbumsByGenre(genreName, 12)
     .then((albums) => {
-      const coverId = albums[0]?.coverArt ?? null;
-      dataCache.set(key, coverId ?? "");
-      return coverId;
+      const ids: string[] = [];
+      for (const album of albums) {
+        if (album.coverArt && !ids.includes(album.coverArt)) {
+          ids.push(album.coverArt);
+        }
+      }
+      dataCache.set(key, ids);
+      return ids;
     })
-    .catch(() => null)
+    .catch(() => [] as string[])
     .finally(() => {
-      inFlightGenreCovers.delete(key);
+      inFlightGenreCoverLists.delete(key);
     });
-  inFlightGenreCovers.set(key, req);
+  inFlightGenreCoverLists.set(key, req);
   return req;
 }
 
@@ -80,35 +87,15 @@ function formatGenreMeta(genre: Genre): string {
 
 function GenreCard({
   genre,
+  coverId,
   featured = false,
   index,
 }: {
   genre: Genre;
+  coverId: string | null;
   featured?: boolean;
   index: number;
 }) {
-  const cacheKey = genreCoverCacheKey(genre.value);
-  const [coverId, setCoverId] = useState<string | null>(() => {
-    const cached = dataCache.get<string>(cacheKey);
-    if (cached === undefined) return null;
-    return cached || null;
-  });
-
-  useEffect(() => {
-    let cancelled = false;
-    const cached = dataCache.get<string>(cacheKey);
-    if (cached !== undefined) {
-      setCoverId(cached || null);
-      return;
-    }
-    fetchGenreCoverId(genre.value).then((id) => {
-      if (!cancelled) setCoverId(id);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [genre.value, cacheKey]);
-
   const hue = genreHue(genre.value);
   const meta = formatGenreMeta(genre);
   const cardStyle = {
@@ -124,7 +111,7 @@ function GenreCard({
     >
       {coverId ? (
         <div className={styles.genreCardArt} aria-hidden="true">
-          <Artwork coverId={coverId} size={featured ? 400 : 240} rounded="sm" />
+          <Artwork coverId={coverId} size={featured ? 600 : 400} rounded="sm" />
         </div>
       ) : null}
       <div className={styles.genreCardScrim} aria-hidden="true" />
@@ -165,6 +152,69 @@ export function GenresView() {
       return a.value.localeCompare(b.value);
     });
   }, [state.data, term, sort]);
+
+  // Fetch candidate covers per genre and assign unique artwork in display order
+  // so neighboring genres (like Hip-Hop/Rap or Soul/R&B) don't repeat covers.
+  const [coverCandidates, setCoverCandidates] = useState<
+    Record<string, string[]>
+  >({});
+
+  useEffect(() => {
+    if (!configured || !sortedGenres.length) return;
+    let cancelled = false;
+    const missing = sortedGenres.filter(
+      (genre) => coverCandidates[genre.value] === undefined,
+    );
+    if (!missing.length) return;
+
+    // Seed immediately from cache for instant render on revisit.
+    const fromCache: Record<string, string[]> = {};
+    const toFetch: Genre[] = [];
+    for (const genre of missing) {
+      const cached = dataCache.get<string[]>(genreCoversCacheKey(genre.value));
+      if (cached !== undefined) {
+        fromCache[genre.value] = cached;
+      } else {
+        toFetch.push(genre);
+      }
+    }
+    if (Object.keys(fromCache).length) {
+      setCoverCandidates((prev) => ({ ...prev, ...fromCache }));
+    }
+    if (!toFetch.length) return;
+
+    void Promise.all(
+      toFetch.map((genre) =>
+        fetchGenreCoverIds(genre.value).then((ids) => ({
+          name: genre.value,
+          ids,
+        })),
+      ),
+    ).then((results) => {
+      if (cancelled) return;
+      setCoverCandidates((prev) => {
+        const next = { ...prev };
+        for (const { name, ids } of results) next[name] = ids;
+        return next;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [configured, sortedGenres, coverCandidates]);
+
+  const assignedCovers = useMemo(() => {
+    const used = new Set<string>();
+    const map = new Map<string, string | null>();
+    for (const genre of sortedGenres) {
+      const candidates = coverCandidates[genre.value] ?? [];
+      const unique = candidates.find((id) => !used.has(id)) ?? candidates[0] ?? null;
+      if (unique) used.add(unique);
+      map.set(genre.value, unique);
+    }
+    return map;
+  }, [sortedGenres, coverCandidates]);
 
   if (!configured) return <NotConfigured />;
 
@@ -230,6 +280,7 @@ export function GenresView() {
                       <GenreCard
                         key={genre.value}
                         genre={genre}
+                        coverId={assignedCovers.get(genre.value) ?? null}
                         featured
                         index={index}
                       />
@@ -246,7 +297,12 @@ export function GenresView() {
                 ) : null}
                 <div className={styles.genreGrid}>
                   {restGenres.map((genre, index) => (
-                    <GenreCard key={genre.value} genre={genre} index={index} />
+                    <GenreCard
+                      key={genre.value}
+                      genre={genre}
+                      coverId={assignedCovers.get(genre.value) ?? null}
+                      index={index}
+                    />
                   ))}
                 </div>
               </section>

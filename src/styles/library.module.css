@@ -771,10 +771,10 @@
 }
 .genreCardArt {
   position: absolute;
-  inset: -12px;
-  opacity: 0.48;
+  inset: 0;
+  opacity: 0.72;
   pointer-events: none;
-  transform: scale(1.04);
+  transform: scale(1);
   transition:
     opacity 240ms ease,
     transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -787,25 +787,32 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  filter: blur(1.5px) saturate(1.12);
+  object-position: center 35%;
 }
 .genreCardFeatured .genreCardArt {
-  opacity: 0.56;
+  opacity: 0.8;
 }
 .genreCard:hover .genreCardArt {
-  opacity: 0.68;
-  transform: scale(1.08);
+  opacity: 0.92;
+  transform: scale(1.04);
 }
 .genreCardScrim {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: linear-gradient(
-    180deg,
-    rgba(10, 10, 12, 0.18) 0%,
-    rgba(10, 10, 12, 0.62) 62%,
-    rgba(10, 10, 12, 0.84) 100%
-  );
+  background:
+    linear-gradient(
+      95deg,
+      rgba(8, 8, 11, 0.78) 0%,
+      rgba(8, 8, 11, 0.38) 55%,
+      rgba(8, 8, 11, 0.14) 100%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(8, 8, 11, 0.08) 0%,
+      rgba(8, 8, 11, 0.36) 52%,
+      rgba(8, 8, 11, 0.82) 100%
+    );
 }
 .genreCardBody {
   position: relative;
