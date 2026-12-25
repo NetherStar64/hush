@@ -6,16 +6,17 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use rustfft::num_complex::Complex;
 use rustfft::FftPlanner;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{HushError, Result};
 
 /// FFT window size. 4096 samples gives ~10.8 Hz bin spacing at 44.1 kHz,
-/// providing clean low-frequency resolution on a logarithmic Y axis.
+/// providing clean low-frequency resolution on a logarithmic Y axis and crisp
+/// high-frequency detail on a linear Y axis.
 const FFT_SIZE: usize = 4096;
-/// Number of logarithmically spaced frequency rows in the output grid.
-const LOG_BINS: usize = 512;
-/// Target maximum number of time columns in the output grid.
+/// Number of frequency rows in each output grid.
+const FREQ_BINS: usize = 512;
+/// Target maximum number of time columns in each output grid.
 const MAX_COLS: usize = 1400;
 /// Floor frequency for the logarithmic Y axis (Hz).
 const MIN_FREQ_HZ: f64 = 20.0;
@@ -24,10 +25,19 @@ const MIN_DB: f32 = -100.0;
 const MAX_DB: f32 = 0.0;
 /// Hard timeout for decoding a single track.
 const DECODE_TIMEOUT: Duration = Duration::from_secs(120);
-/// Maximum cached spectrograms kept in memory.
+/// Maximum cached tracks kept in memory (each stores both log & linear grids).
 const MAX_CACHE_ENTRIES: usize = 6;
 /// Maximum raw FFT frames kept before triggering 2x column merge.
 const MERGE_THRESHOLD: usize = MAX_COLS * 2;
+
+/// Frequency axis scaling mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FreqScale {
+    #[default]
+    Log,
+    Linear,
+}
 
 /// Quantized spectrogram payload returned to the popout viewer.
 ///
@@ -37,6 +47,7 @@ const MERGE_THRESHOLD: usize = MAX_COLS * 2;
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpectrogramData {
+    pub scale: FreqScale,
     pub width: usize,
     pub height: usize,
     pub sample_rate: u32,
@@ -49,14 +60,31 @@ pub struct SpectrogramData {
     pub data_base64: String,
 }
 
-static CACHE: OnceLock<Mutex<HashMap<String, SpectrogramData>>> = OnceLock::new();
-
-pub fn get_cached(track_id: &str) -> Option<SpectrogramData> {
-    let cache = CACHE.get()?;
-    cache.lock().ok()?.get(track_id).cloned()
+/// Cached pair containing both log- and linear-scale grids computed in a single
+/// decode pass so toggling the Y axis in the UI is instantaneous.
+#[derive(Clone)]
+pub struct SpectrogramPair {
+    pub log: SpectrogramData,
+    pub linear: SpectrogramData,
 }
 
-pub fn store_cached(track_id: String, data: SpectrogramData) {
+impl SpectrogramPair {
+    pub fn get(&self, scale: FreqScale) -> SpectrogramData {
+        match scale {
+            FreqScale::Log => self.log.clone(),
+            FreqScale::Linear => self.linear.clone(),
+        }
+    }
+}
+
+static CACHE: OnceLock<Mutex<HashMap<String, SpectrogramPair>>> = OnceLock::new();
+
+pub fn get_cached(track_id: &str, scale: FreqScale) -> Option<SpectrogramData> {
+    let cache = CACHE.get()?;
+    cache.lock().ok()?.get(track_id).map(|pair| pair.get(scale))
+}
+
+pub fn store_cached(track_id: String, pair: SpectrogramPair) {
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut guard) = cache.lock() {
         if guard.len() >= MAX_CACHE_ENTRIES && !guard.contains_key(&track_id) {
@@ -64,13 +92,13 @@ pub fn store_cached(track_id: String, data: SpectrogramData) {
                 guard.remove(&first);
             }
         }
-        guard.insert(track_id, data);
+        guard.insert(track_id, pair);
     }
 }
 
-/// Decode `uri` at its native sample rate via GStreamer and compute a
-/// logarithmic-frequency, dBFS-scaled spectrogram.
-pub fn compute_spectrogram(uri: &str, duration_hint: Option<f64>) -> Result<SpectrogramData> {
+/// Decode `uri` at its native sample rate via GStreamer and compute both
+/// logarithmic- and linear-frequency dBFS spectrograms in a single pass.
+pub fn compute_spectrogram(uri: &str, duration_hint: Option<f64>) -> Result<SpectrogramPair> {
     gst::init().map_err(|err| HushError::Other(format!("GStreamer init failed: {err}")))?;
 
     let source = gst::ElementFactory::make("uridecodebin")
@@ -186,6 +214,14 @@ pub fn compute_spectrogram(uri: &str, duration_hint: Option<f64>) -> Result<Spec
     state.finalize()
 }
 
+#[derive(Clone, Copy)]
+enum BinRow {
+    /// Range spans multiple FFT bins; take max over `[start..=end]`.
+    Range { start: usize, end: usize },
+    /// Range is narrower than one bin; linearly interpolate `idx` and `idx + 1`.
+    Lerp { idx: usize, frac: f32 },
+}
+
 struct AnalyzerState {
     initialized: bool,
     sample_rate: u32,
@@ -196,12 +232,14 @@ struct AnalyzerState {
     /// Sliding mono sample buffer of up to `FFT_SIZE` samples.
     ring: Vec<f32>,
     samples_since_fft: usize,
-    /// Stored quantized columns, each length `LOG_BINS` (row 0 = min_freq).
-    columns: Vec<Vec<u8>>,
+    /// Stored quantized columns for logarithmic and linear scales (row 0 = min_freq).
+    log_columns: Vec<Vec<u8>>,
+    linear_columns: Vec<Vec<u8>>,
     /// Merge stride when frames exceed `MERGE_THRESHOLD` (doubled each merge).
     merge_factor: usize,
-    /// Accumulator for merging `merge_factor` consecutive FFT frames (max-hold).
-    merge_buf: Vec<u8>,
+    /// Accumulators for merging `merge_factor` consecutive FFT frames (max-hold).
+    log_merge_buf: Vec<u8>,
+    linear_merge_buf: Vec<u8>,
     merge_count: usize,
     /// Precomputed Hann window and coherent gain normalization factor.
     window: Vec<f32>,
@@ -210,16 +248,9 @@ struct AnalyzerState {
     fft: Arc<dyn rustfft::Fft<f32>>,
     fft_buf: Vec<Complex<f32>>,
     mag_buf: Vec<f32>,
-    /// Precomputed logarithmic frequency bin bounds (indices into `mag_buf`).
-    log_map: Vec<LogRow>,
-}
-
-#[derive(Clone, Copy)]
-enum LogRow {
-    /// Range spans multiple FFT bins; take max over `[start..=end]`.
-    Range { start: usize, end: usize },
-    /// Range is narrower than one bin; linearly interpolate `idx` and `idx + 1`.
-    Lerp { idx: usize, frac: f32 },
+    /// Precomputed frequency bin bounds for both scales.
+    log_map: Vec<BinRow>,
+    linear_map: Vec<BinRow>,
 }
 
 impl AnalyzerState {
@@ -246,9 +277,11 @@ impl AnalyzerState {
             total_samples: 0,
             ring: Vec::with_capacity(FFT_SIZE),
             samples_since_fft: 0,
-            columns: Vec::with_capacity(MAX_COLS + 64),
+            log_columns: Vec::with_capacity(MAX_COLS + 64),
+            linear_columns: Vec::with_capacity(MAX_COLS + 64),
             merge_factor: 1,
-            merge_buf: vec![0u8; LOG_BINS],
+            log_merge_buf: vec![0u8; FREQ_BINS],
+            linear_merge_buf: vec![0u8; FREQ_BINS],
             merge_count: 0,
             window,
             norm,
@@ -256,18 +289,19 @@ impl AnalyzerState {
             fft_buf: vec![Complex::new(0.0, 0.0); FFT_SIZE],
             mag_buf: vec![0.0f32; FFT_SIZE / 2 + 1],
             log_map: Vec::new(),
+            linear_map: Vec::new(),
         }
     }
 
     fn init(&mut self, sample_rate: u32, channels: u32) {
         self.sample_rate = sample_rate;
         self.channels = channels;
-        self.log_map = build_log_map(sample_rate, FFT_SIZE, LOG_BINS);
+        self.log_map = build_log_map(sample_rate, FFT_SIZE, FREQ_BINS);
+        self.linear_map = build_linear_map(sample_rate, FFT_SIZE, FREQ_BINS);
 
         if let Some(dur) = self.duration_hint.filter(|d| *d > 0.5 && d.is_finite()) {
             let est_samples = (dur * sample_rate as f64) as usize;
             let desired_hop = (est_samples / MAX_COLS).max(FFT_SIZE / 4);
-            // Keep hop reasonable so short tracks still have dense frames.
             self.hop_samples = desired_hop.clamp(512, est_samples.max(512));
         } else {
             self.hop_samples = FFT_SIZE / 2;
@@ -311,8 +345,6 @@ impl AnalyzerState {
             return;
         }
 
-        // Append to ring buffer and shift in blocks of `hop_samples` to avoid
-        // O(N) memmove on every single sample.
         self.ring.push(sample);
         self.samples_since_fft += 1;
         if self.samples_since_fft >= self.hop_samples {
@@ -343,28 +375,18 @@ impl AnalyzerState {
             *mag = (c.re * c.re + c.im * c.im).sqrt() * scale;
         }
 
-        for (row_idx, row) in self.log_map.iter().enumerate() {
-            let mag = match *row {
-                LogRow::Range { start, end } => {
-                    let mut peak = 0.0f32;
-                    for &m in &self.mag_buf[start..=end] {
-                        if m > peak {
-                            peak = m;
-                        }
-                    }
-                    peak
-                }
-                LogRow::Lerp { idx, frac } => {
-                    let a = self.mag_buf[idx];
-                    let b = self.mag_buf[(idx + 1).min(nyquist_bin)];
-                    a + (b - a) * frac
-                }
-            };
-            let q = mag_to_u8(mag);
-            if q > self.merge_buf[row_idx] {
-                self.merge_buf[row_idx] = q;
-            }
-        }
+        sample_rows(
+            &self.mag_buf,
+            &self.log_map,
+            nyquist_bin,
+            &mut self.log_merge_buf,
+        );
+        sample_rows(
+            &self.mag_buf,
+            &self.linear_map,
+            nyquist_bin,
+            &mut self.linear_merge_buf,
+        );
 
         self.merge_count += 1;
         if self.merge_count >= self.merge_factor {
@@ -376,42 +398,24 @@ impl AnalyzerState {
         if self.merge_count == 0 {
             return;
         }
-        self.columns.push(self.merge_buf.clone());
-        self.merge_buf.fill(0);
+        self.log_columns.push(self.log_merge_buf.clone());
+        self.linear_columns.push(self.linear_merge_buf.clone());
+        self.log_merge_buf.fill(0);
+        self.linear_merge_buf.fill(0);
         self.merge_count = 0;
 
-        if self.columns.len() >= MERGE_THRESHOLD {
-            self.compact_halve();
+        if self.log_columns.len() >= MERGE_THRESHOLD {
+            self.log_columns = compact_halve(&self.log_columns);
+            self.linear_columns = compact_halve(&self.linear_columns);
+            self.merge_factor *= 2;
         }
     }
 
-    fn compact_halve(&mut self) {
-        let mut next = Vec::with_capacity(self.columns.len() / 2 + 1);
-        let mut i = 0;
-        while i < self.columns.len() {
-            if i + 1 < self.columns.len() {
-                let mut col = self.columns[i].clone();
-                let rhs = &self.columns[i + 1];
-                for (a, &b) in col.iter_mut().zip(rhs.iter()) {
-                    if b > *a {
-                        *a = b;
-                    }
-                }
-                next.push(col);
-            } else {
-                next.push(self.columns[i].clone());
-            }
-            i += 2;
-        }
-        self.columns = next;
-        self.merge_factor *= 2;
-    }
-
-    fn finalize(&mut self) -> Result<SpectrogramData> {
+    fn finalize(&mut self) -> Result<SpectrogramPair> {
         if !self.initialized || self.total_samples == 0 {
             return Err(HushError::Other("No audio samples decoded.".into()));
         }
-        if self.columns.is_empty() && !self.ring.is_empty() {
+        if self.log_columns.is_empty() && !self.ring.is_empty() {
             while self.ring.len() < FFT_SIZE {
                 self.ring.push(0.0);
             }
@@ -419,52 +423,129 @@ impl AnalyzerState {
         }
         self.flush_merge();
 
-        if self.columns.is_empty() {
+        if self.log_columns.is_empty() {
             return Err(HushError::Other("No spectrogram frames produced.".into()));
-        }
-
-        // Downsample to at most MAX_COLS using max-hold per output column.
-        let out_width = self.columns.len().min(MAX_COLS);
-        let out_height = LOG_BINS;
-        let mut pixels = vec![0u8; out_width * out_height];
-
-        let src_len = self.columns.len();
-        for x in 0..out_width {
-            let start = x * src_len / out_width;
-            let end = ((x + 1) * src_len / out_width).max(start + 1).min(src_len);
-            for y in 0..out_height {
-                // Flip vertically so row 0 is max_freq and row height-1 is min_freq.
-                let src_y = out_height - 1 - y;
-                let mut peak = 0u8;
-                for col in &self.columns[start..end] {
-                    let v = col[src_y];
-                    if v > peak {
-                        peak = v;
-                    }
-                }
-                pixels[y * out_width + x] = peak;
-            }
         }
 
         let duration = self.total_samples as f64 / self.sample_rate as f64;
         let max_freq = self.sample_rate as f64 / 2.0;
 
-        Ok(SpectrogramData {
-            width: out_width,
-            height: out_height,
-            sample_rate: self.sample_rate,
-            channels: self.channels,
+        let log = pack_columns(
+            FreqScale::Log,
+            &self.log_columns,
+            self.sample_rate,
+            self.channels,
             duration,
-            min_freq: MIN_FREQ_HZ,
+            MIN_FREQ_HZ,
             max_freq,
-            min_db: MIN_DB,
-            max_db: MAX_DB,
-            data_base64: encode_base64(&pixels),
-        })
+        );
+        let linear = pack_columns(
+            FreqScale::Linear,
+            &self.linear_columns,
+            self.sample_rate,
+            self.channels,
+            duration,
+            0.0,
+            max_freq,
+        );
+
+        Ok(SpectrogramPair { log, linear })
     }
 }
 
-fn build_log_map(sample_rate: u32, fft_size: usize, num_rows: usize) -> Vec<LogRow> {
+fn sample_rows(mag_buf: &[f32], map: &[BinRow], nyquist_bin: usize, out: &mut [u8]) {
+    for (row_idx, row) in map.iter().enumerate() {
+        let mag = match *row {
+            BinRow::Range { start, end } => {
+                let mut peak = 0.0f32;
+                for &m in &mag_buf[start..=end] {
+                    if m > peak {
+                        peak = m;
+                    }
+                }
+                peak
+            }
+            BinRow::Lerp { idx, frac } => {
+                let a = mag_buf[idx];
+                let b = mag_buf[(idx + 1).min(nyquist_bin)];
+                a + (b - a) * frac
+            }
+        };
+        let q = mag_to_u8(mag);
+        if q > out[row_idx] {
+            out[row_idx] = q;
+        }
+    }
+}
+
+fn compact_halve(columns: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut next = Vec::with_capacity(columns.len() / 2 + 1);
+    let mut i = 0;
+    while i < columns.len() {
+        if i + 1 < columns.len() {
+            let mut col = columns[i].clone();
+            let rhs = &columns[i + 1];
+            for (a, &b) in col.iter_mut().zip(rhs.iter()) {
+                if b > *a {
+                    *a = b;
+                }
+            }
+            next.push(col);
+        } else {
+            next.push(columns[i].clone());
+        }
+        i += 2;
+    }
+    next
+}
+
+fn pack_columns(
+    scale: FreqScale,
+    columns: &[Vec<u8>],
+    sample_rate: u32,
+    channels: u32,
+    duration: f64,
+    min_freq: f64,
+    max_freq: f64,
+) -> SpectrogramData {
+    let out_width = columns.len().min(MAX_COLS);
+    let out_height = FREQ_BINS;
+    let mut pixels = vec![0u8; out_width * out_height];
+
+    let src_len = columns.len();
+    for x in 0..out_width {
+        let start = x * src_len / out_width;
+        let end = ((x + 1) * src_len / out_width).max(start + 1).min(src_len);
+        for y in 0..out_height {
+            // Flip vertically so row 0 is max_freq and row height-1 is min_freq.
+            let src_y = out_height - 1 - y;
+            let mut peak = 0u8;
+            for col in &columns[start..end] {
+                let v = col[src_y];
+                if v > peak {
+                    peak = v;
+                }
+            }
+            pixels[y * out_width + x] = peak;
+        }
+    }
+
+    SpectrogramData {
+        scale,
+        width: out_width,
+        height: out_height,
+        sample_rate,
+        channels,
+        duration,
+        min_freq,
+        max_freq,
+        min_db: MIN_DB,
+        max_db: MAX_DB,
+        data_base64: encode_base64(&pixels),
+    }
+}
+
+fn build_log_map(sample_rate: u32, fft_size: usize, num_rows: usize) -> Vec<BinRow> {
     let max_freq = sample_rate as f64 / 2.0;
     let min_freq = MIN_FREQ_HZ.min(max_freq * 0.5);
     let ratio = max_freq / min_freq;
@@ -475,25 +556,42 @@ fn build_log_map(sample_rate: u32, fft_size: usize, num_rows: usize) -> Vec<LogR
     for y in 0..num_rows {
         let f_low = min_freq * ratio.powf(y as f64 / num_rows as f64);
         let f_high = min_freq * ratio.powf((y + 1) as f64 / num_rows as f64);
-        let b_low = f_low / bin_hz;
-        let b_high = f_high / bin_hz;
-
-        let i_low = b_low.floor() as usize;
-        let i_high = b_high.ceil() as usize;
-
-        if i_high > i_low + 1 {
-            map.push(LogRow::Range {
-                start: i_low.min(max_bin),
-                end: i_high.min(max_bin),
-            });
-        } else {
-            let b_mid = (b_low + b_high) * 0.5;
-            let idx = (b_mid.floor() as usize).min(max_bin.saturating_sub(1));
-            let frac = (b_mid - idx as f64).clamp(0.0, 1.0) as f32;
-            map.push(LogRow::Lerp { idx, frac });
-        }
+        map.push(freq_range_to_row(f_low, f_high, bin_hz, max_bin));
     }
     map
+}
+
+fn build_linear_map(sample_rate: u32, fft_size: usize, num_rows: usize) -> Vec<BinRow> {
+    let max_freq = sample_rate as f64 / 2.0;
+    let bin_hz = sample_rate as f64 / fft_size as f64;
+    let max_bin = fft_size / 2;
+
+    let mut map = Vec::with_capacity(num_rows);
+    for y in 0..num_rows {
+        let f_low = max_freq * (y as f64 / num_rows as f64);
+        let f_high = max_freq * ((y + 1) as f64 / num_rows as f64);
+        map.push(freq_range_to_row(f_low, f_high, bin_hz, max_bin));
+    }
+    map
+}
+
+fn freq_range_to_row(f_low: f64, f_high: f64, bin_hz: f64, max_bin: usize) -> BinRow {
+    let b_low = f_low / bin_hz;
+    let b_high = f_high / bin_hz;
+    let i_low = b_low.floor() as usize;
+    let i_high = b_high.ceil() as usize;
+
+    if i_high > i_low + 1 {
+        BinRow::Range {
+            start: i_low.min(max_bin),
+            end: i_high.min(max_bin),
+        }
+    } else {
+        let b_mid = (b_low + b_high) * 0.5;
+        let idx = (b_mid.floor() as usize).min(max_bin.saturating_sub(1));
+        let frac = (b_mid - idx as f64).clamp(0.0, 1.0) as f32;
+        BinRow::Lerp { idx, frac }
+    }
 }
 
 #[inline]
@@ -559,47 +657,66 @@ mod tests {
     }
 
     #[test]
-    fn analyzer_detects_full_scale_sine_at_log_frequency() {
+    fn analyzer_detects_full_scale_sine_on_log_and_linear_scales() {
         let sample_rate = 44_100u32;
         let freq = 1_000.0f32;
         let mut state = AnalyzerState::new(Some(1.0));
         state.init(sample_rate, 1);
 
-        let num_samples = sample_rate as usize;
-        for n in 0..num_samples {
+        for n in 0..sample_rate as usize {
             let t = n as f32 / sample_rate as f32;
-            let sample = (2.0 * std::f32::consts::PI * freq * t).sin();
-            state.push_sample(sample);
+            state.push_sample((2.0 * std::f32::consts::PI * freq * t).sin());
         }
 
-        let spec = state.finalize().expect("spectrogram");
-        assert_eq!(spec.sample_rate, sample_rate);
-        assert_eq!(spec.height, LOG_BINS);
-        assert!(spec.width >= 1);
+        let pair = state.finalize().expect("spectrogram pair");
+        assert_eq!(pair.log.scale, FreqScale::Log);
+        assert_eq!(pair.linear.scale, FreqScale::Linear);
+        assert_eq!(pair.log.height, FREQ_BINS);
+        assert_eq!(pair.linear.height, FREQ_BINS);
 
-        // Locate expected row for 1 kHz (row 0 = max_freq, row H-1 = min_freq).
-        let ratio = spec.max_freq / spec.min_freq;
-        let log_pos = (freq as f64 / spec.min_freq).ln() / ratio.ln();
-        let expected_row = ((1.0 - log_pos) * spec.height as f64).round() as usize;
+        // Log row check.
+        let ratio = pair.log.max_freq / pair.log.min_freq;
+        let log_pos = (freq as f64 / pair.log.min_freq).ln() / ratio.ln();
+        let expected_log_row = ((1.0 - log_pos) * FREQ_BINS as f64).round() as usize;
 
-        // Decode column 0 directly from the stored state before base64.
-        let mut best_row = 0usize;
-        let mut best_val = 0u8;
-        for src_y in 0..LOG_BINS {
-            let val = state.columns[0][src_y];
-            let flipped_y = LOG_BINS - 1 - src_y;
-            if val > best_val {
-                best_val = val;
-                best_row = flipped_y;
+        let mut best_log_row = 0usize;
+        let mut best_log_val = 0u8;
+        for src_y in 0..FREQ_BINS {
+            let val = state.log_columns[0][src_y];
+            if val > best_log_val {
+                best_log_val = val;
+                best_log_row = FREQ_BINS - 1 - src_y;
             }
         }
         assert!(
-            best_row.abs_diff(expected_row) <= 2,
-            "expected row {expected_row}, got {best_row}"
+            best_log_row.abs_diff(expected_log_row) <= 2,
+            "log: expected row {expected_log_row}, got {best_log_row}"
         );
         assert!(
-            best_val >= 250,
-            "full-scale sine should be near 0 dBFS, got {best_val}/255"
+            best_log_val >= 250,
+            "log: expected ~0 dBFS, got {best_log_val}/255"
+        );
+
+        // Linear row check.
+        let lin_pos = freq as f64 / pair.linear.max_freq;
+        let expected_lin_row = ((1.0 - lin_pos) * FREQ_BINS as f64).round() as usize;
+
+        let mut best_lin_row = 0usize;
+        let mut best_lin_val = 0u8;
+        for src_y in 0..FREQ_BINS {
+            let val = state.linear_columns[0][src_y];
+            if val > best_lin_val {
+                best_lin_val = val;
+                best_lin_row = FREQ_BINS - 1 - src_y;
+            }
+        }
+        assert!(
+            best_lin_row.abs_diff(expected_lin_row) <= 2,
+            "linear: expected row {expected_lin_row}, got {best_lin_row}"
+        );
+        assert!(
+            best_lin_val >= 250,
+            "linear: expected ~0 dBFS, got {best_lin_val}/255"
         );
     }
 }

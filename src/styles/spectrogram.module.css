@@ -2,90 +2,171 @@
   position: relative;
   width: 100vw;
   height: 100vh;
-  background: #06060a;
-  color: #e6e6ee;
+  border-radius: var(--window-radius);
+  background:
+    radial-gradient(ellipse at 18% 0%, rgba(255, 255, 255, 0.045), transparent 52%),
+    linear-gradient(180deg, #141416 0%, #0d0d0f 100%);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  color: var(--text);
+  font-family: var(--font);
   display: flex;
   flex-direction: column;
   overflow: hidden;
   user-select: none;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 
-.topbar {
-  height: 36px;
+/* ---------- Header / window chrome ---------- */
+
+.header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 0 10px 0 16px;
+  gap: 14px;
+  padding: 12px 14px 12px 20px;
   flex-shrink: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(16, 16, 18, 0.62);
   cursor: grab;
-  background: linear-gradient(180deg, rgba(16, 16, 24, 0.96) 0%, rgba(6, 6, 10, 0.9) 100%);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 
-.topbar:active {
+.header:active {
   cursor: grabbing;
 }
 
 .trackMeta {
   display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+  pointer-events: none;
+}
+
+.eyebrow {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.titleRow {
+  display: flex;
   align-items: baseline;
   gap: 8px;
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  pointer-events: none;
 }
 
 .trackTitle {
-  font-family: var(--font);
-  font-size: 12.5px;
-  font-weight: 650;
-  color: #f4f4f8;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .trackArtist {
-  font-family: var(--font);
-  font-size: 11.5px;
-  color: rgba(230, 230, 238, 0.56);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .readout {
-  font-size: 11px;
-  color: rgba(250, 224, 90, 0.95);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border);
   background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 6px;
-  padding: 2px 8px;
+  box-shadow: var(--glass-specular);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   pointer-events: none;
+  flex-shrink: 0;
 }
 
-.closeBtn {
+.readoutSep {
+  color: var(--text-faint);
+}
+
+.headerControls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+/* ---------- Segmented Log / Linear toggle ---------- */
+
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.04);
+  gap: 2px;
+}
+
+.segmentBtn {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background var(--t), color var(--t), box-shadow var(--t);
+}
+
+.segmentBtn:hover:not(.segmentBtnActive) {
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.segmentBtnActive {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.controlDivider {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.chromeBtn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.05);
-  color: rgba(230, 230, 238, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
   flex: none;
   cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
+  transition: background var(--t), color var(--t), border-color var(--t);
 }
 
-.closeBtn:hover {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
+.chromeBtn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: var(--text);
 }
+
+/* ---------- Plot viewport ---------- */
 
 .viewport {
   position: relative;
@@ -93,6 +174,7 @@
   min-height: 0;
   width: 100%;
   overflow: hidden;
+  padding: 6px 10px 0;
 }
 
 .canvas {
@@ -106,14 +188,34 @@
   cursor: grabbing;
 }
 
-.zoomControls {
-  position: absolute;
-  left: 10px;
-  bottom: 8px;
+/* ---------- Footer bar ---------- */
+
+.footer {
+  height: 46px;
   display: flex;
   align-items: center;
-  gap: 5px;
-  z-index: 4;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 18px;
+  flex-shrink: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(14, 14, 16, 0.56);
+}
+
+.zoomGroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.zoomControls {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .zoomBtn {
@@ -123,43 +225,55 @@
   width: 26px;
   height: 26px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(14, 14, 22, 0.85);
-  color: rgba(240, 240, 248, 0.88);
+  color: var(--text-secondary);
   cursor: pointer;
-  backdrop-filter: blur(6px);
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background var(--t), color var(--t);
 }
 
 .zoomBtn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.14);
-  border-color: rgba(255, 255, 255, 0.34);
-  color: #ffffff;
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text);
 }
 
 .zoomBtn:disabled {
-  opacity: 0.35;
+  opacity: 0.32;
   cursor: default;
 }
 
 .zoomBadge {
-  font-size: 10.5px;
-  color: rgba(230, 230, 238, 0.65);
-  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
-  pointer-events: none;
+  padding: 0 4px;
 }
 
-.formatInfo {
-  position: absolute;
-  right: 12px;
-  bottom: 10px;
+.hint {
   font-size: 11px;
-  color: rgba(230, 230, 238, 0.8);
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-  z-index: 4;
+  color: var(--text-faint);
 }
+
+.pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---------- Loading / error overlays ---------- */
 
 .overlay {
   position: absolute;
@@ -169,44 +283,54 @@
   align-items: center;
   justify-content: center;
   gap: 12px;
-  background: rgba(6, 6, 10, 0.92);
-  font-family: var(--font);
+  background: rgba(13, 13, 15, 0.88);
   z-index: 5;
 }
 
 .spinner {
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   border: 2.5px solid rgba(255, 255, 255, 0.12);
-  border-top-color: #f26c00;
+  border-top-color: var(--accent);
   animation: hush-spin 0.85s linear infinite;
 }
 
 .statusText {
   font-size: 13px;
-  color: rgba(230, 230, 238, 0.78);
+  font-weight: 500;
+  color: var(--text-muted);
 }
 
 .errorText {
   font-size: 13px;
-  color: #ff7a7a;
+  font-weight: 500;
+  color: var(--danger);
   max-width: 460px;
   text-align: center;
   line-height: 1.5;
 }
 
 .retryBtn {
-  padding: 6px 14px;
+  padding: 6px 16px;
   border-radius: var(--radius-pill);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  border: 1px solid var(--glass-border-strong);
   background: rgba(255, 255, 255, 0.08);
-  color: #fff;
+  box-shadow: var(--glass-specular);
+  color: var(--text);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  transition: background var(--t), border-color var(--t);
 }
 
 .retryBtn:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+@media (max-width: 720px) {
+  .hint {
+    display: none;
+  }
 }

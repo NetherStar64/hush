@@ -59,6 +59,7 @@ import type {
   Settings,
   Song,
   SpectrogramData,
+  SpectrogramScale,
   SpectrumEvent,
   StarKind,
   TrackInfo,
@@ -346,10 +347,15 @@ export const api = {
       duration: payload.duration ?? null,
     }),
   closeSpectrogram: () => invoke<void>("close_spectrogram"),
-  getSpectrogram: (id: string, duration?: number | null) =>
+  getSpectrogram: (
+    id: string,
+    duration?: number | null,
+    scale: SpectrogramScale = "log",
+  ) =>
     invoke<SpectrogramData>("get_spectrogram", {
       id,
       duration: duration ?? null,
+      scale,
     }),
   emitUiCommand: (action: string, value: string | null = null) =>
     invoke<void>("emit_ui_command", { action, value }),

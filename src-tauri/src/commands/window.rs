@@ -143,10 +143,10 @@ pub async fn open_spectrogram(
         .min_inner_size(680.0, 420.0)
         .resizable(true)
         .decorations(false)
-        .transparent(false)
+        .transparent(true)
         .center()
         .theme(Some(tauri::Theme::Dark))
-        .background_color(tauri::window::Color(6, 6, 10, 255))
+        .background_color(tauri::window::Color(0, 0, 0, 0))
         .visible(true)
         .build()
         .map_err(|err| HushError::Other(err.to_string()))?;
@@ -169,8 +169,10 @@ pub async fn get_spectrogram(
     state: State<'_, AppState>,
     id: String,
     duration: Option<f64>,
+    scale: Option<crate::player::spectrogram::FreqScale>,
 ) -> Result<crate::player::spectrogram::SpectrogramData> {
-    if let Some(cached) = crate::player::spectrogram::get_cached(&id) {
+    let scale = scale.unwrap_or_default();
+    if let Some(cached) = crate::player::spectrogram::get_cached(&id, scale) {
         return Ok(cached);
     }
     let url = if let Some(local) = state.offline.local_url(&id) {
@@ -184,14 +186,15 @@ pub async fn get_spectrogram(
         ));
     }
     let id_key = id.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let pair = tauri::async_runtime::spawn_blocking(move || {
         crate::player::spectrogram::compute_spectrogram(&url, duration)
     })
     .await
     .map_err(|err| HushError::Other(err.to_string()))??;
 
-    crate::player::spectrogram::store_cached(id_key, result.clone());
-    Ok(result)
+    let selected = pair.get(scale);
+    crate::player::spectrogram::store_cached(id_key, pair);
+    Ok(selected)
 }
 
 // ---------------------------------------------------------------------------

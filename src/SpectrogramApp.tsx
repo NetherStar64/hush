@@ -1,6 +1,14 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Maximize2, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
+import {
+  Maximize2,
+  Minimize2,
+  RotateCcw,
+  Square,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -11,7 +19,11 @@ import {
 } from "react";
 
 import { api } from "./lib/ipc";
-import type { SpectrogramData, SpectrogramTrackPayload } from "./lib/types";
+import type {
+  SpectrogramData,
+  SpectrogramScale,
+  SpectrogramTrackPayload,
+} from "./lib/types";
 import styles from "./styles/spectrogram.module.css";
 
 interface ViewRect {
@@ -27,19 +39,22 @@ interface HoverReadout {
   timeSec: number;
   freqHz: number;
   db: number;
-  /** Canvas-local CSS pixel coordinates inside plot. */
   px: number;
   py: number;
 }
 
 const FULL_VIEW: ViewRect = { x0: 0, x1: 1, y0: 0, y1: 1 };
 const MIN_SPAN = 1 / 24;
-const MARGIN = { left: 70, right: 64, top: 26, bottom: 42 };
+const MARGIN = { left: 68, right: 60, top: 24, bottom: 38 };
 
-const FREQ_TICKS = [
+const LOG_FREQ_TICKS = [
   20, 30, 40, 50, 60, 80, 100, 150, 200, 300, 400, 500, 700, 1000, 1500, 2000,
   3000, 4000, 5000, 7000, 10000, 15000, 20000, 30000, 40000, 48000, 80000,
   96000,
+];
+
+const LINEAR_FREQ_STEPS = [
+  50, 100, 200, 250, 500, 1000, 2000, 2500, 4000, 5000, 10000, 20000,
 ];
 
 const TIME_STEPS = [
@@ -111,9 +126,14 @@ function parseInitialTrack(): SpectrogramTrackPayload | null {
 function formatFreqLabel(hz: number): string {
   if (hz >= 1000) {
     const khz = hz / 1000;
-    return Number.isInteger(khz) ? `${khz}k` : `${khz.toFixed(1)}k`;
+    return Number.isInteger(khz) ? `${khz} kHz` : `${khz.toFixed(1)} kHz`;
   }
-  return String(Math.round(hz));
+  return `${Math.round(hz)}`;
+}
+
+function formatSampleRatePill(hz: number): string {
+  const khz = hz / 1000;
+  return `${Number.isInteger(khz) ? khz : khz.toFixed(1)} kHz`;
 }
 
 function formatTimeLabel(sec: number, span: number): string {
@@ -124,16 +144,46 @@ function formatTimeLabel(sec: number, span: number): string {
 }
 
 function formatChannelLabel(channels: number): string {
-  if (channels === 1) return "mono";
-  if (channels === 2) return "stereo";
+  if (channels === 1) return "Mono";
+  if (channels === 2) return "Stereo";
   return `${channels} ch`;
 }
 
+function normYToFreq(
+  normY: number,
+  minFreq: number,
+  maxFreq: number,
+  scale: SpectrogramScale,
+): number {
+  if (scale === "linear") {
+    return maxFreq - normY * (maxFreq - minFreq);
+  }
+  const safeMin = Math.max(1, minFreq);
+  const logMin = Math.log(safeMin);
+  const logMax = Math.log(maxFreq);
+  return Math.exp(logMax - normY * (logMax - logMin));
+}
+
+function freqToNormY(
+  freq: number,
+  minFreq: number,
+  maxFreq: number,
+  scale: SpectrogramScale,
+): number {
+  if (scale === "linear") {
+    return (maxFreq - freq) / Math.max(1, maxFreq - minFreq);
+  }
+  const safeMin = Math.max(1, minFreq);
+  const logMin = Math.log(safeMin);
+  const logMax = Math.log(maxFreq);
+  return (logMax - Math.log(Math.max(safeMin, freq))) / (logMax - logMin);
+}
+
 function clampView(x0: number, x1: number, y0: number, y1: number): ViewRect {
-  let sx = Math.max(MIN_SPAN, Math.min(1, x1 - x0));
-  let sy = Math.max(MIN_SPAN, Math.min(1, y1 - y0));
-  let nx0 = Math.max(0, Math.min(1 - sx, x0));
-  let ny0 = Math.max(0, Math.min(1 - sy, y0));
+  const sx = Math.max(MIN_SPAN, Math.min(1, x1 - x0));
+  const sy = Math.max(MIN_SPAN, Math.min(1, y1 - y0));
+  const nx0 = Math.max(0, Math.min(1 - sx, x0));
+  const ny0 = Math.max(0, Math.min(1 - sy, y0));
   return { x0: nx0, x1: nx0 + sx, y0: ny0, y1: ny0 + sy };
 }
 
@@ -164,12 +214,14 @@ export function SpectrogramApp() {
   const [track, setTrack] = useState<SpectrogramTrackPayload | null>(() =>
     parseInitialTrack(),
   );
+  const [scale, setScale] = useState<SpectrogramScale>("log");
   const [spec, setSpec] = useState<SpectrogramData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<ViewRect>(FULL_VIEW);
   const [hover, setHover] = useState<HoverReadout | null>(null);
   const [panning, setPanning] = useState(false);
+  const [maximized, setMaximized] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -194,6 +246,41 @@ export function SpectrogramApp() {
     });
   }, []);
 
+  const toggleMaximize = useCallback(() => {
+    try {
+      void getCurrentWindow().toggleMaximize();
+    } catch {
+      /* ignore outside Tauri */
+    }
+  }, []);
+
+  // Track window maximize state so corners flatten when maximized.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    try {
+      const win = getCurrentWindow();
+      const sync = () => {
+        void win.isMaximized().then((max) => {
+          if (disposed) return;
+          setMaximized(max);
+          document.documentElement.dataset.maximized = max ? "1" : "0";
+        });
+      };
+      sync();
+      void win.onResized(sync).then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      });
+    } catch {
+      /* ignore outside Tauri */
+    }
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   // Listen for track changes when the popout is already open.
   useEffect(() => {
     let disposed = false;
@@ -201,6 +288,7 @@ export function SpectrogramApp() {
     listen<SpectrogramTrackPayload>("hush://spectrogram-track", (event) => {
       if (!disposed) {
         setTrack(event.payload);
+        setView(FULL_VIEW);
       }
     })
       .then((fn) => {
@@ -216,26 +304,31 @@ export function SpectrogramApp() {
     };
   }, []);
 
-  // Fetch & decode spectrogram when track changes.
+  // Fetch spectrogram for the current track & Y scale (scale switches hit the
+  // Rust in-memory cache immediately).
   useEffect(() => {
     if (!track?.songId) return;
     let cancelled = false;
-    setLoading(true);
+    const isInitialForTrack = !spec || spec.scale === scale;
+    if (isInitialForTrack) {
+      setLoading(true);
+      setSpec(null);
+      offscreenRef.current = null;
+      rawRef.current = null;
+    }
     setError(null);
-    setSpec(null);
-    setView(FULL_VIEW);
     setHover(null);
-    offscreenRef.current = null;
-    rawRef.current = null;
 
     void api
-      .getSpectrogram(track.songId, track.duration ?? null)
+      .getSpectrogram(track.songId, track.duration ?? null, scale)
       .then((data) => {
         if (cancelled) return;
         const raw = decodeBase64(data.dataBase64);
         rawRef.current = raw;
         offscreenRef.current = buildOffscreen(data, raw);
         setSpec(data);
+        // Reset vertical zoom when switching scales so frequencies stay intuitive.
+        setView((prev) => ({ x0: prev.x0, x1: prev.x1, y0: 0, y1: 1 }));
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -254,7 +347,8 @@ export function SpectrogramApp() {
     return () => {
       cancelled = true;
     };
-  }, [track?.songId, track?.duration, reloadNonce]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [track?.songId, track?.duration, scale, reloadNonce]);
 
   const zoomBy = useCallback(
     (factor: number, anchorX = 0.5, anchorY = 0.5) => {
@@ -292,6 +386,8 @@ export function SpectrogramApp() {
       } else if (e.key === "0") {
         e.preventDefault();
         resetView();
+      } else if (e.key.toLowerCase() === "l") {
+        setScale((prev) => (prev === "log" ? "linear" : "log"));
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -322,15 +418,16 @@ export function SpectrogramApp() {
 
     ctx.save();
     ctx.scale(dpr, dpr);
-
-    // Clear background.
-    ctx.fillStyle = "#06060a";
-    ctx.fillRect(0, 0, width, height);
+    ctx.clearRect(0, 0, width, height);
 
     const plotX = MARGIN.left;
     const plotY = MARGIN.top;
     const plotW = Math.max(40, width - MARGIN.left - MARGIN.right);
     const plotH = Math.max(40, height - MARGIN.top - MARGIN.bottom);
+
+    // Subtle dark backing directly behind the plot.
+    ctx.fillStyle = "#08080a";
+    ctx.fillRect(plotX, plotY, plotW, plotH);
 
     // Draw zoomed slice of spectrogram.
     const sx = view.x0 * spec.width;
@@ -342,29 +439,26 @@ export function SpectrogramApp() {
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(offscreen, sx, sy, sw, sh, plotX, plotY, plotW, plotH);
 
-    // Plot border.
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.24)";
+    // Plot border matching Hush's glass border language.
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
     ctx.lineWidth = 1;
     ctx.strokeRect(plotX - 0.5, plotY - 0.5, plotW + 1, plotH + 1);
 
-    // Font setup for axis labels.
-    const mono =
-      '10px ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
-    ctx.font = mono;
-    ctx.fillStyle = "rgba(230, 230, 238, 0.85)";
+    const uiFont =
+      '600 10.5px "Montserrat Variable", "Montserrat", system-ui, sans-serif';
+    ctx.font = uiFont;
 
     // --- X axis (Time) top & bottom ---
     const tStart = view.x0 * spec.duration;
     const tEnd = view.x1 * spec.duration;
     const tSpan = Math.max(0.001, tEnd - tStart);
-    const targetTicks = Math.max(4, Math.min(16, Math.floor(plotW / 72)));
+    const targetTicks = Math.max(4, Math.min(14, Math.floor(plotW / 82)));
     const rawStep = tSpan / targetTicks;
     const step =
-      TIME_STEPS.find((s) => s >= rawStep) ??
-      Math.ceil(rawStep / 60) * 60;
+      TIME_STEPS.find((s) => s >= rawStep) ?? Math.ceil(rawStep / 60) * 60;
 
     ctx.textAlign = "center";
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
     const firstTick = Math.ceil(tStart / step) * step;
     for (let t = firstTick; t <= tEnd + 1e-6; t += step) {
       const frac = (t - tStart) / tSpan;
@@ -372,90 +466,113 @@ export function SpectrogramApp() {
       const x = plotX + frac * plotW;
       const label = formatTimeLabel(t, tSpan);
 
-      // Top tick & label.
       ctx.beginPath();
       ctx.moveTo(x, plotY - 4);
       ctx.lineTo(x, plotY);
       ctx.stroke();
       ctx.textBaseline = "bottom";
+      ctx.fillStyle = "rgba(184, 184, 180, 0.85)";
       ctx.fillText(label, x, plotY - 6);
 
-      // Bottom tick & label.
       ctx.beginPath();
       ctx.moveTo(x, plotY + plotH);
       ctx.lineTo(x, plotY + plotH + 4);
       ctx.stroke();
       ctx.textBaseline = "top";
+      ctx.fillStyle = "rgba(184, 184, 180, 0.85)";
       ctx.fillText(label, x, plotY + plotH + 6);
     }
 
-    // Bottom axis title.
-    ctx.fillStyle = "rgba(230, 230, 238, 0.7)";
+    ctx.fillStyle = "rgba(133, 133, 129, 0.85)";
     ctx.textBaseline = "top";
     ctx.fillText("TIME", plotX + plotW / 2, plotY + plotH + 22);
 
-    // --- Y axis (Logarithmic Frequency) ---
-    const logMin = Math.log(spec.minFreq);
-    const logMax = Math.log(spec.maxFreq);
-    const logSpan = logMax - logMin;
+    // --- Y axis (Logarithmic or Linear Frequency) ---
+    const visMaxFreq = normYToFreq(
+      view.y0,
+      spec.minFreq,
+      spec.maxFreq,
+      spec.scale,
+    );
+    const visMinFreq = normYToFreq(
+      view.y1,
+      spec.minFreq,
+      spec.maxFreq,
+      spec.scale,
+    );
 
-    // Row 0 (y=0) is maxFreq, row H (y=1) is minFreq.
-    const visMaxFreq = Math.exp(logMax - view.y0 * logSpan);
-    const visMinFreq = Math.exp(logMax - view.y1 * logSpan);
+    let tickFreqs: number[];
+    if (spec.scale === "log") {
+      tickFreqs = LOG_FREQ_TICKS.filter(
+        (f) => f >= visMinFreq * 0.99 && f <= visMaxFreq * 1.01,
+      );
+    } else {
+      const fSpan = Math.max(10, visMaxFreq - visMinFreq);
+      const targetFTicks = Math.max(4, Math.min(12, Math.floor(plotH / 38)));
+      const rawFStep = fSpan / targetFTicks;
+      const fStep =
+        LINEAR_FREQ_STEPS.find((s) => s >= rawFStep) ??
+        Math.ceil(rawFStep / 5000) * 5000;
+      tickFreqs = [];
+      const firstF = Math.ceil(visMinFreq / fStep) * fStep;
+      for (let f = firstF; f <= visMaxFreq + 1; f += fStep) {
+        tickFreqs.push(f);
+      }
+    }
 
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
     let lastLabelY = -Infinity;
-    const candidates = FREQ_TICKS.filter(
-      (f) => f >= visMinFreq * 0.99 && f <= visMaxFreq * 1.01,
-    );
-    // Draw from highest frequency down to lowest so labels space evenly.
-    for (let i = candidates.length - 1; i >= 0; i--) {
-      const freq = candidates[i];
-      const normY = (logMax - Math.log(freq)) / logSpan;
+    for (let i = tickFreqs.length - 1; i >= 0; i--) {
+      const freq = tickFreqs[i];
+      const normY = freqToNormY(freq, spec.minFreq, spec.maxFreq, spec.scale);
       const frac = (normY - view.y0) / (view.y1 - view.y0);
       if (frac < 0 || frac > 1) continue;
       const y = plotY + frac * plotH;
-      if (y - lastLabelY < 20) continue;
+      if (y - lastLabelY < 22) continue;
       lastLabelY = y;
 
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.38)";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.24)";
       ctx.beginPath();
       ctx.moveTo(plotX - 5, y);
       ctx.lineTo(plotX, y);
       ctx.stroke();
 
-      ctx.fillStyle = "rgba(230, 230, 238, 0.85)";
-      ctx.fillText(formatFreqLabel(freq), plotX - 8, y);
+      ctx.fillStyle = "rgba(184, 184, 180, 0.88)";
+      ctx.fillText(formatFreqLabel(freq), plotX - 9, y);
     }
 
     // Rotated Y axis title.
     ctx.save();
-    ctx.translate(16, plotY + plotH / 2);
+    ctx.translate(13, plotY + plotH / 2);
     ctx.rotate(-Math.PI / 2);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillStyle = "rgba(230, 230, 238, 0.7)";
-    ctx.fillText("FREQUENCY (Hz, LOG)", 0, 0);
+    ctx.fillStyle = "rgba(133, 133, 129, 0.85)";
+    ctx.fillText(
+      spec.scale === "log" ? "FREQUENCY (LOG)" : "FREQUENCY (LINEAR)",
+      0,
+      0,
+    );
     ctx.restore();
 
     // --- Right dBFS color bar ---
     const barX = plotX + plotW + 14;
-    const barW = 12;
+    const barW = 10;
     const grad = ctx.createLinearGradient(0, plotY, 0, plotY + plotH);
     for (const [stop, r, g, b] of COLOR_STOPS) {
       grad.addColorStop(1 - stop, `rgb(${r},${g},${b})`);
     }
     ctx.fillStyle = grad;
     ctx.fillRect(barX, plotY, barW, plotH);
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.3)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.2)";
     ctx.strokeRect(barX - 0.5, plotY - 0.5, barW + 1, plotH + 1);
 
     const dbSpan = spec.maxDb - spec.minDb;
     const dbStep = plotH >= 480 ? 5 : plotH >= 280 ? 10 : 20;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillStyle = "rgba(230, 230, 238, 0.82)";
+    ctx.fillStyle = "rgba(184, 184, 180, 0.85)";
     for (let db = spec.maxDb; db >= spec.minDb - 0.01; db -= dbStep) {
       const frac = (spec.maxDb - db) / dbSpan;
       const y = plotY + frac * plotH;
@@ -463,16 +580,21 @@ export function SpectrogramApp() {
     }
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
-    ctx.fillStyle = "rgba(230, 230, 238, 0.7)";
-    ctx.fillText("dBFS", barX + barW / 2, plotY + plotH + 10);
+    ctx.fillStyle = "rgba(133, 133, 129, 0.85)";
+    ctx.fillText("dBFS", barX + barW / 2, plotY + plotH + 8);
 
     // --- Hover crosshair ---
     if (hover) {
       const cx = plotX + hover.px;
       const cy = plotY + hover.py;
-      if (cx >= plotX && cx <= plotX + plotW && cy >= plotY && cy <= plotY + plotH) {
+      if (
+        cx >= plotX &&
+        cx <= plotX + plotW &&
+        cy >= plotY &&
+        cy <= plotY + plotH
+      ) {
         ctx.save();
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.42)";
+        ctx.strokeStyle = "rgba(236, 236, 232, 0.38)";
         ctx.setLineDash([4, 4]);
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -516,8 +638,7 @@ export function SpectrogramApp() {
 
   const handleMouseDown = (e: ReactMouseEvent<HTMLCanvasElement>) => {
     if (!spec || !containerRef.current || e.button !== 0) return;
-    const isZoomed =
-      view.x1 - view.x0 < 0.999 || view.y1 - view.y0 < 0.999;
+    const isZoomed = view.x1 - view.x0 < 0.999 || view.y1 - view.y0 < 0.999;
     if (!isZoomed) return;
     const rect = containerRef.current.getBoundingClientRect();
     dragRef.current = {
@@ -545,7 +666,12 @@ export function SpectrogramApp() {
       const shiftX = -(dx / dragRef.current.plotW) * (sv.x1 - sv.x0);
       const shiftY = -(dy / dragRef.current.plotH) * (sv.y1 - sv.y0);
       setView(
-        clampView(sv.x0 + shiftX, sv.x1 + shiftX, sv.y0 + shiftY, sv.y1 + shiftY),
+        clampView(
+          sv.x0 + shiftX,
+          sv.x1 + shiftX,
+          sv.y0 + shiftY,
+          sv.y1 + shiftY,
+        ),
       );
       return;
     }
@@ -558,9 +684,7 @@ export function SpectrogramApp() {
     const normX = view.x0 + (px / plotW) * (view.x1 - view.x0);
     const normY = view.y0 + (py / plotH) * (view.y1 - view.y0);
     const timeSec = normX * spec.duration;
-    const logMin = Math.log(spec.minFreq);
-    const logMax = Math.log(spec.maxFreq);
-    const freqHz = Math.exp(logMax - normY * (logMax - logMin));
+    const freqHz = normYToFreq(normY, spec.minFreq, spec.maxFreq, spec.scale);
 
     let db = spec.minDb;
     const raw = rawRef.current;
@@ -592,36 +716,81 @@ export function SpectrogramApp() {
 
   return (
     <div className={styles.shell}>
-      <div className={styles.topbar} data-tauri-drag-region>
+      <header className={styles.header} data-tauri-drag-region>
         <div className={styles.trackMeta}>
-          <span className={styles.trackTitle}>
-            {track?.title || "Spectrogram"}
-          </span>
-          {track?.artist ? (
-            <span className={styles.trackArtist}>{track.artist}</span>
-          ) : null}
+          <span className={styles.eyebrow}>Spectrogram</span>
+          <div className={styles.titleRow}>
+            <span className={styles.trackTitle}>
+              {track?.title || "Untitled Track"}
+            </span>
+            {track?.artist ? (
+              <span className={styles.trackArtist}>{track.artist}</span>
+            ) : null}
+          </div>
         </div>
 
         {hover && spec ? (
           <div className={styles.readout}>
-            {hover.timeSec.toFixed(2)}s &nbsp;|&nbsp;{" "}
-            {hover.freqHz >= 1000
-              ? `${(hover.freqHz / 1000).toFixed(2)} kHz`
-              : `${Math.round(hover.freqHz)} Hz`}{" "}
-            &nbsp;|&nbsp; {hover.db.toFixed(1)} dBFS
+            <span>{hover.timeSec.toFixed(2)}s</span>
+            <span className={styles.readoutSep}>·</span>
+            <span>
+              {hover.freqHz >= 1000
+                ? `${(hover.freqHz / 1000).toFixed(2)} kHz`
+                : `${Math.round(hover.freqHz)} Hz`}
+            </span>
+            <span className={styles.readoutSep}>·</span>
+            <span>{hover.db.toFixed(1)} dBFS</span>
           </div>
         ) : null}
 
-        <button
-          type="button"
-          className={styles.closeBtn}
-          onClick={closeWindow}
-          title="Close spectrogram (Esc)"
-          aria-label="Close spectrogram"
-        >
-          <X size={15} />
-        </button>
-      </div>
+        <div className={styles.headerControls}>
+          <div
+            className={styles.segmented}
+            role="group"
+            aria-label="Frequency scale"
+          >
+            <button
+              type="button"
+              className={`${styles.segmentBtn} ${scale === "log" ? styles.segmentBtnActive : ""}`}
+              onClick={() => setScale("log")}
+              aria-pressed={scale === "log"}
+              title="Logarithmic frequency scale (L)"
+            >
+              Log
+            </button>
+            <button
+              type="button"
+              className={`${styles.segmentBtn} ${scale === "linear" ? styles.segmentBtnActive : ""}`}
+              onClick={() => setScale("linear")}
+              aria-pressed={scale === "linear"}
+              title="Linear frequency scale (L)"
+            >
+              Linear
+            </button>
+          </div>
+
+          <span className={styles.controlDivider} />
+
+          <button
+            type="button"
+            className={styles.chromeBtn}
+            onClick={toggleMaximize}
+            title={maximized ? "Restore" : "Maximize"}
+            aria-label={maximized ? "Restore window" : "Maximize window"}
+          >
+            {maximized ? <Minimize2 size={13} /> : <Square size={12} />}
+          </button>
+          <button
+            type="button"
+            className={styles.chromeBtn}
+            onClick={closeWindow}
+            title="Close spectrogram (Esc)"
+            aria-label="Close spectrogram"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      </header>
 
       <div ref={containerRef} className={styles.viewport}>
         <canvas
@@ -637,61 +806,6 @@ export function SpectrogramApp() {
           }}
           onDoubleClick={resetView}
         />
-
-        {spec ? (
-          <>
-            <div className={styles.zoomControls}>
-              <button
-                type="button"
-                className={styles.zoomBtn}
-                onClick={() => zoomBy(0.7)}
-                title="Zoom in (+)"
-                aria-label="Zoom in"
-              >
-                <ZoomIn size={14} />
-              </button>
-              <button
-                type="button"
-                className={styles.zoomBtn}
-                onClick={() => zoomBy(1 / 0.7)}
-                disabled={!isZoomed}
-                title="Zoom out (-)"
-                aria-label="Zoom out"
-              >
-                <ZoomOut size={14} />
-              </button>
-              <button
-                type="button"
-                className={styles.zoomBtn}
-                onClick={resetView}
-                disabled={!isZoomed}
-                title="Reset zoom (0)"
-                aria-label="Reset zoom"
-              >
-                <RotateCcw size={13} />
-              </button>
-              <button
-                type="button"
-                className={styles.zoomBtn}
-                onClick={resetView}
-                disabled={!isZoomed}
-                title="Fit to window"
-                aria-label="Fit to window"
-              >
-                <Maximize2 size={13} />
-              </button>
-              {isZoomed ? (
-                <span className={styles.zoomBadge}>
-                  {zoomFactorX.toFixed(1)}×
-                </span>
-              ) : null}
-            </div>
-
-            <div className={styles.formatInfo}>
-              {spec.sampleRate} Hz | {formatChannelLabel(spec.channels)}
-            </div>
-          </>
-        ) : null}
 
         {loading ? (
           <div className={styles.overlay}>
@@ -715,6 +829,72 @@ export function SpectrogramApp() {
           </div>
         ) : null}
       </div>
+
+      <footer className={styles.footer}>
+        <div className={styles.zoomGroup}>
+          <div className={styles.zoomControls}>
+            <button
+              type="button"
+              className={styles.zoomBtn}
+              onClick={() => zoomBy(0.7)}
+              disabled={!spec}
+              title="Zoom in (+)"
+              aria-label="Zoom in"
+            >
+              <ZoomIn size={14} />
+            </button>
+            <button
+              type="button"
+              className={styles.zoomBtn}
+              onClick={() => zoomBy(1 / 0.7)}
+              disabled={!spec || !isZoomed}
+              title="Zoom out (-)"
+              aria-label="Zoom out"
+            >
+              <ZoomOut size={14} />
+            </button>
+            <button
+              type="button"
+              className={styles.zoomBtn}
+              onClick={resetView}
+              disabled={!spec || !isZoomed}
+              title="Reset zoom (0)"
+              aria-label="Reset zoom"
+            >
+              <RotateCcw size={13} />
+            </button>
+            <button
+              type="button"
+              className={styles.zoomBtn}
+              onClick={resetView}
+              disabled={!spec || !isZoomed}
+              title="Fit to window"
+              aria-label="Fit to window"
+            >
+              <Maximize2 size={13} />
+            </button>
+          </div>
+          {isZoomed ? (
+            <span className={styles.zoomBadge}>{zoomFactorX.toFixed(1)}×</span>
+          ) : (
+            <span className={styles.hint}>Scroll to zoom · Drag to pan</span>
+          )}
+        </div>
+
+        {spec ? (
+          <div className={styles.pills}>
+            <span className={styles.pill}>
+              {spec.scale === "log" ? "Logarithmic" : "Linear"}
+            </span>
+            <span className={styles.pill}>
+              {formatSampleRatePill(spec.sampleRate)}
+            </span>
+            <span className={styles.pill}>
+              {formatChannelLabel(spec.channels)}
+            </span>
+          </div>
+        ) : null}
+      </footer>
     </div>
   );
 }

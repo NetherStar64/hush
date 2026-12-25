@@ -783,7 +783,10 @@ export interface UiCommand {
   value?: string;
 }
 
+export type SpectrogramScale = "log" | "linear";
+
 export interface SpectrogramData {
+  scale: SpectrogramScale;
   width: number;
   height: number;
   sampleRate: number;
