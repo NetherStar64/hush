@@ -285,6 +285,9 @@
   gap: 18px;
   flex-wrap: wrap;
 }
+.compactSegmented > button {
+  padding: 0 12px;
+}
 .preampValue {
   width: 64px;
   text-align: right;

@@ -10,8 +10,8 @@ import styles from "../../styles/settings.module.css";
 import ui from "../../styles/ui.module.css";
 
 const MODELS: { id: AlignModelId; label: string }[] = [
-  { id: "whisper-base", label: "Whisper Base · 78 MB" },
-  { id: "whisper-small", label: "Whisper Small · 250 MB" },
+  { id: "whisper-base", label: "Base · 78 MB" },
+  { id: "whisper-small", label: "Small · 250 MB" },
 ];
 
 const SYNC_MODES: { id: AlignSyncMode; label: string }[] = [
