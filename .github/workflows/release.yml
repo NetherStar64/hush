@@ -18,7 +18,18 @@ jobs:
   prepare:
     name: Prepare draft release
     runs-on: ubuntu-22.04
+    outputs:
+      release_body: ${{ steps.notes.outputs.body }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_NOTES_OUT: release-notes.md
+        run: node scripts/extract-release-notes.mjs
+
       - name: Ensure draft release exists
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -29,7 +40,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --title "hush $RELEASE_TAG" \
               --draft \
-              --notes "Draft release for hush $RELEASE_TAG."
+              --notes-file release-notes.md
           fi
 
   linux:
@@ -111,26 +122,7 @@ jobs:
           tagName: ${{ inputs.tag || github.ref_name }}
           releaseName: "hush ${{ inputs.tag || github.ref_name }}"
           includeUpdaterJson: true
-          releaseBody: |
-            Recent additions include server/audio diagnostics and resilient offline downloads with progress, cancellation and retry, alongside personalized radio and the updated lyrics workflow. See CHANGELOG.md at the tagged version for full release notes.
-
-            **Linux:** `.deb`, `.AppImage` and an Arch Linux package
-            (`.pkg.tar.zst`, install with `sudo pacman -U <file>`). All use
-            your distribution's GStreamer packages — install
-            `gstreamer1.0-plugins-base gstreamer1.0-plugins-good
-            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly
-            gstreamer1.0-libav gstreamer1.0-pulseaudio` (Debian/Ubuntu) or the
-            equivalent for your distro (e.g. `gst-plugins-good
-            gst-plugins-bad gst-libav` on Arch).
-
-            **Windows:** NSIS installer (`.exe`) and a portable `.zip`.
-            Windows 10/11 with the WebView2 runtime is required. The GStreamer
-            runtime is bundled; media keys use MPRIS on Linux and SMTC on
-            Windows.
-
-            Existing installs can update in-app from Settings (Windows
-            installer and Linux AppImage). The portable `.zip`, `.deb` and
-            Arch package update manually.
+          releaseBody: ${{ needs.prepare.outputs.release_body }}
           releaseDraft: true
           prerelease: false
           tauriScript: bash scripts/build-appimage.sh
@@ -269,26 +261,7 @@ jobs:
           tagName: ${{ inputs.tag || github.ref_name }}
           releaseName: "hush ${{ inputs.tag || github.ref_name }}"
           includeUpdaterJson: true
-          releaseBody: |
-            Recent additions include server/audio diagnostics and resilient offline downloads with progress, cancellation and retry, alongside personalized radio and the updated lyrics workflow. See CHANGELOG.md at the tagged version for full release notes.
-
-            **Linux:** `.deb`, `.AppImage` and an Arch Linux package
-            (`.pkg.tar.zst`, install with `sudo pacman -U <file>`). All use
-            your distribution's GStreamer packages — install
-            `gstreamer1.0-plugins-base gstreamer1.0-plugins-good
-            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly
-            gstreamer1.0-libav gstreamer1.0-pulseaudio` (Debian/Ubuntu) or the
-            equivalent for your distro (e.g. `gst-plugins-good
-            gst-plugins-bad gst-libav` on Arch).
-
-            **Windows:** NSIS installer (`.exe`) and a portable `.zip`.
-            Windows 10/11 with the WebView2 runtime is required. The GStreamer
-            runtime is bundled; media keys use MPRIS on Linux and SMTC on
-            Windows.
-
-            Existing installs can update in-app from Settings (Windows
-            installer and Linux AppImage). The portable `.zip`, `.deb` and
-            Arch package update manually.
+          releaseBody: ${{ needs.prepare.outputs.release_body }}
           releaseDraft: true
           prerelease: false
           args: --bundles nsis
