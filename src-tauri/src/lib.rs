@@ -478,6 +478,9 @@ pub fn run() {
                         if let Some(mini) = handle.get_webview_window("mini") {
                             let _ = mini.close();
                         }
+                        if let Some(spec) = handle.get_webview_window("spectrogram") {
+                            let _ = spec.close();
+                        }
                     }
                 });
             }
@@ -580,6 +583,9 @@ pub fn run() {
             commands::show_main,
             commands::toggle_mini_player,
             commands::hide_mini_player,
+            commands::open_spectrogram,
+            commands::close_spectrogram,
+            commands::get_spectrogram,
             commands::emit_ui_command,
             commands::session_create,
             commands::session_join,

@@ -1,4 +1,4 @@
-import { Check, Copy, X } from "lucide-react";
+import { AudioLines, Check, Copy, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -383,14 +383,33 @@ function TrackInspectorBody({
             ) : null}
           </div>
         </div>
-        <button
-          type="button"
-          className={styles.closeBtn}
-          onClick={onClose}
-          aria-label="Close inspector"
-        >
-          <X size={16} />
-        </button>
+        <div className={styles.headerActions}>
+          <button
+            type="button"
+            className={styles.actionBtn}
+            onClick={() => {
+              void api.openSpectrogram({
+                songId,
+                title: song?.title ?? null,
+                artist: song?.artist ?? null,
+                duration: song?.duration ?? null,
+              });
+            }}
+            title="Open spectrogram in a separate window"
+            aria-label="Open spectrogram"
+          >
+            <AudioLines size={14} />
+            <span>Spectrogram</span>
+          </button>
+          <button
+            type="button"
+            className={styles.closeBtn}
+            onClick={onClose}
+            aria-label="Close inspector"
+          >
+            <X size={16} />
+          </button>
+        </div>
       </div>
 
       {summaryPills.length ? (

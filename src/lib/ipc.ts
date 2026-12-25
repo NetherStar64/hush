@@ -58,6 +58,7 @@ import type {
   ServerInfo,
   Settings,
   Song,
+  SpectrogramData,
   SpectrumEvent,
   StarKind,
   TrackInfo,
@@ -332,6 +333,24 @@ export const api = {
   showMain: () => invoke<void>("show_main"),
   toggleMiniPlayer: () => invoke<void>("toggle_mini_player"),
   hideMiniPlayer: () => invoke<void>("hide_mini_player"),
+  openSpectrogram: (payload: {
+    songId: string;
+    title?: string | null;
+    artist?: string | null;
+    duration?: number | null;
+  }) =>
+    invoke<void>("open_spectrogram", {
+      songId: payload.songId,
+      title: payload.title ?? null,
+      artist: payload.artist ?? null,
+      duration: payload.duration ?? null,
+    }),
+  closeSpectrogram: () => invoke<void>("close_spectrogram"),
+  getSpectrogram: (id: string, duration?: number | null) =>
+    invoke<SpectrogramData>("get_spectrogram", {
+      id,
+      duration: duration ?? null,
+    }),
   emitUiCommand: (action: string, value: string | null = null) =>
     invoke<void>("emit_ui_command", { action, value }),
 

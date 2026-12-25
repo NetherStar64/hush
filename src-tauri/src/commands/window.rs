@@ -79,4 +79,120 @@ pub fn emit_ui_command(app: AppHandle, action: String, value: Option<String>) {
 }
 
 // ---------------------------------------------------------------------------
+// Spectrogram popout window
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpectrogramTrackPayload {
+    song_id: String,
+    title: Option<String>,
+    artist: Option<String>,
+    duration: Option<f64>,
+}
+
+#[tauri::command]
+pub async fn open_spectrogram(
+    app: AppHandle,
+    song_id: String,
+    title: Option<String>,
+    artist: Option<String>,
+    duration: Option<f64>,
+) -> Result<()> {
+    let payload = SpectrogramTrackPayload {
+        song_id: song_id.clone(),
+        title: title.clone(),
+        artist: artist.clone(),
+        duration,
+    };
+
+    if let Some(window) = app.get_webview_window("spectrogram") {
+        let _ = window.emit("hush://spectrogram-track", payload);
+        let window_title = match title.as_deref().filter(|t| !t.trim().is_empty()) {
+            Some(t) => format!("Spectrogram — {t}"),
+            None => "Spectrogram — hush".to_string(),
+        };
+        let _ = window.set_title(&window_title);
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+
+    let mut qs = url::form_urlencoded::Serializer::new(String::new());
+    qs.append_pair("songId", &song_id);
+    if let Some(ref t) = title {
+        qs.append_pair("title", t);
+    }
+    if let Some(ref a) = artist {
+        qs.append_pair("artist", a);
+    }
+    if let Some(d) = duration {
+        qs.append_pair("duration", &d.to_string());
+    }
+    let url = format!("index.html#/spectrogram?{}", qs.finish());
+
+    let window_title = match title.as_deref().filter(|t| !t.trim().is_empty()) {
+        Some(t) => format!("Spectrogram — {t}"),
+        None => "Spectrogram — hush".to_string(),
+    };
+
+    let window = WebviewWindowBuilder::new(&app, "spectrogram", WebviewUrl::App(url.into()))
+        .title(window_title)
+        .inner_size(1160.0, 680.0)
+        .min_inner_size(680.0, 420.0)
+        .resizable(true)
+        .decorations(false)
+        .transparent(false)
+        .center()
+        .theme(Some(tauri::Theme::Dark))
+        .background_color(tauri::window::Color(6, 6, 10, 255))
+        .visible(true)
+        .build()
+        .map_err(|err| HushError::Other(err.to_string()))?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn close_spectrogram(app: AppHandle) -> Result<()> {
+    if let Some(window) = app.get_webview_window("spectrogram") {
+        window
+            .close()
+            .map_err(|err| HushError::Other(err.to_string()))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_spectrogram(
+    state: State<'_, AppState>,
+    id: String,
+    duration: Option<f64>,
+) -> Result<crate::player::spectrogram::SpectrogramData> {
+    if let Some(cached) = crate::player::spectrogram::get_cached(&id) {
+        return Ok(cached);
+    }
+    let url = if let Some(local) = state.offline.local_url(&id) {
+        local
+    } else {
+        build_server(&state)?.stream_url(&id)
+    };
+    if url.is_empty() {
+        return Err(HushError::Playback(
+            "Could not resolve stream URL for spectrogram.".into(),
+        ));
+    }
+    let id_key = id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::player::spectrogram::compute_spectrogram(&url, duration)
+    })
+    .await
+    .map_err(|err| HushError::Other(err.to_string()))??;
+
+    crate::player::spectrogram::store_cached(id_key, result.clone());
+    Ok(result)
+}
+
+// ---------------------------------------------------------------------------
 // Personalized "For You" radio & local catalog cache

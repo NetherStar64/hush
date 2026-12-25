@@ -1,4 +1,5 @@
 pub mod engine;
+pub mod spectrogram;
 pub mod waveform;
 
 use std::sync::mpsc::{self, Sender};
