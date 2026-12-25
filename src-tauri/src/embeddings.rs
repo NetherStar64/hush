@@ -635,11 +635,11 @@ impl EmbeddingEngine {
             .lock()
             .map_err(|_| HushError::Other("EffNet session lock poisoned.".into()))?;
         if guard.session.is_none() {
-            crate::align::shared_ort_env()?;
+            let env = crate::align::shared_ort_env()?;
             let threads = std::thread::available_parallelism()
                 .map(|n| n.get().clamp(2, 4))
                 .unwrap_or(2);
-            let session = Session::builder()
+            let session = Session::builder(env)
                 .map_err(|e| HushError::Other(format!("EffNet session builder failed: {e}")))?
                 .with_optimization_level(GraphOptimizationLevel::Level3)
                 .map_err(|e| HushError::Other(format!("EffNet opt level failed: {e}")))?

@@ -717,11 +717,11 @@ impl AlignEngine {
             if !guard.states.contains_key(&key) {
                 // Keep at most one Whisper model loaded in RAM at a time.
                 guard.states.clear();
-                shared_ort_env()?;
+                let env = shared_ort_env()?;
                 let threads = std::thread::available_parallelism()
                     .map(|n| n.get().clamp(2, 6))
                     .unwrap_or(4);
-                let encoder = Session::builder()
+                let encoder = Session::builder(env)
                     .map_err(|e| HushError::Other(format!("Whisper encoder builder failed: {e}")))?
                     .with_optimization_level(GraphOptimizationLevel::Level3)
                     .map_err(|e| HushError::Other(format!("Whisper encoder opt failed: {e}")))?
@@ -731,7 +731,7 @@ impl AlignEngine {
                     .map_err(|e| {
                         HushError::Other(format!("Failed to load Whisper encoder: {e}"))
                     })?;
-                let decoder = Session::builder()
+                let decoder = Session::builder(env)
                     .map_err(|e| HushError::Other(format!("Whisper decoder builder failed: {e}")))?
                     .with_optimization_level(GraphOptimizationLevel::Level3)
                     .map_err(|e| HushError::Other(format!("Whisper decoder opt failed: {e}")))?
@@ -973,24 +973,20 @@ impl AlignEngine {
     }
 }
 
-static ORT_ENV: OnceLock<()> = OnceLock::new();
 static VERIFIED_VOCAL_MODELS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 static VOCAL_GPU_PROVIDER_DISABLED: AtomicBool = AtomicBool::new(false);
 
-pub(crate) fn shared_ort_env() -> Result<()> {
-    ORT_ENV.get_or_init(|| {
-        ort::init().commit();
-    });
-    Ok(())
+pub(crate) fn shared_ort_env() -> Result<&'static ort::environment::Environment> {
+    charon_audio::shared_ort_env()
+        .map_err(|err| HushError::Other(format!("Could not initialize ONNX environment: {err}")))
 }
 
 #[allow(unused_variables)]
 pub fn register_gpu_provider_libraries(app: &AppHandle) -> Result<()> {
-    shared_ort_env()?;
-    let env = match ort::environment::Environment::current() {
+    let env = match shared_ort_env() {
         Ok(env) => env,
         Err(err) => {
-            log::warn!("Could not initialize ONNX environment for GPU providers: {err}");
+            log::warn!("{err}");
             return Ok(());
         }
     };
@@ -1336,7 +1332,7 @@ fn available_vocal_gpu_provider() -> Option<VocalGpuProvider> {
     }
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
-        let env = ort::environment::Environment::current().ok()?;
+        let env = shared_ort_env().ok()?;
         #[cfg(target_os = "windows")]
         let provider_name = "DmlExecutionProvider";
         #[cfg(target_os = "linux")]

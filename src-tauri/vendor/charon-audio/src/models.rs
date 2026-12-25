@@ -14,7 +14,34 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 #[cfg(feature = "ort-backend")]
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+
+#[cfg(feature = "ort-backend")]
+static SHARED_ORT_ENV: OnceLock<ort::environment::Environment> = OnceLock::new();
+#[cfg(feature = "ort-backend")]
+static SHARED_ORT_ENV_INIT: Mutex<()> = Mutex::new(());
+
+/// Return the process-wide ONNX Runtime [`ort::environment::Environment`],
+/// initializing it once on first use.
+#[cfg(feature = "ort-backend")]
+pub fn shared_ort_env() -> Result<&'static ort::environment::Environment> {
+    if let Some(env) = SHARED_ORT_ENV.get() {
+        return Ok(env);
+    }
+    let _guard = SHARED_ORT_ENV_INIT
+        .lock()
+        .map_err(|_| CharonError::Model("ONNX environment init lock poisoned".to_string()))?;
+    if let Some(env) = SHARED_ORT_ENV.get() {
+        return Ok(env);
+    }
+    let env = ort::init()
+        .build()
+        .map_err(|e| CharonError::Model(e.to_string()))?;
+    let _ = SHARED_ORT_ENV.set(env);
+    SHARED_ORT_ENV
+        .get()
+        .ok_or_else(|| CharonError::Model("ONNX environment unavailable".to_string()))
+}
 
 /// Model backend types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -462,7 +489,8 @@ impl OnnxModel {
         } else {
             opts.memory_pattern
         };
-        let mut builder = Session::builder()?
+        let env = shared_ort_env()?;
+        let mut builder = Session::builder(env)?
             .with_optimization_level(level)
             .map_err(model_err)?
             .with_intra_threads(threads)
