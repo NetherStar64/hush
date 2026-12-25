@@ -222,6 +222,7 @@ export function SpectrogramApp() {
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<ViewRect>(FULL_VIEW);
   const [hover, setHover] = useState<HoverReadout | null>(null);
+  const [smooth, setSmooth] = useState(true);
   const [panning, setPanning] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -393,6 +394,8 @@ export function SpectrogramApp() {
         resetView();
       } else if (e.key.toLowerCase() === "l") {
         setScale((prev) => (prev === "log" ? "linear" : "log"));
+      } else if (e.key.toLowerCase() === "s") {
+        setSmooth((prev) => !prev);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -440,8 +443,10 @@ export function SpectrogramApp() {
     const sw = Math.max(1, (view.x1 - view.x0) * spec.width);
     const sh = Math.max(1, (view.y1 - view.y0) * spec.height);
 
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
+    ctx.imageSmoothingEnabled = smooth;
+    if (smooth) {
+      ctx.imageSmoothingQuality = "high";
+    }
     ctx.drawImage(offscreen, sx, sy, sw, sh, plotX, plotY, plotW, plotH);
 
     // Plot border matching Hush's glass border language.
@@ -613,7 +618,7 @@ export function SpectrogramApp() {
     }
 
     ctx.restore();
-  }, [spec, view, hover]);
+  }, [spec, view, hover, smooth]);
 
   useEffect(() => {
     draw();
@@ -815,6 +820,7 @@ export function SpectrogramApp() {
         <canvas
           ref={canvasRef}
           className={`${styles.canvas} ${panning ? styles.canvasPanning : ""}`}
+          style={{ imageRendering: smooth ? "auto" : "pixelated" }}
           onWheel={handleWheel}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
@@ -893,6 +899,15 @@ export function SpectrogramApp() {
               <Maximize2 size={13} />
             </button>
           </div>
+          <button
+            type="button"
+            className={`${styles.togglePill} ${smooth ? styles.togglePillActive : ""}`}
+            onClick={() => setSmooth((prev) => !prev)}
+            aria-pressed={smooth}
+            title="Toggle image interpolation when zoomed (S)"
+          >
+            {smooth ? "Smooth" : "Nearest"}
+          </button>
           {isZoomed ? (
             <span className={styles.zoomBadge}>{zoomFactorX.toFixed(1)}×</span>
           ) : (
