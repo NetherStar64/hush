@@ -91,6 +91,11 @@ const OfflineView = lazy(() =>
 const AlbumView = lazy(() =>
   import("./views/AlbumView").then((module) => ({ default: module.AlbumView })),
 );
+const GenresView = lazy(() =>
+  import("./views/GenresView").then((module) => ({
+    default: module.GenresView,
+  })),
+);
 const GenreView = lazy(() =>
   import("./views/GenreView").then((module) => ({ default: module.GenreView })),
 );
@@ -542,6 +547,7 @@ function AppShell() {
                 <Route path="/albums" element={<AlbumsView />} />
                 <Route path="/albums/:id" element={<AlbumView />} />
                 <Route path="/offline" element={<OfflineView />} />
+                <Route path="/genres" element={<GenresView />} />
                 <Route path="/genres/:name" element={<GenreView />} />
                 <Route path="/playlists" element={<PlaylistsView />} />
                 <Route path="/playlists/:id" element={<PlaylistView />} />

@@ -20,6 +20,7 @@ import {
   SkipBack,
   SkipForward,
   Star,
+  Tag,
   User,
   Users,
   Volume2,
@@ -469,6 +470,13 @@ export function CommandPalette() {
         title: "Artists",
         icon: <Mic2 size={15} />,
         run: go("/artists"),
+      },
+      {
+        id: "nav:genres",
+        section: "Navigate",
+        title: "Genres",
+        icon: <Tag size={15} />,
+        run: go("/genres"),
       },
       {
         id: "nav:offline",

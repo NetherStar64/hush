@@ -195,7 +195,9 @@ function AlbumBody({ detail }: { detail: AlbumDetail }) {
             {album.genre ? (
               <>
                 <span className={styles.dot} />
-                <span>{album.genre}</span>
+                <Link to={`/genres/${encodeURIComponent(album.genre)}`}>
+                  {album.genre}
+                </Link>
               </>
             ) : null}
           </div>
